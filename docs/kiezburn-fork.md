@@ -3,6 +3,10 @@
 This fork runs Humans for Kiez Burn e.V. and merges `peterdrier/Humans` main in regularly. A customization belongs
 behind a seam, so an upstream edit to the same area merges without a conflict.
 
+It lives at [`KiezburnOrg/Humans`](https://github.com/KiezburnOrg/Humans), a public repository. Branch off `kiezburn`
+(the default branch) and open PRs to it, with `--repo KiezburnOrg/Humans`: `gh` otherwise offers the upstream parent.
+PRs up to #45 are on Codeberg.
+
 ## Merging upstream
 
 1. Branch off `kiezburn`, then `git merge --no-ff peterdrier/main` (a merge, never a rebase or a force-push).
@@ -39,7 +43,7 @@ A fork migration is generated after merging upstream, never before, so it sorts 
 | The helper's name for the organisation and event | The terminology's `Nobodies Collective` and `Elsewhere` word rules, applied to the helper's prompt text in English; the event is the active event's name. What the helper fetches is content, not words: `Guide__Owner`/`Guide__Repository`/`Guide__Branch` (section docs, default `nobodies-collective/Humans`) and `CommunityFaq__Owner`/`CommunityFaq__Repository`/`CommunityFaq__Branch` (default `nobodies-collective/knowledge-base`, Elsewhere's Discord FAQ) stay Nobodies' until `fly.toml` points them at Kiez Burn's own |
 | Look | `Branding:Palette` with `css/palettes/kiezburn.css`; section CSS reads `--h-*` tokens |
 | Our own copy of a stock page (the Tour) | `Branding:Views` with `Views/Branding/kiezburn/<Controller>/<View>.cshtml`, found before the section's view (`DeploymentViews`); the stock file is never edited |
-| What the helper and `/Guide` read | `Guide__*` and `CommunityFaq__*` in `fly.toml` point at the GitHub mirror `soof-golan/Humans@kiezburn` (`docs/guide`, section docs, `docs/community-kb`), so push `kiezburn` to GitHub too |
+| What the helper and `/Guide` read | `Guide__*` and `CommunityFaq__*` in `fly.toml` point at `KiezburnOrg/Humans@kiezburn` (`docs/guide`, section docs, `docs/community-kb`) |
 | Fly.io image | the `fly` target in the `Dockerfile` and `fly-entrypoint.sh` |
 
 Terminology words are refused on save if they hold `<` or `>`, so a view that passes a localized string to
