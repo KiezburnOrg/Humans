@@ -456,7 +456,10 @@ public class AgentServiceTests
 
         var preview = await svc.GetPromptPreviewForAdminAsync(conversationId);
 
-        preview!.RecordedRequestTokens.Should().Be(180, "uncached, cache-read and cache-written input together");
+        var sent = preview!.Recorded!;
+        sent.InputTokens.Should().Be(150, "cache writes are input");
+        sent.CachedTokens.Should().Be(30);
+        sent.OutputTokens.Should().Be(20);
         preview.SystemPromptTokens.Should().BeNull();
     }
 
@@ -549,8 +552,9 @@ public class AgentServiceTests
         assistantMessage.PromptTokens.Should().Be(145);
         assistantMessage.OutputTokens.Should().Be(50);
         assistantMessage.CachedTokens.Should().Be(12);
-        (await svc.GetPromptPreviewForAdminAsync(finalizer.ConversationId))!.RecordedRequestTokens
-            .Should().Be(108, "the first request's size, not the turn's running total");
+        (await svc.GetPromptPreviewForAdminAsync(finalizer.ConversationId))!.Recorded
+            .Should().BeEquivalentTo(new { InputTokens = 103, CachedTokens = 5, OutputTokens = 20 },
+                "the first request's own usage, not the turn's running total");
 
         rateLimitStore.Get(userId, new LocalDate(2026, 4, 21), hour: 12).TokensToday.Should().Be(195,
             "the daily token cap must count fresh input, cache writes and output from every request in the turn");

@@ -99,7 +99,13 @@ namespace Humans.Agent.Data.Migrations
                     b.Property<int>("PromptTokens")
                         .HasColumnType("integer");
 
-                    b.Property<int?>("RequestTokens")
+                    b.Property<int?>("RequestCachedTokens")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("RequestInputTokens")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("RequestOutputTokens")
                         .HasColumnType("integer");
 
                     b.Property<string>("Role")

@@ -214,16 +214,32 @@ internal sealed class AgentService : IAgentService
         public int OutputTokens;
         public int CacheReadTokens;
         public int CacheCreationTokens;
-        public int? FirstRequestTokens;
+        public LLMUsage? FirstRequest;
+        private int _requests;
 
         public void Include(LLMUsage current, LLMUsage? previous)
         {
             Model = current.Model ?? Model;
-            FirstRequestTokens ??= current.InputTokens + current.CacheReadTokens + current.CacheCreationTokens;
+            // Usage is cumulative within a request, so the first request's last report is its total.
+            if (previous is null)
+                _requests++;
+            if (_requests == 1)
+                FirstRequest = current;
             PromptTokens += current.InputTokens - (previous?.InputTokens ?? 0);
             OutputTokens += current.OutputTokens - (previous?.OutputTokens ?? 0);
             CacheReadTokens += current.CacheReadTokens - (previous?.CacheReadTokens ?? 0);
             CacheCreationTokens += current.CacheCreationTokens - (previous?.CacheCreationTokens ?? 0);
+        }
+
+        public AgentMessage WithFirstRequest(AgentMessage message)
+        {
+            if (FirstRequest is { } first)
+            {
+                message.RequestInputTokens = first.InputTokens + first.CacheCreationTokens;
+                message.RequestCachedTokens = first.CacheReadTokens;
+                message.RequestOutputTokens = first.OutputTokens;
+            }
+            return message;
         }
 
         // Cache writes are input too; stream finalizers retain the separate provider counters.
@@ -420,7 +436,7 @@ internal sealed class AgentService : IAgentService
         var durationMs = (int)Math.Min(
             int.MaxValue,
             (turnEnd - turnStart).TotalMilliseconds);
-        var message = new AgentMessage
+        var message = usage.WithFirstRequest(new AgentMessage
         {
             Id = Guid.NewGuid(),
             ConversationId = conversation.Id,
@@ -430,13 +446,12 @@ internal sealed class AgentService : IAgentService
             PromptTokens = usage.InputTokensIncludingCacheWrites,
             OutputTokens = usage.OutputTokens,
             CachedTokens = usage.CacheReadTokens,
-            RequestTokens = usage.FirstRequestTokens,
             Model = usage.Model ?? string.Empty,
             DurationMs = durationMs,
             FetchedDocs = fetchedDocs.ToArray(),
             Outcome = string.Equals(finalUsage.StopReason, "error", StringComparison.Ordinal) ? AgentTurnOutcome.Failed : null,
             HandedOffToFeedbackId = null
-        };
+        });
         await _repo.AppendMessageAsync(message, cancellationToken);
 
         // Stamp the conversation id so the client can reuse it on the next send, and
@@ -597,8 +612,9 @@ internal sealed class AgentService : IAgentService
     /// straight off the stored token counts.
     /// </remarks>
     private Task AppendFailureMessageAsync(
-        Guid conversationId, string reason, string model, TurnUsage? usage, CancellationToken ct) =>
-        _repo.AppendMessageAsync(new AgentMessage
+        Guid conversationId, string reason, string model, TurnUsage? usage, CancellationToken ct)
+    {
+        var message = new AgentMessage
         {
             Id = Guid.NewGuid(),
             ConversationId = conversationId,
@@ -608,10 +624,11 @@ internal sealed class AgentService : IAgentService
             PromptTokens = usage?.InputTokensIncludingCacheWrites ?? 0,
             OutputTokens = usage?.OutputTokens ?? 0,
             CachedTokens = usage?.CacheReadTokens ?? 0,
-            RequestTokens = usage?.FirstRequestTokens,
             Model = model,
             Outcome = reason
-        }, ct);
+        };
+        return _repo.AppendMessageAsync(usage?.WithFirstRequest(message) ?? message, ct);
+    }
 
     internal const string AgentConversations = "AgentConversations";
 
@@ -720,9 +737,9 @@ internal sealed class AgentService : IAgentService
 
         // What the provider reported for the latest turn beats an estimate: no extra API call.
         var recorded = conversation.Messages
-            .Where(m => m.RequestTokens is not null)
+            .Where(m => m.RequestInputTokens is not null)
             .MaxBy(m => m.CreatedAt);
-        if (recorded is not null)
+        if (recorded is { RequestInputTokens: { } input })
         {
             return new AgentPromptPreview(
                 Model: recorded.Model,
@@ -731,8 +748,11 @@ internal sealed class AgentService : IAgentService
                 Tools: tools,
                 ReplayedHistory: replayed,
                 SystemPromptTokens: null,
-                RecordedRequestTokens: recorded.RequestTokens,
-                RecordedAt: recorded.CreatedAt);
+                Recorded: new AgentRecordedRequest(
+                    input,
+                    recorded.RequestCachedTokens ?? 0,
+                    recorded.RequestOutputTokens ?? 0,
+                    recorded.CreatedAt));
         }
 
         // Older turns recorded no request size: estimate the system prompt with the real tokenizer (count_tokens).

@@ -23,10 +23,17 @@ internal sealed class AgentMessage
     public int CachedTokens { get; set; }
 
     /// <summary>
-    /// The whole input of the turn's first request as the provider reported it (uncached, cache read and cache
-    /// written): what one prompt costs to send. Null for turns recorded before it was kept.
+    /// The turn's first provider request as the provider reported it: what one prompt costs to send, where the
+    /// fields above sum every request of the tool loop. Input counts cache writes; cached is cache reads. Null for
+    /// turns recorded before it was kept, or whose provider reported nothing.
     /// </summary>
-    public int? RequestTokens { get; set; }
+    public int? RequestInputTokens { get; set; }
+
+    /// <inheritdoc cref="RequestInputTokens"/>
+    public int? RequestCachedTokens { get; set; }
+
+    /// <inheritdoc cref="RequestInputTokens"/>
+    public int? RequestOutputTokens { get; set; }
 
     public string Model { get; set; } = string.Empty;
     public int DurationMs { get; set; }

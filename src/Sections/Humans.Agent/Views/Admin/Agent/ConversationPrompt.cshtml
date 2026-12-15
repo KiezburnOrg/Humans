@@ -19,9 +19,11 @@
 <details class="mb-4" open>
     <summary class="h5">
         System prompt
-        @if (Model.RecordedRequestTokens is { } sent)
+        @if (Model.Recorded is { } sent)
         {
-            <span class="badge bg-secondary ms-2" title="The whole first request of the latest turn, as Anthropic reported it">@sent.ToString("N0") tokens sent</span>
+            <span class="badge bg-secondary ms-2" title="Uncached input, including cache writes">@sent.InputTokens.ToString("N0") input</span>
+            <span class="badge bg-secondary ms-1" title="Input read from the prompt cache">@sent.CachedTokens.ToString("N0") cached</span>
+            <span class="badge bg-secondary ms-1">@sent.OutputTokens.ToString("N0") output</span>
         }
         else if (Model.SystemPromptTokens is { } tokens)
         {
@@ -32,9 +34,9 @@
             <span class="badge bg-light text-muted border ms-2" title="Anthropic token-count API was unavailable">token count unavailable</span>
         }
     </summary>
-    @if (Model.RecordedRequestTokens is not null)
+    @if (Model.Recorded is { } at)
     {
-        <div class="small text-muted mt-1">As Anthropic reported for the latest turn's first request (@Model.RecordedAt?.ToInvariantTimestamp() UTC): system prompt, tools, user context, history and question together.</div>
+        <div class="small text-muted mt-1">As Anthropic reported for the latest turn's first request (@at.At.ToInvariantTimestamp() UTC): system prompt, tools, user context, history and question together.</div>
     }
     else if (Model.SystemPromptTokens is not null)
     {
