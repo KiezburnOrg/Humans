@@ -254,11 +254,21 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
 
         var html = await response.Content.ReadAsStringAsync();
         html.Should().NotContain(AdminShellMarker, "/Shifts renders in the member shell, not the admin one");
+        html.Should().Contain(LoginPartialMarker,
+            "_Layout's <partial name=\"_LoginPartial\" /> must resolve from Humans.Web");
+    }
+
+    /// <summary>Kiez Burn fork: only a visitor gets the topbar language switch; a member sets it on their profile.</summary>
+    [HumansFact(Timeout = 120000)]
+    public async Task MemberLayout_Anonymous_RendersLanguageChooser()
+    {
+        var response = await Client.GetAsync("/Legal");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().Contain("/Language/SetLanguage",
             "_LanguageChooser posts each language to LanguageController — an unresolved partial "
             + "leaves the topbar with no language switch and no error");
-        html.Should().Contain(LoginPartialMarker,
-            "_Layout's <partial name=\"_LoginPartial\" /> must resolve from Humans.Web");
     }
 
     /// <summary>
