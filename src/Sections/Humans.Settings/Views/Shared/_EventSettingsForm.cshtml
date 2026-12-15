@@ -140,16 +140,36 @@
             </div>
 
             <div class="card mb-4">
-                <div class="card-header"><h5 class="mb-0">Switched-off sections</h5></div>
+                <div class="card-header"><h5 class="mb-0">Sections</h5></div>
                 <div class="card-body">
-                    <div class="form-text mb-3">A ticked section is off while this event is the active one: its pages answer "not found" for everyone, admins included, and its links, dashboard cards and admin entries disappear. Its data is kept and most of its scheduled jobs pause, so unticking brings it straight back. A <em>Section/Part</em> entry switches off only that part of its section.</div>
-                    <div class="row">
+                    <div class="form-text mb-3">A section switched off is off while this event is the active one: its pages answer "not found" for everyone, admins included, and its links, dashboard cards and admin entries disappear. Its data is kept and most of its scheduled jobs pause, so switching it on brings it straight back. A <em>Section/Part</em> entry switches off only that part of its section.</div>
+                    @* The box posts the switched-off list, so a ticked box is a section that is off: the switch is drawn
+                       the other way round, on while unticked. *@
+                    <style>
+                        .section-toggles .form-check-input {
+                            cursor: pointer;
+                            background-color: var(--h-gold-dark);
+                            border-color: var(--h-gold-dark);
+                            background-position: right center;
+                            background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23fff'/%3e%3c/svg%3e");
+                        }
+                        .section-toggles .form-check-input:checked {
+                            background-color: var(--h-bg-hover);
+                            border-color: var(--h-border);
+                            background-position: left center;
+                            background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23999'/%3e%3c/svg%3e");
+                        }
+                        .section-toggles .form-check-input:checked + .form-check-label {
+                            opacity: 0.5;
+                        }
+                    </style>
+                    <div class="row section-toggles">
                         @foreach (var name in SectionCatalog.Sections.SelectMany(s => s.CanBeSwitchedOff ? s.SwitchableParts.Prepend(s.Name) : s.SwitchableParts))
                         {
                             var inputId = $"switched-off-{name}";
-                            <div class="col-md-4 col-6">
-                                <div class="form-check">
-                                    <input type="checkbox" class="form-check-input" id="@inputId"
+                            <div class="col-md-4 col-sm-6">
+                                <div class="form-check form-switch">
+                                    <input type="checkbox" class="form-check-input" id="@inputId" aria-label="Switch off @name"
                                            name="@nameof(Model.SwitchedOffSections)" value="@name"
                                            checked="@Model.SwitchedOffSections.Contains(name, StringComparer.Ordinal)" />
                                     <label class="form-check-label" for="@inputId">@name</label>
