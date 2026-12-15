@@ -117,6 +117,18 @@ html[data-contrast="high"] body .form-check-input:checked {
   border-color: #000 !important;
 }
 
+/* The help button's menu: black on white like any menu, the item under the pointer or focus inverted. */
+html[data-contrast="high"] body .help-widget-menu {
+  background-color: #fff !important;
+  border: 2px solid #000 !important;
+}
+
+html[data-contrast="high"] body .help-widget-menu-item:is(:hover, :focus),
+html[data-contrast="high"] body .help-widget-menu-item:is(:hover, :focus) * {
+  background-color: #000 !important;
+  color: #fff !important;
+}
+
 /* Menus open out of the header band and stay black on white. */
 html[data-contrast="high"] body :is(.navbar, .m-nav) .dropdown-menu,
 html[data-contrast="high"] body :is(.navbar, .m-nav) .dropdown-menu * {
