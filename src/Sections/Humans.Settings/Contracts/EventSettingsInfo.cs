@@ -7,7 +7,8 @@ namespace Humans.Settings.Contracts;
 /// row. <see cref="Id"/> is what a section stores to point at a cycle. <see cref="Status"/> is here so a save
 /// round-trips; active-event readers can ignore it. <see cref="IsOffSeason"/> hides the dashboard's in-season cards.
 /// <see cref="MapEmbedUrl"/> and <see cref="MapSignInUrl"/> are the event's external map and its sign-in step; only the
-/// active event's are used.
+/// active event's are used. <see cref="WebsiteUrl"/> and <see cref="TicketShopUrl"/> are what the in-app helper
+/// points people to.
 /// </summary>
 public sealed record EventSettingsInfo(
     Guid Id,
@@ -27,7 +28,9 @@ public sealed record EventSettingsInfo(
     IReadOnlyList<string>? SwitchedOffSections = null,
     string? MapEmbedUrl = null,
     string? MapSignInUrl = null,
-    LocalTime? StrikeStartTime = null) : IEventSettingsInfo
+    LocalTime? StrikeStartTime = null,
+    string? WebsiteUrl = null,
+    string? TicketShopUrl = null) : IEventSettingsInfo
 {
     /// <inheritdoc cref="IEventSettingsInfo.TimeZone" />
     public DateTimeZone TimeZone => ((IEventSettingsInfo)this).TimeZone;

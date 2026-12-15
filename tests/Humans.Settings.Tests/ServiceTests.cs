@@ -71,6 +71,8 @@ public sealed class ServiceTests
 
         (await sut.SaveEventSettingsAsync(dto with { MapEmbedUrl = url })).Succeeded.Should().BeFalse();
         (await sut.SaveEventSettingsAsync(dto with { MapSignInUrl = url })).Succeeded.Should().BeFalse();
+        (await sut.SaveEventSettingsAsync(dto with { WebsiteUrl = url })).Succeeded.Should().BeFalse();
+        (await sut.SaveEventSettingsAsync(dto with { TicketShopUrl = url })).Succeeded.Should().BeFalse();
 
         await _repository.DidNotReceive().UpsertEventSettingsAsync(
             Arg.Any<EventSettings>(), Arg.Any<Instant>(), Arg.Any<CancellationToken>());
@@ -86,17 +88,20 @@ public sealed class ServiceTests
             {
                 MapEmbedUrl = " https://placement.example.org/burn-2027 ",
                 MapSignInUrl = " ",
+                WebsiteUrl = " https://burn.example.org/ ",
+                TicketShopUrl = "",
             });
 
         result.Succeeded.Should().BeTrue();
         await _repository.Received(1).UpsertEventSettingsAsync(
             Arg.Is<EventSettings>(e =>
-                e.Id == id && e.MapEmbedUrl == "https://placement.example.org/burn-2027" && e.MapSignInUrl == null),
+                e.Id == id && e.MapEmbedUrl == "https://placement.example.org/burn-2027" && e.MapSignInUrl == null
+                && e.WebsiteUrl == "https://burn.example.org/" && e.TicketShopUrl == null),
             Now, Arg.Any<CancellationToken>());
         await _repository.DidNotReceiveWithAnyArgs().SetValueAsync(default!, default!);
         await _auditLog.Received(1).LogAsync(
             SettingsAuditActions.EventSettingsUpdated, SettingsAuditSubjectTypes.EventSettings, id,
-            Arg.Is<string>(d => d.Contains("map https://placement.example.org/burn-2027, map sign-in none")),
+            Arg.Is<string>(d => d.Contains("map https://placement.example.org/burn-2027, map sign-in none, website https://burn.example.org/, ticket shop none")),
             Actor, Arg.Any<Guid?>(), Arg.Any<string?>());
     }
 

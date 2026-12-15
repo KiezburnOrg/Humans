@@ -387,6 +387,35 @@ public class AgentToolDispatcherTests
         result.Content.Should().Contain("Shifts").And.Contain("Users").And.Contain("Retry with one of these");
     }
 
+    /// <summary>A switched-off section's pages answer 404, so its guide would send people to dead pages.</summary>
+    [HumansFact]
+    public async Task FetchSectionDoc_SectionSwitchedOff_Misses()
+    {
+        var dispatcher = MakeDispatcher(switches: new SwitchedOff("Tickets"));
+
+        var result = await dispatcher.DispatchAsync(
+            new LLMToolCall("t1", AgentToolNames.FetchSectionDoc, """{"section":"Tickets"}"""),
+            userId: Guid.NewGuid(),
+            CancellationToken.None);
+
+        result.IsError.Should().BeTrue();
+        result.Content.Should().NotContain("Tickets,").And.NotContain(", Tickets");
+    }
+
+    [HumansFact]
+    public async Task FetchFeatureSpec_SectionSwitchedOff_Misses()
+    {
+        var dispatcher = MakeDispatcher(switches: new SwitchedOff("Events"));
+
+        var result = await dispatcher.DispatchAsync(
+            new LLMToolCall("t1", AgentToolNames.FetchFeatureSpec, """{"name":"Events-feature"}"""),
+            userId: Guid.NewGuid(),
+            CancellationToken.None);
+
+        result.IsError.Should().BeTrue();
+        result.Content.Should().NotContain("Events-feature,").And.Contain("gate-admissions");
+    }
+
     [HumansFact]
     public async Task FetchCommunityFaq_Miss_ListsValidTopics()
     {
@@ -529,7 +558,8 @@ public class AgentToolDispatcherTests
         IShiftView? shiftView = null,
         ISettingsService? burnSettings = null,
         Base.Interfaces.IGuideContentSource? source = null,
-        ILogger<AgentToolDispatcher>? logger = null)
+        ILogger<AgentToolDispatcher>? logger = null,
+        Base.Interfaces.ISectionSwitches? switches = null)
     {
         var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(
             new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
@@ -554,7 +584,8 @@ public class AgentToolDispatcherTests
             auditViewer ?? new StubAuditViewer(),
             shiftView ?? Substitute.For<IShiftView>(),
             burnSettings ?? Substitute.For<ISettingsService>(),
-            logger);
+            logger,
+            switches);
     }
 
     private sealed class StubGuideSource : Base.Interfaces.IGuideContentSource

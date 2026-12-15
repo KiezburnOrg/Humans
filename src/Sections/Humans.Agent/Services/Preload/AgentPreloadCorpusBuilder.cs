@@ -96,13 +96,13 @@ internal sealed class AgentPreloadCorpusBuilder(
         }
         sb.AppendLine();
 
-        sb.AppendLine(augmentor.BuildAccessMatrixMarkdown());
+        sb.AppendLine(AgentPromptAssembler.InDeploymentWords(terminology, augmentor.BuildAccessMatrixMarkdown(switchedOff)));
         sb.AppendLine();
-        sb.AppendLine(augmentor.BuildGlossariesMarkdown());
+        sb.AppendLine(AgentPromptAssembler.InDeploymentWords(terminology, augmentor.BuildGlossariesMarkdown(switchedOff)));
         sb.AppendLine();
-        sb.AppendLine(augmentor.BuildRouteMapMarkdown());
+        sb.AppendLine(augmentor.BuildRouteMapMarkdown(switchedOff));
         sb.AppendLine();
-        sb.AppendLine(augmentor.BuildFaqMarkdown());
+        sb.AppendLine(AgentPromptAssembler.InDeploymentWords(terminology, augmentor.BuildFaqMarkdown(switchedOff)));
 
         var (communityEntries, communityComplete) = await community.ListTopicsAsync(cancellationToken);
         if (communityEntries.Count > 0)

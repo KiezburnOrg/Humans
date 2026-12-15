@@ -214,12 +214,16 @@ public sealed class RepositoryTests : IDisposable
         var edited = MakeEvent(id, EventSettingsStatus.Active);
         edited.MapEmbedUrl = "https://placement.example.org/burn-2027";
         edited.MapSignInUrl = "https://api.placement.example.org/auth/ensure";
+        edited.WebsiteUrl = "https://burn.example.org/";
+        edited.TicketShopUrl = "https://tickets.example.org/burn-2027/";
 
         await _repository.UpsertEventSettingsAsync(edited, NodaTime.Instant.FromUtc(2026, 11, 27, 4, 5));
 
         var row = await _seedContext.EventSettings.AsNoTracking().SingleAsync(e => e.Id == id);
         row.MapEmbedUrl.Should().Be("https://placement.example.org/burn-2027");
         row.MapSignInUrl.Should().Be("https://api.placement.example.org/auth/ensure");
+        row.WebsiteUrl.Should().Be("https://burn.example.org/");
+        row.TicketShopUrl.Should().Be("https://tickets.example.org/burn-2027/");
     }
 
     [HumansFact]

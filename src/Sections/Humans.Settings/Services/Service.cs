@@ -158,11 +158,17 @@ internal sealed class Service(
         {
             MapEmbedUrl = Address(settings.MapEmbedUrl),
             MapSignInUrl = Address(settings.MapSignInUrl),
+            WebsiteUrl = Address(settings.WebsiteUrl),
+            TicketShopUrl = Address(settings.TicketShopUrl),
         };
         if (!IsHttpsOrEmpty(settings.MapEmbedUrl ?? string.Empty))
             return new(false, "The map address must be a full https:// address.");
         if (!IsHttpsOrEmpty(settings.MapSignInUrl ?? string.Empty))
             return new(false, "The map sign-in address must be a full https:// address.");
+        if (!IsHttpsOrEmpty(settings.WebsiteUrl ?? string.Empty))
+            return new(false, "The website address must be a full https:// address.");
+        if (!IsHttpsOrEmpty(settings.TicketShopUrl ?? string.Empty))
+            return new(false, "The ticket shop address must be a full https:// address.");
 
         if (settings.Status == EventSettingsStatus.Active
             && await repository.AnyOtherActiveEventSettingsAsync(settings.Id, cancellationToken))
@@ -221,7 +227,8 @@ internal sealed class Service(
             + $"strike starts {(settings.StrikeStartTime is { } strikeStart ? $"day {settings.EventEndOffset} at {Humans.Base.Extensions.DateFormattingExtensions.TimeOfDayPattern.Format(strikeStart)}" : "the day after")}, "
             + $"strike ends day {settings.StrikeEndOffset}, status {settings.Status}, "
             + $"sections switched off: {(settings.SwitchedOffSections is { Count: > 0 } off ? string.Join(", ", off) : "none")}, "
-            + $"map {settings.MapEmbedUrl ?? "none"}, map sign-in {settings.MapSignInUrl ?? "none"}.";
+            + $"map {settings.MapEmbedUrl ?? "none"}, map sign-in {settings.MapSignInUrl ?? "none"}, "
+            + $"website {settings.WebsiteUrl ?? "none"}, ticket shop {settings.TicketShopUrl ?? "none"}.";
         await auditLog.LogAsync(
             SettingsAuditActions.EventSettingsUpdated, SettingsAuditSubjectTypes.EventSettings, settings.Id, description, actorUserId);
 
@@ -393,7 +400,9 @@ internal sealed class Service(
         SwitchedOffSections: src.SwitchedOffSections is null ? null : CurrentSectionNames(src.SwitchedOffSections),
         MapEmbedUrl: src.MapEmbedUrl,
         MapSignInUrl: src.MapSignInUrl,
-        StrikeStartTime: src.StrikeStartTime);
+        StrikeStartTime: src.StrikeStartTime,
+        WebsiteUrl: src.WebsiteUrl,
+        TicketShopUrl: src.TicketShopUrl);
 
     private static EventSettings ToEntity(EventSettingsInfo src) => new()
     {
@@ -416,5 +425,7 @@ internal sealed class Service(
         MapEmbedUrl = src.MapEmbedUrl,
         MapSignInUrl = src.MapSignInUrl,
         StrikeStartTime = src.StrikeStartTime,
+        WebsiteUrl = src.WebsiteUrl,
+        TicketShopUrl = src.TicketShopUrl,
     };
 }

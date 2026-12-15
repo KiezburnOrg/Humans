@@ -51,6 +51,12 @@ internal sealed class EventSettings : IEventSettingsInfo
     /// <summary>Absolute https address on the map's own server that <c>/Map</c> signs the visitor in through; null skips it.</summary>
     public string? MapSignInUrl { get; set; }
 
+    /// <summary>Absolute https address of the event's own website; the in-app helper points people there.</summary>
+    public string? WebsiteUrl { get; set; }
+
+    /// <summary>Absolute https address where the event's tickets are sold; the in-app helper sends buyers there.</summary>
+    public string? TicketShopUrl { get; set; }
+
     /// <summary>Step function: DayOffset → cumulative EE headcount allowed from that day.</summary>
     public Dictionary<int, int> EarlyEntryCapacity { get; set; } = new();
 

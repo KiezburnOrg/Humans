@@ -203,6 +203,27 @@ public class AgentPromptAssemblerTests
     }
 
     [HumansFact]
+    public void BuildSystemPrompt_EventLinksSet_NamesThem()
+    {
+        var settings = new ActiveEventSettings(
+            "BurnHalla 2027", "https://burn.example.org/", "https://tickets.example.org/2027/");
+
+        var prompt = new AgentPromptAssembler(settings: settings).BuildSystemPrompt("corpus");
+
+        prompt.Should().Contain("# BurnHalla 2027 Links")
+            .And.Contain("https://burn.example.org/")
+            .And.Contain("Tickets are sold at https://tickets.example.org/2027/");
+    }
+
+    [HumansFact]
+    public void BuildSystemPrompt_EventLinksUnset_OmitsLinks()
+    {
+        var prompt = new AgentPromptAssembler(settings: new ActiveEventSettings("BurnHalla 2027")).BuildSystemPrompt("corpus");
+
+        prompt.Should().NotContain("Links");
+    }
+
+    [HumansFact]
     public void BuildSystemPrompt_WithNothingConfigured_KeepsStockWording()
     {
         var prompt = new AgentPromptAssembler().BuildSystemPrompt("corpus");
