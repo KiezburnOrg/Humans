@@ -115,31 +115,6 @@
         refresh();
     }
 
-    // Kiez Burn fork: <private-value> renders a Show button holding a sealed token. The server records who looked
-    // and answers the text, which replaces the mask and the button.
-    document.addEventListener('click', function (e) {
-        var btn = e.target.closest && e.target.closest('[data-private-reveal]');
-        if (!btn || btn.disabled) return;
-        btn.disabled = true;
-        postJson(btn.getAttribute('data-reveal-url'), { token: btn.getAttribute('data-private-reveal') })
-            .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
-            .then(function (data) {
-                var holder = btn.closest('.private-value') || btn.parentNode;
-                var frameClass = holder.getAttribute('data-reveal-frame');
-                if (frameClass) {
-                    // An email body: shown sandboxed, never as page markup.
-                    var frame = document.createElement('iframe');
-                    frame.className = frameClass;
-                    frame.setAttribute('sandbox', '');
-                    frame.srcdoc = data.text || '';
-                    holder.replaceChildren(frame);
-                } else {
-                    holder.textContent = data.text || '';
-                }
-            })
-            .catch(function () { btn.disabled = false; });
-    });
-
     window.Humans = Object.assign(window.Humans || {}, {
         csrfToken: csrfToken,
         escapeHtml: escapeHtml,
@@ -167,6 +142,31 @@
         });
     }
 })();
+
+// Kiez Burn fork: <private-value> renders a Show button holding a sealed token. The server records who looked
+// and answers the text, which replaces the mask and the button.
+document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-private-reveal]');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    window.Humans.postJson(btn.getAttribute('data-reveal-url'), { token: btn.getAttribute('data-private-reveal') })
+        .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+        .then(function (data) {
+            var holder = btn.closest('.private-value') || btn.parentNode;
+            var frameClass = holder.getAttribute('data-reveal-frame');
+            if (frameClass) {
+                // An email body: shown sandboxed, never as page markup.
+                var frame = document.createElement('iframe');
+                frame.className = frameClass;
+                frame.setAttribute('sandbox', '');
+                frame.srcdoc = data.text || '';
+                holder.replaceChildren(frame);
+            } else {
+                holder.textContent = data.text || '';
+            }
+        })
+        .catch(function () { btn.disabled = false; });
+});
 
 // Generic confirmation handler for [data-confirm] attributes on non-form elements (links, buttons)
 document.addEventListener('click', function (e) {
