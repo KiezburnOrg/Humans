@@ -10,12 +10,12 @@ namespace Humans.Base.Tests.Caching;
 public class TrackedCacheStartupSafetyTests
 {
     [HumansFact]
-    public async Task StartAsync_swallows_warmup_exception_and_logs_warning()
+    public async Task StartAsync_WarmupThrows_LogsWarning()
     {
         var logger = Substitute.For<ILogger>();
         var sut = new ThrowingCache("test-cache", warmOnStartup: true, logger);
 
-        var act = async () => await ((IHostedService)sut).StartAsync(Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await ((IHostedService)sut).StartAsync(CancellationToken.None);
 
         await act.Should().NotThrowAsync(
             "no-startup-guards HARD RULE — the host MUST boot even when warmup fails");
@@ -31,24 +31,24 @@ public class TrackedCacheStartupSafetyTests
     }
 
     [HumansFact]
-    public async Task StartAsync_completes_then_next_read_retries_warm()
+    public async Task StartAsync_Completed_NextReadRetriesWarm()
     {
         var sut = new ThrowingCache("test-cache", warmOnStartup: true);
 
-        await ((IHostedService)sut).StartAsync(Xunit.TestContext.Current.CancellationToken);
+        await ((IHostedService)sut).StartAsync(CancellationToken.None);
         sut.WarmAttempts.Should().Be(1, "first attempt failed during startup");
 
         sut.ShouldThrow = false;
-        await sut.WarmFromOutsideAsync(Xunit.TestContext.Current.CancellationToken);
+        await sut.WarmFromOutsideAsync(CancellationToken.None);
 
         sut.WarmAttempts.Should().Be(2, "subsequent read must re-trigger warm");
-        sut.IsWarmedUpExposed.Should().BeTrue("recovery warm succeeded");
+        sut.IsWarmedUp.Should().BeTrue("recovery warm succeeded");
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task StartAsync_propagates_OperationCanceledException_when_token_canceled(bool loaderThrows)
+    public async Task StartAsync_TokenCanceled_ThrowsCanceled(bool loaderThrows)
     {
         using var cts = new CancellationTokenSource();
         var sut = new CancellingCache("test-cache", warmOnStartup: true, cts, loaderThrows);
@@ -62,11 +62,10 @@ public class TrackedCacheStartupSafetyTests
     }
 
     [HumansFact]
-    public async Task Warmup_failure_discards_partial_rows_before_retrying_a_changed_source()
+    public async Task Warmup_Failed_DiscardsPartialRows()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var sut = new ThrowingCache("partial-warm", warmOnStartup: true);
-        Func<Task> warm = () => sut.WarmFromOutsideAsync(ct);
+        Func<Task> warm = () => sut.WarmFromOutsideAsync(CancellationToken.None);
 
         await warm.Should().ThrowAsync<InvalidOperationException>();
         sut.AsReadOnlyDictionary.Should().BeEmpty();
@@ -82,11 +81,11 @@ public class TrackedCacheStartupSafetyTests
     }
 
     [HumansFact]
-    public async Task StartAsync_is_noop_when_warmOnStartup_false()
+    public async Task StartAsync_WarmOnStartupOff_DoesNothing()
     {
         var sut = new ThrowingCache("test-cache", warmOnStartup: false);
 
-        await ((IHostedService)sut).StartAsync(Xunit.TestContext.Current.CancellationToken);
+        await ((IHostedService)sut).StartAsync(CancellationToken.None);
 
         sut.WarmAttempts.Should().Be(0);
     }
@@ -102,10 +101,9 @@ public class TrackedCacheStartupSafetyTests
     [Xunit.InlineData("Clear", true)]
     public async Task Warmup_OverlappingMutation_ReloadsACompleteCurrentSnapshot(string mutation, bool afterPublication)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var sut = new PausedWarmCache(afterPublication);
-        var warm = sut.WarmAsync(ct);
-        await sut.Paused.Task.WaitAsync(ct);
+        var warm = sut.WarmAsync(CancellationToken.None);
+        await sut.Paused.Task.WaitAsync(Xunit.TestContext.Current.CancellationToken);
         sut.Source[1] = "fresh";
         switch (mutation)
         {
@@ -154,7 +152,6 @@ public class TrackedCacheStartupSafetyTests
         public Dictionary<Guid, string> Source { get; } = new() { [Guid.NewGuid()] = "partial row" };
         public int WarmAttempts;
         public bool ShouldThrow = true;
-        public bool IsWarmedUpExposed => IsWarmedUp;
 
         public Task WarmFromOutsideAsync(CancellationToken ct) => EnsureWarmedAsync(ct);
 

@@ -1,9 +1,10 @@
-using Humans.AuditLog.Contracts;
+using System.Transactions;
+using System.Globalization;
+using Humans.Audit.Contracts;
 using NodaTime;
 using Humans.Base.Extensions;
 using Humans.Base.Constants;
 using Humans.Base.Enums;
-using Humans.Budget.Contracts;
 using Humans.Users.Contracts;
 using Humans.Campaigns.Contracts;
 using Humans.Settings.Contracts;
@@ -24,7 +25,6 @@ internal sealed class TicketQueryService(
     IOrgTimeZone orgTimeZone,
     ITicketRepository ticketRepository,
     ITicketTransferRepository ticketTransferRepository,
-    IBudgetService budgetService,
     ICampaignService campaignService,
     IUserService userService,
     IUserEmailService userEmailService,
@@ -34,29 +34,60 @@ internal sealed class TicketQueryService(
     IAuditLogService auditLog,
     IClock clock,
     IEventParticipationRepository participations,
-    ITicketCheckoutService checkout) : ITicketManagement
+    ITicketCheckoutService checkout,
+    TicketsCaller ticketsCaller) : ITicketManagement
 {
     public async Task<IReadOnlyList<EventParticipationInfo>> GetParticipationsAsync(
         Guid userId, CancellationToken ct = default)
     {
         var info = await userService.GetUserInfoAsync(userId, ct);
         var id = info?.Id ?? userId;
-        return ToParticipationInfos(await participations.GetByUserIdAsync(id, ct));
+        return await ToParticipationInfosAsync(await participations.GetByUserIdAsync(id, ct), ct);
     }
 
     public async Task<IReadOnlyList<EventParticipationInfo>> GetAllParticipationsAsync(CancellationToken ct = default) =>
-        ToParticipationInfos(await participations.GetAllAsync(ct));
+        await ToParticipationInfosAsync(await participations.GetAllAsync(ct), ct);
 
-    private static List<EventParticipationInfo> ToParticipationInfos(IReadOnlyList<EventParticipation> rows) =>
-        [.. rows.Where(r => r.Status is not null).Select(ToParticipationInfo)];
-
-    private static EventParticipationInfo ToParticipationInfo(EventParticipation r) =>
-        new(r.UserId, r.Year, r.Status!.Value, r.Source, r.DeclaredAt, r.CheckedInAt);
-
-    public async Task<IReadOnlyList<TicketOrderInfo>> GetTicketOrdersAsync(CancellationToken ct = default)
+    /// <summary>An unstamped row reads as its year's earliest event, the one the data migration will stamp.</summary>
+    private async Task<List<EventParticipationInfo>> ToParticipationInfosAsync(
+        IReadOnlyList<EventParticipation> rows, CancellationToken ct)
     {
-        var syncState = await ticketRepository.GetSyncStateAsync(ct);
-        var currentEventId = syncState?.VendorEventId;
+        var events = rows.Any(r => r.EventSettingsId is null)
+            ? await settingsService.GetAllEventSettingsAsync(ct)
+            : [];
+        return [.. rows.Where(r => r.Status is not null).Select(r => new EventParticipationInfo(
+            r.UserId,
+            r.EventSettingsId ?? EventParticipationService.PickEventForYear(events, r.Year)?.Id,
+            r.Year, r.Status!.Value, r.Source, r.DeclaredAt, r.CheckedInAt))];
+    }
+
+    public async Task<IReadOnlyList<TicketOrderInfo>> GetTicketOrdersAsync(CancellationToken ct = default) =>
+        [.. await GetVendorTicketOrdersAsync(ct), .. await GetCheckoutTicketOrdersAsync(ct)];
+
+    public async Task<IReadOnlyList<TicketOrderInfo>> GetCheckoutTicketOrdersAsync(CancellationToken ct = default)
+    {
+        var sales = await LoadCheckoutSalesAsync(ct);
+        var activeEventId = settingsService.GetActiveEventSettings()?.Id;
+        return [.. sales.SelectMany(s => s.Orders.Select(o => CheckoutOrderProjection.ToOrderInfo(
+            o, s.TicketsByOrder[o.Id], s.Ticketing.EventSettingsId, activeEventId)))];
+    }
+
+    private async Task<List<CheckoutSale>> LoadCheckoutSalesAsync(CancellationToken ct)
+    {
+        var sales = new List<CheckoutSale>();
+        foreach (var ticketing in await checkout.ListTicketingSettingsAsync(ct))
+        {
+            var orders = (await checkout.GetOrdersForSettingsAsync(ticketing.Id, ct))
+                .Where(CheckoutOrderProjection.Counts)
+                .ToList();
+            var tickets = orders.Count == 0 ? [] : await checkout.GetTicketsForSettingsAsync(ticketing.Id, ct);
+            sales.Add(new CheckoutSale(ticketing, orders, tickets.ToLookup(t => t.OrderId)));
+        }
+        return sales;
+    }
+
+    public async Task<IReadOnlyList<TicketOrderInfo>> GetVendorTicketOrdersAsync(CancellationToken ct = default)
+    {
         var orders = await ticketRepository.GetAllOrdersWithAttendeesAsync(ct);
 
         var approved = await ticketTransferRepository.GetApprovedAsync(ct);
@@ -64,7 +95,7 @@ internal sealed class TicketQueryService(
             .GroupBy(t => t.OriginalTicketAttendeeId)
             .ToDictionary(g => g.Key, g => g.MaxBy(t => t.DecidedAt)!);
 
-        return orders.Select(o => Project(o, currentEventId, transfersByAttendee)).ToList();
+        return orders.Select(o => Project(o, transfersByAttendee)).ToList();
     }
 
     public async Task<TicketAttendeeInfo?> FindCurrentEventAttendeeByBarcodeAsync(
@@ -128,24 +159,27 @@ internal sealed class TicketQueryService(
         return new AttendeesPageResult { Rows = rows.ToList(), TotalCount = totalCount };
     }
 
-    public async Task<List<AttendeeExportRow>> GetAttendeeExportDataAsync(Guid actorUserId, CancellationToken ct = default)
+    public async Task<List<AttendeeExportRow>> GetAttendeeExportDataAsync(CancellationToken ct = default)
     {
+        var actorUserId = await ticketsCaller.RequireTicketsAdminAsync(ct);
         var rows = await ticketRepository.GetAttendeeExportDataAsync(ct);
         await auditLog.LogAsync(TicketsAuditActions.TicketAttendeesExported, "Tickets", Guid.Empty,
             $"Attendee list exported: {rows.Count} rows", actorUserId);
         return rows.ToList();
     }
 
-    public async Task<List<OrderExportRow>> GetOrderExportDataAsync(Guid actorUserId, CancellationToken ct = default)
+    public async Task<List<OrderExportRow>> GetOrderExportDataAsync(CancellationToken ct = default)
     {
+        var actorUserId = await ticketsCaller.RequireTicketsAdminAsync(ct);
         var rows = await ticketRepository.GetOrderExportDataAsync(ct);
         await auditLog.LogAsync(TicketsAuditActions.TicketOrdersExported, "Tickets", Guid.Empty,
             $"Order list exported: {rows.Count} rows", actorUserId);
         return rows.ToList();
     }
 
-    public async Task<List<DonationExportRow>> GetDonationExportDataAsync(Guid actorUserId, CancellationToken ct = default)
+    public async Task<List<DonationExportRow>> GetDonationExportDataAsync(CancellationToken ct = default)
     {
+        var actorUserId = await ticketsCaller.RequireAdminAsync(ct);
         var orders = (await ticketRepository.GetOrderExportDataAsync(ct))
             .Where(o => string.Equals(o.PaymentStatus, nameof(TicketPaymentStatus.Paid), StringComparison.Ordinal));
 
@@ -178,14 +212,14 @@ internal sealed class TicketQueryService(
         await auditLog.LogAsync(
             TicketsAuditActions.TicketDonationsExported,
             "Tickets", Guid.Empty,
-            description: $"Donor list exported: {rows.Count} donation rows, {rows.Sum(r => r.Amount):F2} EUR",
+            description: string.Create(CultureInfo.InvariantCulture, $"Donor list exported: {rows.Count} donation rows, {rows.Sum(r => r.Amount):F2} EUR"),
             actorUserId: actorUserId);
 
         return rows;
     }
 
     private static TicketOrderInfo Project(
-        TicketOrder o, string? currentEventId,
+        TicketOrder o,
         IReadOnlyDictionary<Guid, TicketTransferRequest> transfersByAttendee) => new(
         Id: o.Id,
         BuyerEmail: o.BuyerEmail,
@@ -194,15 +228,13 @@ internal sealed class TicketQueryService(
         VendorEventId: o.VendorEventId,
         PurchasedAt: o.PurchasedAt,
         MatchedUserId: o.MatchedUserId,
-        IsCurrentEvent: !string.IsNullOrEmpty(currentEventId)
-            && string.Equals(o.VendorEventId, currentEventId, StringComparison.Ordinal),
+        IsCurrentEvent: false,
         Attendees: o.Attendees.Select(a =>
         {
             transfersByAttendee.TryGetValue(a.Id, out var tr);
             var hasTransfer = a.Status == TicketAttendeeStatus.Void && tr is not null;
             return new TicketAttendeeInfo(
                 Id: a.Id,
-                VendorTicketId: a.VendorTicketId,
                 AttendeeName: a.AttendeeName,
                 AttendeeEmail: a.AttendeeEmail,
                 TicketTypeName: a.TicketTypeName,
@@ -215,8 +247,7 @@ internal sealed class TicketQueryService(
         }).ToList(),
         StripeFee: o.StripeFee,
         ApplicationFee: o.ApplicationFee,
-        FeeTax: o.FeeTax,
-        WithheldTax: o.WithheldTax);
+        FeeTax: o.FeeTax);
 
     private const string SalesRecordRetention =
         "Partially retained: the order/attendee row itself (amount, currency, ticket type, " +
@@ -256,10 +287,10 @@ internal sealed class TicketQueryService(
 
         var activeEvent = settingsService.GetActiveEventSettings();
         HashSet<Guid> notAttendingSet = [];
-        if (activeEvent is not null && activeEvent.Year > 0)
+        if (activeEvent is not null)
         {
             notAttendingSet = (await GetAllParticipationsAsync(ct))
-                .Where(ep => ep.Year == activeEvent.Year && ep.Status == ParticipationStatus.NotAttending)
+                .Where(ep => ep.EventSettingsId == activeEvent.Id && ep.Status == ParticipationStatus.NotAttending)
                 .Select(ep => ep.UserId)
                 .ToHashSet();
         }
@@ -278,20 +309,13 @@ internal sealed class TicketQueryService(
         var emailsById = await userEmailService.GetNotificationEmailsByUserIdsAsync(candidateIds, ct);
         var candidateIdSet = candidateIds.ToHashSet();
         var teamsByIdLookup = await teamService.GetTeamsAsync(ct);
-        var teamsByUser = new Dictionary<Guid, IReadOnlyList<string>>();
-        foreach (var team in teamsByIdLookup.Values
-            .Where(t => t.IsActive && t.SystemTeamType == SystemTeamType.None && !t.IsHidden))
-        {
-            foreach (var member in team.Members.Where(m => candidateIdSet.Contains(m.UserId)))
-            {
-                if (!teamsByUser.TryGetValue(member.UserId, out var names))
-                {
-                    names = new List<string>();
-                    teamsByUser[member.UserId] = names;
-                }
-                ((List<string>)names).Add(team.Name);
-            }
-        }
+        var teamsByUser = teamsByIdLookup.Values
+            .Where(t => t.IsActive && t.SystemTeamType == SystemTeamType.None && !t.IsHidden)
+            .SelectMany(team => team.Members
+                .Where(m => candidateIdSet.Contains(m.UserId))
+                .Select(m => (m.UserId, team.Name)))
+            .GroupBy(m => m.UserId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(m => m.Name).ToList());
 
         var usersById = allUsers.ToDictionary(u => u.Id);
         var tiers = await governanceService.GetMembershipTiersAsync(ct);
@@ -405,36 +429,40 @@ internal sealed class TicketQueryService(
 
     private async Task<HashSet<Guid>> GetCurrentEventTicketHolderIdsAsync(CancellationToken ct)
     {
-        var syncState = await ticketRepository.GetSyncStateAsync(ct);
-        if (syncState is null || string.IsNullOrEmpty(syncState.VendorEventId))
-            return [];
-
-        var ids = await ticketRepository.GetEventTicketHolderUserIdsAsync(syncState.VendorEventId, ct);
-        return ids.ToHashSet();
+        var checkoutOrders = await GetCheckoutTicketOrdersAsync(ct);
+        return checkoutOrders
+            .Where(o => o.IsCurrentEvent)
+            .SelectMany(o => o.Attendees)
+            .Where(a => a.Status == TicketAttendeeStatus.Valid && a.MatchedUserId is not null)
+            .Select(a => a.MatchedUserId!.Value)
+            .ToHashSet();
     }
 
     public async Task<TicketDashboardStats> GetDashboardStatsAsync(CancellationToken ct = default)
     {
-        // Crash recovery: a sync stuck in Running for 30 minutes resets.
-        var now = clock.GetCurrentInstant();
-        var staleThreshold = now - Duration.FromMinutes(30);
-        var syncState = await ticketRepository.ResetStaleRunningStateAsync(
-            olderThan: staleThreshold,
-            now: now,
-            errorMessage: "Sync state was stuck in Running for >30 minutes (likely crash). Auto-reset.", ct);
+        var syncState = await ticketRepository.GetSyncStateAsync(ct);
 
         var totals = await ticketRepository.GetDashboardTotalsAsync(ct);
+        var checkoutSales = await LoadCheckoutSalesAsync(ct);
+        var checkoutPaid = CheckoutOrderProjection.SalesRows(checkoutSales).Where(r => r.Paid is not null).ToList();
 
-        var revenue = totals.GrossRevenue;
-        var totalStripeFees = totals.TotalStripeFees;
+        var revenue = totals.GrossRevenue + checkoutPaid.Sum(r => r.Paid!.TotalAmount);
+        var totalStripeFees = totals.TotalStripeFees + checkoutPaid.Sum(r => r.Paid!.StripeFee ?? 0m);
         var totalAppFees = totals.TotalApplicationFees;
-        var ticketsSold = totals.TicketsSold;
+        var ticketsSold = totals.TicketsSold + checkoutPaid.Sum(r => r.Paid!.AttendeeCount);
         // Stripe keeps fee VAT and withheld tax like the fees, so they reduce the payout too.
         var netRevenue = revenue - totalStripeFees - totalAppFees - totals.TotalFeeTax - totals.TotalWithheldTax;
         var grossAvgPrice = ticketsSold > 0 ? revenue / ticketsSold : 0;
         var unmatchedCount = totals.UnmatchedOrderCount;
 
-        var feeData = await ticketRepository.GetPaidOrderPaymentMethodsAsync(ct);
+        // A checkout order's fee was charged on its whole total, so the effective rate reads against that.
+        var feeData = (await ticketRepository.GetPaidOrderPaymentMethodsAsync(ct))
+            .Concat(checkoutPaid.Where(r => r.Order.PaymentMethod is not null).Select(r => new PaidOrderPaymentMethodRow
+            {
+                PaymentMethod = r.Order.PaymentMethod,
+                TotalAmount = r.Order.TotalMinor / 100m,
+                StripeFee = r.Paid!.StripeFee,
+            }));
 
         var feesByMethod = feeData
             .GroupBy(
@@ -456,7 +484,12 @@ internal sealed class TicketQueryService(
             })
             .ToList();
 
-        var orderDates = await ticketRepository.GetOrderDateAttendeeCountsAsync(ct);
+        var orderDates = (await ticketRepository.GetOrderDateAttendeeCountsAsync(ct))
+            .Concat(checkoutPaid.Select(r => new OrderDateAndCount
+            {
+                PurchasedAt = r.Paid!.PurchasedAt,
+                AttendeeCount = r.Paid.AttendeeCount,
+            }));
 
         var salesByDate = orderDates
             .GroupBy(o => o.PurchasedAt.InUtc().Date)
@@ -488,7 +521,20 @@ internal sealed class TicketQueryService(
             }
         }
 
-        var recentOrders = await ticketRepository.GetRecentOrdersAsync(count: 10, ct);
+        var recentOrders = (await ticketRepository.GetRecentOrdersAsync(count: RecentOrderCount, ct))
+            .Concat(checkoutSales.SelectMany(s => s.Orders.Select(o => new RecentOrder
+            {
+                BuyerName = o.BuyerName,
+                TicketCount = s.TicketsByOrder[o.Id].Count(),
+                Amount = (o.TotalMinor - CheckoutOrderProjection.ReturnedMinor(o)) / 100m,
+                Currency = o.Currency,
+                PurchasedAt = CheckoutOrderProjection.PurchasedAt(o),
+                IsMatched = true,
+                PaymentStatus = CheckoutOrderProjection.PaymentStatus(o),
+            })))
+            // arch:db-sort-ok top-N selector over both order sources
+            .OrderByDescending(o => o.PurchasedAt)
+            .Take(RecentOrderCount);
 
         return new TicketDashboardStats
         {
@@ -504,51 +550,33 @@ internal sealed class TicketQueryService(
             FeesByPaymentMethod = feesByMethod,
             DailySalesPoints = dailySalesPoints,
             RecentOrders = recentOrders.ToList(),
-            SyncStatus = syncState?.SyncStatus ?? TicketSyncStatus.Idle,
-            SyncError = syncState?.LastError,
             LastSyncAt = syncState?.LastSyncAt,
         };
     }
 
-    public async Task<BreakEvenResult> CalculateBreakEvenAsync(
-        int ticketsSold,
-        decimal grossRevenue,
-        string currency,
-        bool canAccessFinance,
-        int fallbackTarget, CancellationToken ct = default)
+    private const int RecentOrderCount = 10;
+
+    public Task<int> GetPostEventHoldDaysAsync(CancellationToken ct = default) =>
+        ticketRepository.GetPostEventHoldDaysAsync(ct);
+
+    public async Task SetPostEventHoldDaysAsync(int days, CancellationToken ct = default)
     {
-        if (ticketsSold <= 0 || grossRevenue <= 0)
-            return new BreakEvenResult { Target = fallbackTarget };
+        var actorUserId = await ticketsCaller.RequireTicketsAdminAsync(ct);
+        await ticketRepository.SetPostEventHoldDaysAsync(days, ct);
+        await auditLog.LogAsync(TicketsAuditActions.TicketPostEventHoldSet, "TicketSettings", Guid.Empty,
+            $"Set the post-event hold to {days} day(s).", actorUserId);
+    }
 
-        var activeBudgetYear = await budgetService.GetActiveYearAsync(ct);
-        if (activeBudgetYear is null)
-            return new BreakEvenResult { Target = fallbackTarget };
-
-        var summary = budgetService.ComputeBudgetSummary(activeBudgetYear.Groups);
-        var plannedExpenses = Math.Abs(summary.TotalExpenses);
-        if (plannedExpenses <= 0)
-            return new BreakEvenResult { Target = fallbackTarget };
-
-        // break-even = sold + ceil((plannedExpenses - revenue) / avgPrice)
-        var grossAverageTicketPrice = grossRevenue / ticketsSold;
-        var remainingExpenses = Math.Max(0m, plannedExpenses - grossRevenue);
-        long remainingTicketsToSell = 0;
-        if (remainingExpenses > 0)
-        {
-            var remainingTicketCount = Math.Ceiling(remainingExpenses / grossAverageTicketPrice);
-            remainingTicketsToSell = remainingTicketCount > int.MaxValue
-                ? int.MaxValue
-                : decimal.ToInt32(remainingTicketCount);
-        }
-
-        var breakEvenTarget = ticketsSold + remainingTicketsToSell;
-        var target = breakEvenTarget > int.MaxValue ? int.MaxValue : (int)breakEvenTarget;
-
-        var detail = canAccessFinance
-            ? $"{currency} {remainingExpenses:N2} remaining expenses / {currency} {grossAverageTicketPrice:N2} gross avg. per ticket = {remainingTicketsToSell:N0} tickets still to sell"
-            : null;
-
-        return new BreakEvenResult { Target = target, Detail = detail };
+    public async Task ReassignAsync(Guid mergedFromUserId, Guid mergedToUserId, Guid actorUserId, Instant now,
+        CancellationToken ct)
+    {
+        // Both repositories own Tickets tables; a transfer failure must not leave ownership half reassigned.
+        using var scope = new TransactionScope(TransactionScopeOption.Required,
+            new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted },
+            TransactionScopeAsyncFlowOption.Enabled);
+        await ticketRepository.ReassignToUserAsync(mergedFromUserId, mergedToUserId, ct);
+        await ticketTransferRepository.ReassignUserAsync(mergedFromUserId, mergedToUserId, ct);
+        scope.Complete();
     }
 
     public async Task<CodeTrackingData> GetCodeTrackingDataAsync(string? search, CancellationToken ct = default)
@@ -627,7 +655,10 @@ internal sealed class TicketQueryService(
 
     public async Task<TicketSalesAggregates> GetSalesAggregatesAsync(CancellationToken ct = default)
     {
-        var orders = await ticketRepository.GetPaidOrderSalesRowsAsync(ct);
+        var checkoutRows = CheckoutOrderProjection.SalesRows(await LoadCheckoutSalesAsync(ct));
+        var orders = (await ticketRepository.GetPaidOrderSalesRowsAsync(ct))
+            .Concat(checkoutRows.Where(r => r.Paid is not null).Select(r => r.Paid!))
+            .ToList();
 
         var weeklySales = orders
             .GroupBy(o =>
@@ -675,7 +706,8 @@ internal sealed class TicketQueryService(
             })
             .ToList();
 
-        var refunded = await ticketRepository.GetRefundedOrderRowsAsync(ct);
+        var refunded = (await ticketRepository.GetRefundedOrderRowsAsync(ct))
+            .Concat(checkoutRows.Where(r => r.Refunded is not null).Select(r => r.Refunded!));
         var refundedByMonth = refunded
             .GroupBy(r => MonthKey(r.PurchasedAt))
             .ToDictionary(g => g.Key, g => g.ToList());
@@ -709,7 +741,13 @@ internal sealed class TicketQueryService(
             })
             .ToList();
 
-        var attendees = await ticketRepository.GetPaidAttendeeTypePriceRowsAsync(ct);
+        var attendees = (await ticketRepository.GetPaidAttendeeTypePriceRowsAsync(ct))
+            .Concat(checkoutRows.Where(r => r.Paid is not null).SelectMany(r => r.Tickets.Where(t => t.IsHeld))
+                .Select(t => new PaidAttendeeTypePriceRow
+                {
+                    TicketTypeName = TicketGateLookup.Label(t),
+                    Price = t.PricePaidMinor / 100m,
+                }));
 
         var byTicketType = attendees
             .GroupBy(a => (a.TicketTypeName, a.Price))
@@ -809,26 +847,20 @@ internal sealed class TicketQueryService(
 
         var attendees = await ticketRepository.GetAttendeesVisibleToUserAsync(userId, ct);
         var tickets = attendees
-            .Where(a => TicketAttendeeOwnership.IsCurrentOwner(a, userId))
+            // Never fall back to the order buyer: that leaks tickets across accounts.
+            .Where(a => a.MatchedUserId == userId)
             .Select(a => new UserTicketHoldingRow(
-                a.Id,
                 a.AttendeeName,
                 a.AttendeeEmail,
-                a.Status,
-                CheckedInAt: a.CheckedInAt))
+                a.Status))
             .ToList();
 
         var ticketCount = await ComputeUserTicketCountAsync(userId, ct);
-        var syncState = await ticketRepository.GetSyncStateAsync(ct);
-        var hasCurrentEventTicket = syncState is not null
-            && !string.IsNullOrEmpty(syncState.VendorEventId)
-            && await ticketRepository.HasEventTicketAsync(userId, syncState.VendorEventId, ct);
-        var postEventHoldDate = await GetPostEventHoldDateAsync(userId, hasCurrentEventTicket, ct);
+        var postEventHoldDate = await GetPostEventHoldDateAsync(userId, ct);
 
         return new UserTicketHoldings(
             orderCount,
             tickets,
-            hasCurrentEventTicket,
             ticketCount,
             postEventHoldDate)
         {
@@ -838,15 +870,11 @@ internal sealed class TicketQueryService(
     }
 
     /// <summary>
-    /// The latest hold over the active event (a vendor-synced ticket) and every event the person holds a Humans-issued
-    /// ticket for; null once all of them are past.
+    /// The latest hold over every event the person holds a Humans-issued ticket for; null once all are past.
     /// </summary>
-    private async Task<Instant?> GetPostEventHoldDateAsync(Guid userId, bool hasCurrentEventTicket, CancellationToken ct)
+    private async Task<Instant?> GetPostEventHoldDateAsync(Guid userId, CancellationToken ct)
     {
         var events = new List<EventSettingsInfo>();
-        if (hasCurrentEventTicket && settingsService.GetActiveEventSettings() is { } activeEvent)
-            events.Add(activeEvent);
-
         var heldSettingsIds = (await checkout.GetTicketsForHolderAsync(userId, ct))
             .Where(t => t.IsHeld)
             .Select(t => t.TicketingSettingsId)
@@ -859,17 +887,19 @@ internal sealed class TicketQueryService(
         }
 
         var now = clock.GetCurrentInstant();
-        return events.Select(PostEventHoldDate)
+        var holdDays = await ticketRepository.GetPostEventHoldDaysAsync(ct);
+        return events.Select(ev => PostEventHoldDate(ev, holdDays))
             .Where(hold => hold > now)
             .Select(hold => (Instant?)hold)
             .Max();
     }
 
-    /// <summary>A ticket holder's deletion waits until about 30 days after the event (use case H19).</summary>
-    private static readonly Period PostEventHold = Period.FromDays(30);
-
-    private static Instant PostEventHoldDate(EventSettingsInfo ev) =>
-        ev.GateOpeningDate.PlusDays(ev.StrikeEndOffset + 1).Plus(PostEventHold).AtStartOfDayInZone(ev.TimeZone).ToInstant();
+    /// <summary>
+    /// A ticket holder's deletion waits until <paramref name="holdDays"/> after the event's strike (use case H19); the
+    /// event's personal data is erased at the platform from then on.
+    /// </summary>
+    internal static Instant PostEventHoldDate(EventSettingsInfo ev, int holdDays) =>
+        ev.GateOpeningDate.PlusDays(ev.StrikeEndOffset + 1 + holdDays).AtStartOfDayInZone(ev.TimeZone).ToInstant();
 
     private async Task<int> ComputeUserTicketCountAsync(Guid userId, CancellationToken ct)
     {
@@ -879,7 +909,7 @@ internal sealed class TicketQueryService(
         if (matchedCount > 0)
             return matchedCount;
 
-        // Same verified-email index the sync matches with, so an alias verified by two users counts for neither.
+        // An alias verified by two users counts for neither.
         var attendeeEmails = await ticketRepository.GetValidAttendeeEmailsAsync(ct);
         if (attendeeEmails.Count == 0)
             return 0;
@@ -888,57 +918,29 @@ internal sealed class TicketQueryService(
         return attendeeEmails.Count(email => lookup.TryGetValue(email, out var owner) && owner == userId);
     }
 
-    private async Task<UserTicketExportData> GetUserTicketExportDataAsync(
-        Guid userId, CancellationToken ct = default)
-    {
-        var orders = await ticketRepository.GetOrdersMatchedToUserAsync(userId, ct);
-        var orderRows = orders
-            .Select(o => new UserTicketOrderExportRow(
-                o.BuyerName,
-                o.BuyerEmail,
-                o.TotalAmount,
-                o.Currency,
-                o.PaymentStatus.ToString(),
-                o.DiscountCode,
-                o.PurchasedAt))
-            .ToList();
-
-        var attendees = await ticketRepository.GetAttendeesMatchedToUserAsync(userId, ct);
-        var attendeeRows = attendees
-            .Select(a => new UserTicketAttendeeExportRow(
-                a.AttendeeName,
-                a.AttendeeEmail,
-                a.TicketTypeName,
-                a.Price,
-                a.Status.ToString()))
-            .ToList();
-
-        return new UserTicketExportData(orderRows, attendeeRows);
-    }
-
     public async Task<IReadOnlyList<UserDataSlice>> ContributeForUserAsync(
         Guid userId, CancellationToken ct)
     {
-        var export = await GetUserTicketExportDataAsync(userId, ct);
-
-        var ordersSlice = new UserDataSlice(TicketOrders, export.Orders.Select(o => new
+        var orders = await ticketRepository.GetOrdersMatchedToUserAsync(userId, ct);
+        var ordersSlice = new UserDataSlice(TicketOrders, orders.Select(o => new
         {
             o.BuyerName,
             o.BuyerEmail,
             o.TotalAmount,
             o.Currency,
-            o.PaymentStatus,
+            PaymentStatus = o.PaymentStatus.ToString(),
             o.DiscountCode,
             PurchasedAt = o.PurchasedAt.ToIso8601(),
         }).ToList());
 
-        var attendeesSlice = new UserDataSlice(TicketAttendeeMatches, export.Attendees.Select(a => new
+        var attendees = await ticketRepository.GetAttendeesMatchedToUserAsync(userId, ct);
+        var attendeesSlice = new UserDataSlice(TicketAttendeeMatches, attendees.Select(a => new
         {
             a.AttendeeName,
             a.AttendeeEmail,
             a.TicketTypeName,
             a.Price,
-            a.Status,
+            Status = a.Status.ToString(),
         }).ToList());
 
         return [ordersSlice, attendeesSlice];

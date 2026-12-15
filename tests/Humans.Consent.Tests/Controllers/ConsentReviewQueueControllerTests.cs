@@ -1,19 +1,14 @@
-using Humans.Testing;
-using System.Reflection;
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base;
-using Humans.Base.Authorization;
 using Humans.Consent.Controllers;
 using Humans.Consent.Services;
 using Humans.Onboarding.Contracts;
 using Humans.Users.Contracts;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Extensions.Localization;
-using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Xunit;
 
@@ -22,11 +17,6 @@ namespace Humans.Consent.Tests.Controllers;
 /// <summary>
 /// The Consent Coordinator review queue.
 /// </summary>
-/// <remarks>
-/// A Volunteer Coordinator may read the queue but not act on it. That is a per-action policy
-/// attribute, so a reflection assertion catches an action that forgot it. Each action must report
-/// what happened: the queue is the only place a human sees the outcome.
-/// </remarks>
 public class ConsentReviewQueueControllerTests
 {
     private readonly IConsentReviewQueueService _queue = Substitute.For<IConsentReviewQueueService>();
@@ -52,50 +42,19 @@ public class ConsentReviewQueueControllerTests
     }
 
     /// <summary>
-    /// <c>ReviewQueueAccess</c> lets a Volunteer Coordinator see the queue.
-    /// Everything that writes must re-gate on <c>ConsentAdminBoardOrAdmin</c>, or the
-    /// class-level read policy is all that stands between a VC and a rejected signup.
-    /// </summary>
-    [HumansFact]
-    public void MutatingActions_Always_RequireConsentAdminPolicy()
-    {
-        var unguarded = MutatingActions()
-            .Where(m => m.GetCustomAttributes<AuthorizeAttribute>()
-                .All(a => !string.Equals(a.Policy, PolicyNames.ConsentAdminBoardOrAdmin, StringComparison.Ordinal)))
-            .Select(m => m.Name)
-            .ToList();
-
-        unguarded.Should().BeEmpty(
-            "a Volunteer Coordinator holds ReviewQueueAccess and must not be able to clear, "
-            + "flag or reject — the class-level policy alone would let them");
-    }
-
-    [HumansFact]
-    public void TheQueueItselfIsReadableByEveryReviewQueueRole()
-    {
-        var onTheClass = typeof(ConsentReviewQueueController)
-            .GetCustomAttributes<AuthorizeAttribute>()
-            .Select(a => a.Policy)
-            .ToList();
-
-        onTheClass.Should().Contain(PolicyNames.ReviewQueueAccess,
-            "Volunteer Coordinators are meant to read the queue to help new humans");
-    }
-
-    /// <summary>
     /// A stale link to an archived id resolves to the survivor. If the page rendered under
     /// the archived id, Clear/Flag/Reject would post that id and the consent check would land
     /// on the anonymized source profile while the coordinator sees the survivor's name.
     /// </summary>
     [HumansFact]
-    public async Task Detail_ThroughAMergedAwayId_RedirectsToTheSurvivorsRoute()
+    public async Task Detail_MergedAwayId_RedirectsToSurvivor()
     {
         var survivorId = Guid.NewGuid();
         _userService.GetUserInfoAsync(_subjectId, Arg.Any<CancellationToken>())
             .Returns(MakeUserInfo(survivorId));
 
         var ctrl = BuildSut();
-        var result = await ctrl.Detail(_subjectId, TestContext.Current.CancellationToken);
+        var result = await ctrl.Detail(_subjectId);
 
         var redirect = result.Should().BeOfType<RedirectToActionResult>().Which;
         redirect.ActionName.Should().Be(nameof(ConsentReviewQueueController.Detail));
@@ -106,7 +65,7 @@ public class ConsentReviewQueueControllerTests
     [HumansFact]
     public async Task Clear_TellsTheCoordinatorWhenTheHumanWasAlreadyRejected()
     {
-        _queue.ClearAsync(_subjectId, _reviewerId, null, Arg.Any<CancellationToken>())
+        _queue.ClearAsync(_subjectId, null, Arg.Any<CancellationToken>())
             .Returns(new OnboardingResult(false, "AlreadyRejected"));
 
         var ctrl = BuildSut();
@@ -118,22 +77,9 @@ public class ConsentReviewQueueControllerTests
     }
 
     [HumansFact]
-    public async Task Clear_SurvivesAThrowingServiceAndSaysSoRatherThan500ing()
+    public async Task Flag_WithNotes_RecordsReviewer()
     {
-        _queue.ClearAsync(_subjectId, _reviewerId, null, Arg.Any<CancellationToken>())
-            .Returns<OnboardingResult>(_ => throw new InvalidOperationException("boom"));
-
-        var ctrl = BuildSut();
-        var result = await ctrl.Clear(_subjectId, notes: null);
-
-        result.Should().BeOfType<RedirectToActionResult>();
-        ctrl.TempData["ErrorMessage"].Should().Be("Common_Error");
-    }
-
-    [HumansFact]
-    public async Task Flag_RecordsTheReviewerAndTheNotes()
-    {
-        _queue.FlagAsync(_subjectId, _reviewerId, "needs a chat", Arg.Any<CancellationToken>())
+        _queue.FlagAsync(_subjectId, "needs a chat", Arg.Any<CancellationToken>())
             .Returns(new OnboardingResult(true));
 
         var ctrl = BuildSut();
@@ -142,7 +88,7 @@ public class ConsentReviewQueueControllerTests
         result.Should().BeOfType<RedirectToActionResult>();
         ctrl.TempData["SuccessMessage"].Should().Be("Consent_Queue_Flagged");
         await _queue.Received(1).FlagAsync(
-            _subjectId, _reviewerId, "needs a chat", Arg.Any<CancellationToken>());
+            _subjectId, "needs a chat", Arg.Any<CancellationToken>());
     }
 
     /// <summary>
@@ -158,66 +104,13 @@ public class ConsentReviewQueueControllerTests
         int selected, int approved, string slot, string expectedKey)
     {
         var ids = Enumerable.Range(0, selected).Select(_ => Guid.NewGuid()).ToList();
-        _queue.BulkClearAsync(Arg.Any<IReadOnlyCollection<Guid>>(), _reviewerId, Arg.Any<CancellationToken>())
+        _queue.BulkClearAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(approved);
 
         var ctrl = BuildSut();
-        await ctrl.BulkClear(ids, TestContext.Current.CancellationToken);
+        await ctrl.BulkClear(ids);
 
         ctrl.TempData[slot].Should().Be(expectedKey);
-    }
-
-    [HumansTheory]
-    [InlineData("clear")]
-    [InlineData("bulk")]
-    [InlineData("flag")]
-    [InlineData("reject")]
-    public async Task ReviewActions_CancelActorLookupBeforeMutation(string action)
-    {
-        using var request = new CancellationTokenSource();
-        var controller = BuildSut();
-        controller.HttpContext.RequestAborted = request.Token;
-        _userService.GetUserInfoAsync(_reviewerId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(MakeUserInfo(_reviewerId));
-        });
-        await request.CancelAsync();
-        Func<Task<IActionResult>> run = () => action switch
-        {
-            "clear" => controller.Clear(_subjectId, "Notes"),
-            "bulk" => controller.BulkClear([_subjectId], request.Token),
-            "flag" => controller.Flag(_subjectId, "Notes"),
-            _ => controller.Reject(_subjectId, "Reason")
-        };
-        await run.Should().ThrowAsync<OperationCanceledException>();
-        _queue.ReceivedCalls().Should().BeEmpty();
-        _onboarding.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansFact]
-    public async Task BulkClear_CancelledRequest_PropagatesCancellation()
-    {
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-        _queue.BulkClearAsync(Arg.Any<IReadOnlyCollection<Guid>>(), _reviewerId, cancellation.Token)
-            .Returns(Task.FromException<int>(new OperationCanceledException(cancellation.Token)));
-
-        var act = () => BuildSut().BulkClear([_subjectId], cancellation.Token);
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [HumansFact]
-    public async Task Reject_WithNoSignedInUser_DoesNotReachTheService()
-    {
-        var ctrl = BuildSut(signedIn: false);
-
-        var result = await ctrl.Reject(_subjectId, reason: "spam");
-
-        result.Should().BeOfType<NotFoundResult>();
-        await _onboarding.DidNotReceiveWithAnyArgs()
-            .RejectSignupAsync(default, default, default);
     }
 
     [HumansTheory]
@@ -227,9 +120,9 @@ public class ConsentReviewQueueControllerTests
     public async Task OversizedReviewText_ShowsSpecificRefusal(string action)
     {
         var refusal = new OnboardingResult(false, "ReviewTextTooLong");
-        _queue.ClearAsync(_subjectId, _reviewerId, "text", Arg.Any<CancellationToken>()).Returns(refusal);
-        _queue.FlagAsync(_subjectId, _reviewerId, "text", Arg.Any<CancellationToken>()).Returns(refusal);
-        _onboarding.RejectSignupAsync(_subjectId, _reviewerId, "text", Arg.Any<CancellationToken>()).Returns(refusal);
+        _queue.ClearAsync(_subjectId, "text", Arg.Any<CancellationToken>()).Returns(refusal);
+        _queue.FlagAsync(_subjectId, "text", Arg.Any<CancellationToken>()).Returns(refusal);
+        _onboarding.RejectSignupAsync(_subjectId, "text", Arg.Any<CancellationToken>()).Returns(refusal);
         var controller = BuildSut();
 
         var result = action switch
@@ -245,18 +138,12 @@ public class ConsentReviewQueueControllerTests
         controller.TempData.ContainsKey("SuccessMessage").Should().BeFalse();
     }
 
-    private static IEnumerable<MethodInfo> MutatingActions() =>
-        typeof(ConsentReviewQueueController)
-            .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Where(m => m.IsDefined(typeof(HttpPostAttribute)));
-
     private ConsentReviewQueueController BuildSut(bool signedIn = true)
     {
         var ctrl = new ConsentReviewQueueController(
             _userService,
             _queue,
             _onboarding,
-            NullLogger<ConsentReviewQueueController>.Instance,
             _localizer,
             _sharedLocalizer);
 

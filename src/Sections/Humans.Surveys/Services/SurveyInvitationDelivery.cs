@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Enums;
 using Humans.Base.Extensions;
 using Humans.Email.Contracts;
@@ -22,6 +22,7 @@ internal sealed class SurveyInvitationDelivery(
     SurveysEmails emailMessages,
     ISurveyInviteTokenProvider tokenProvider,
     SurveyAudience audience,
+    SurveysCaller caller,
     ILogger<SurveyInvitationDelivery> logger) : ISurveyInvitations
 {
     public async Task<int> PreviewAudienceCountAsync(Guid surveyId, CancellationToken ct = default)
@@ -41,12 +42,13 @@ internal sealed class SurveyInvitationDelivery(
         return (await GetNewRecipientsAsync(recipients, participationRows, surveyId, ct)).Count;
     }
 
-    public async Task<SendResult> SendInvitesAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<SendResult> SendInvitesAsync(Guid surveyId, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireManagerAsync(ct);
         var survey = await repo.GetByIdAsync(surveyId, ct);
         if (survey is null)
             return new SendResult(0, 0, 0, "Survey not found.");
-        if (survey.Status != SurveyStatus.Open)
+        if (SurveyWizardFlow.EffectiveStatus(survey.Status, survey.ClosesAt, clock.GetCurrentInstant()) != SurveyStatus.Open)
             return new SendResult(0, 0, 0, "Invitations can only be sent for an Open survey.");
         var audienceError = SurveyDefinitionValidation.AudienceConfigurationError(
             survey.AudienceType, survey.AudienceTeamId, survey.AudienceLoggedInSince, requireAudience: true);
@@ -103,7 +105,7 @@ internal sealed class SurveyInvitationDelivery(
                 var token = tokenProvider.Create(inv.Id);
                 var msg = emailMessages.SurveyInvitation(
                     userId,
-                    user.Email!, name, title, token, culture, customSubject, customMessage);
+                    user.Email!, name, title, token, culture, customSubject, customMessage, survey.PublicSlug);
                 // Retry the invitation delivery without consuming the reminder's invitation-id delivery key.
                 var deliveryKey = $"{msg.TemplateName}:{inv.Id:N}";
                 msg = msg with
@@ -128,7 +130,7 @@ internal sealed class SurveyInvitationDelivery(
             }
         }
 
-        await auditLog.LogAsync(SurveysAuditActions.SurveyInvitesSent, AuditEntityTypes.Survey, surveyId,
+        await auditLog.LogAsync(SurveysAuditActions.SurveyInvitesSent, SurveysAuditSubjectTypes.Survey, surveyId,
             $"Processed {invitationsProcessed} invitation(s); {emailsQueued} email(s) queued, {failed} failed.", actorUserId);
 
         return new SendResult(invitationsProcessed, emailsQueued, failed);
@@ -203,7 +205,7 @@ internal sealed class SurveyInvitationDelivery(
         // re-checked here rather than in the query: Open alone is not answerable, and reminding
         // someone about a survey past its ClosesAt sends them to the Closed page — and spends their
         // one ReminderSentAt stamp doing it.
-        var surveys = new Dictionary<Guid, (LocalizedText Title, string DefaultCulture, bool Answerable)>();
+        var surveys = new Dictionary<Guid, (LocalizedText Title, string DefaultCulture, string? PublicSlug, bool Answerable)>();
 
         var reminded = 0;
         var failures = new List<Exception>();
@@ -243,6 +245,7 @@ internal sealed class SurveyInvitationDelivery(
                         meta = (
                             survey.Title,
                             survey.DefaultCulture,
+                            survey.PublicSlug,
                             SurveyWizardFlow.IsAnswerable(survey.Status, survey.OpensAt, survey.ClosesAt, now));
                         surveys[inv.SurveyId] = meta;
                     }
@@ -256,7 +259,7 @@ internal sealed class SurveyInvitationDelivery(
                     var name = user.BurnerName;
                     var token = tokenProvider.Create(inv.Id);
                     var title = meta.Title.Resolve(culture, meta.DefaultCulture);
-                    var msg = emailMessages.SurveyReminder(inv.UserId, email, name, title, token, culture)
+                    var msg = emailMessages.SurveyReminder(inv.UserId, email, name, title, token, culture, meta.PublicSlug)
                         with
                     { DeliveryId = inv.Id };
 
@@ -273,11 +276,7 @@ internal sealed class SurveyInvitationDelivery(
                     }
                     reminded++;
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     failures.Add(ex);
                     logger.LogError(ex,
@@ -296,8 +295,8 @@ internal sealed class SurveyInvitationDelivery(
         {
             var summary = $"Sent {reminded} survey reminder(s)";
             if (failures.Count > 0) summary += $"; {failures.Count} failed";
-            await auditLog.LogAsync(SurveysAuditActions.SurveyReminderSent, AuditEntityTypes.Survey, Guid.Empty,
-                summary, jobName: AuditEntityTypes.ReminderJob);
+            await auditLog.LogAsync(SurveysAuditActions.SurveyReminderSent, SurveysAuditSubjectTypes.Survey, Guid.Empty,
+                summary, jobName: SurveysAuditSubjectTypes.ReminderJob);
         }
 
         if (failures.Count > 0)

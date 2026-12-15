@@ -41,29 +41,29 @@ internal sealed class ProfileController(
 
     [HttpGet("Me")]
     [AllowBeforeActiveMembership]
-    public async Task<IActionResult> Me(CancellationToken ct)
+    public async Task<IActionResult> Me()
     {
-        var viewModel = await BuildOwnProfileAsync(ct);
+        var viewModel = await BuildOwnProfileAsync();
         return viewModel is null ? NotFound() : View("Index", viewModel);
     }
 
     // Side-by-side trial of the identity-column layout; /Profile/Me stays the live page until Peter picks.
     [HttpGet("~/Users/Me")]
     [AllowBeforeActiveMembership]
-    public async Task<IActionResult> UsersMe(CancellationToken ct)
+    public async Task<IActionResult> UsersMe()
     {
-        var viewModel = await BuildOwnProfileAsync(ct);
+        var viewModel = await BuildOwnProfileAsync();
         return viewModel is null ? NotFound() : View("Me", viewModel);
     }
 
-    private async Task<ProfileViewModel?> BuildOwnProfileAsync(CancellationToken ct)
+    private async Task<ProfileViewModel?> BuildOwnProfileAsync()
     {
-        var info = await GetCurrentUserInfoAsync(ct);
+        var info = await GetCurrentUserInfoAsync();
         if (info is null)
             return null;
 
         var profile = info.Profile;
-        var pendingConsentCount = (await consentService.GetConsentProgressAsync(info.Id, ct)).PendingCount;
+        var pendingConsentCount = (await consentService.GetConsentProgressAsync(info.Id)).PendingCount;
 
         var viewModel = new ProfileViewModel
         {
@@ -79,13 +79,13 @@ internal sealed class ProfileController(
 
     [HttpGet("Me/Edit")]
     [AllowBeforeActiveMembership]
-    public async Task<IActionResult> Edit([FromQuery] bool preview = false, CancellationToken ct = default)
+    public async Task<IActionResult> Edit([FromQuery] bool preview = false)
     {
         var user = await userManager.GetUserAsync(User);
         if (user is null)
             return NotFound();
 
-        var info = await _userService.GetUserInfoAsync(user.Id, ct);
+        var info = await _userService.GetUserInfoAsync(user.Id);
         if (info is null) return NotFound();
 
         var viewModel = ProfileEditViewModelBuilder.Build(info, preview);
@@ -100,7 +100,7 @@ internal sealed class ProfileController(
     [AllowBeforeActiveMembership]
     public async Task<IActionResult> Edit(ProfileViewModel model)
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
+        var user = await GetCurrentUserInfoAsync();
         if (user is null) return NotFound();
         model.UserId = user.Id;
         model.HasCustomProfilePicture = user.Profile?.HasCustomPicture == true;
@@ -139,7 +139,7 @@ internal sealed class ProfileController(
     {
         var cvEntries = model.EditableVolunteerHistory
             .Where(vh => !string.IsNullOrWhiteSpace(vh.EventName) && vh.ParsedDate.HasValue)
-            .Select(vh => new CVEntry(
+            .Select(vh => new CvEntry(
                 vh.Id ?? Guid.Empty,
                 vh.ParsedDate!.Value,
                 vh.EventName,
@@ -224,7 +224,7 @@ internal sealed class ProfileController(
         if (model.ProfilePictureUpload is not { Length: > 0 } upload)
             return (null, null, null);
         using var uploadStream = new MemoryStream();
-        await upload.CopyToAsync(uploadStream, HttpContext.RequestAborted);
+        await upload.CopyToAsync(uploadStream);
         return (uploadStream.ToArray(), upload.ContentType, upload.FileName);
     }
 
@@ -232,16 +232,15 @@ internal sealed class ProfileController(
     [HttpGet("Me/Medical")]
     [AllowBeforeActiveMembership]
     [Humans.Base.Attributes.SectionPart(UsersParts.Medical)]
-    public async Task<IActionResult> Medical(CancellationToken ct)
+    public async Task<IActionResult> Medical()
     {
-        var user = await GetCurrentUserInfoAsync(ct);
-        if (user is null)
+        if (GetCurrentUserId() is not { } userId)
             return NotFound();
 
         return View(new MedicalViewModel
         {
-            MedicalConditions = await medicalConditions.GetOwnAsync(user.Id, ct),
-            UserId = user.Id,
+            MedicalConditions = await medicalConditions.GetOwnAsync(userId),
+            UserId = userId,
         });
     }
 
@@ -251,18 +250,17 @@ internal sealed class ProfileController(
     [Humans.Base.Attributes.SectionPart(UsersParts.Medical)]
     public async Task<IActionResult> Medical([Bind(nameof(MedicalViewModel.MedicalConditions))] MedicalViewModel model)
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null)
+        if (GetCurrentUserId() is not { } userId)
             return NotFound();
 
         try
         {
             // From the principal, so the reveal list on a re-rendered form is always the member's own.
-            model.UserId = user.Id;
+            model.UserId = userId;
             if (!ModelState.IsValid)
                 return View(model);
 
-            await _userService.SaveMedicalConditionsAsync(user.Id,
+            await _userService.SaveMedicalConditionsAsync(userId,
                 string.IsNullOrWhiteSpace(model.MedicalConditions) ? null : model.MedicalConditions.Trim());
             SetSuccess(localizer["Users_Medical_Saved"].Value);
             return RedirectToAction(nameof(Index));
@@ -273,5 +271,25 @@ internal sealed class ProfileController(
             SetError(localizer["Users_Medical_SaveFailed"].Value);
             return View(model);
         }
+    }
+
+    /// <summary>The header's display switch: "on", "off", or anything else to follow the device.</summary>
+    [HttpPost("Me/HighContrast")]
+    [ValidateAntiForgeryToken]
+    [AllowBeforeActiveMembership]
+    public async Task<IActionResult> SetHighContrast(string? value, string? returnUrl)
+    {
+        if (GetCurrentUserId() is not { } userId)
+            return NotFound();
+
+        bool? highContrast = value switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => null,
+        };
+        await _userService.SetHighContrastAsync(userId, highContrast);
+
+        return Url.IsLocalUrl(returnUrl) ? LocalRedirect(returnUrl) : RedirectToAction(nameof(Me));
     }
 }

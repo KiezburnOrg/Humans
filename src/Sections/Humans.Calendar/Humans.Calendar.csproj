@@ -23,7 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Humans.Base\Humans.Base.csproj" />
-    <ProjectReference Include="..\Humans.AuditLog\Humans.AuditLog.csproj" />
+    <ProjectReference Include="..\Humans.Audit\Humans.Audit.csproj" />
     <!-- Event.cshtml renders <vc:audit-log>. AuditLog reaches back only to
          Humans.Users.Contracts, never to this project — no cycle. -->
     <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
@@ -37,6 +37,7 @@
     -->
     <PackageReference Include="Ical.Net" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="NodaTime" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL.NodaTime" />

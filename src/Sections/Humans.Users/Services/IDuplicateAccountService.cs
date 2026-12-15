@@ -1,4 +1,5 @@
 using Humans.Base.Interfaces;
+using NodaTime;
 
 namespace Humans.Users.Services;
 
@@ -20,10 +21,9 @@ internal sealed class DuplicateAccountInfo
 {
     public Guid UserId { get; init; }
     public string? Email { get; init; }
-    public string? MembershipTier { get; init; }
     public string? MembershipStatus { get; init; }
-    public DateTime? LastSignIn { get; init; }
-    public DateTime? CreatedAt { get; init; }
+    public Instant? LastSignIn { get; init; }
+    public Instant? CreatedAt { get; init; }
     public bool HasProfile { get; init; }
     public List<string> Teams { get; init; } = [];
 }

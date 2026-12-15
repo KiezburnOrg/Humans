@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Users.Contracts;
 using Humans.Users.Data;
@@ -139,26 +139,34 @@ public sealed class DiscordPrefillServiceTests : IDisposable
     {
         public List<(string Action, Guid Subject, string Description)> Entries { get; } = [];
 
-        public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-            string jobName, Guid? relatedEntityId = null, string? relatedEntityType = null)
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+            string jobName, Guid? targetId = null, string? targetType = null)
         {
-            Entries.Add((action.Name, entityId, description));
+            Entries.Add((action.Name, subjectId, description));
             return Task.CompletedTask;
         }
 
-        public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-            Guid actorUserId, Guid? relatedEntityId = null, string? relatedEntityType = null) =>
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description) =>
             throw new NotSupportedException();
 
-        public Task<IReadOnlyList<AuditEvent>> GetForUserAsync(Guid userId, int count, CancellationToken ct = default) =>
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+            Guid? targetId, string? targetType) =>
             throw new NotSupportedException();
 
-        public Task<IReadOnlyList<AuditEvent>> GetFilteredAsync(string? entityType, Guid? entityId, Guid? userId,
-            IReadOnlyList<string>? actions, int limit, bool includeRelated = false, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<AuditEvent>>([.. Entries
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+            Guid actorUserId, Guid? targetId = null, string? targetType = null) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<AuditEntry>> GetForUserAsync(
+            Guid userId, int count, IReadOnlyList<string>? actions = null, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<AuditEntry>> GetFilteredAsync(string? subjectType, Guid? subjectId, Guid? userId,
+            IReadOnlyList<string>? actions, int limit, bool includeTargets = false, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<AuditEntry>>([.. Entries
                 .Where(e => actions!.Contains(e.Action, StringComparer.Ordinal))
-                .Select(e => new AuditEvent(Guid.NewGuid(), Instant.MinValue, KiezBurnAuditActions.DiscordPrefilled,
-                    null, null, entityType!, e.Subject, null, null, null, null, null, null, null, e.Description))]);
+                .Select(e => new AuditEntry(Guid.NewGuid(), Instant.MinValue, KiezBurnAuditActions.DiscordPrefilled,
+                    null, null, subjectType!, e.Subject, null, null, null, null, null, null, null, e.Description))]);
     }
 
     private sealed class Refresher : IUserInfoSliceRefresher

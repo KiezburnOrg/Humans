@@ -1,8 +1,6 @@
 using System.Reflection;
-using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base.Authorization;
-using Humans.Settings.Contracts;
 using Humans.Settings.Controllers;
 using Humans.Settings.Services;
 using Humans.Users.Contracts;
@@ -19,20 +17,12 @@ namespace Humans.Settings.Tests;
 public sealed class SettingsTerminologyControllerTests
 {
     private readonly ITerminologyEditService _editor = Substitute.For<ITerminologyEditService>();
-    private readonly IUserService _users = Substitute.For<IUserService>();
-    private readonly Guid _actorId = Guid.NewGuid();
 
     private SettingsTerminologyController BuildSut(Dictionary<string, StringValues>? form = null)
     {
-        _users.GetUserInfoAsync(_actorId, Arg.Any<CancellationToken>())
-            .Returns(UserInfo.Create(new User { Id = _actorId }, [], [], null));
-        var http = new DefaultHttpContext
-        {
-            User = new ClaimsPrincipal(new ClaimsIdentity(
-                [new Claim(ClaimTypes.NameIdentifier, _actorId.ToString())], "test")),
-        };
+        var http = new DefaultHttpContext();
         http.Request.Form = new FormCollection(form ?? []);
-        return new SettingsTerminologyController(_editor, _users)
+        return new SettingsTerminologyController(_editor, Substitute.For<IUserService>())
         {
             ControllerContext = new ControllerContext { HttpContext = http },
             TempData = new TempDataDictionary(http, Substitute.For<ITempDataProvider>()),
@@ -65,7 +55,7 @@ public sealed class SettingsTerminologyControllerTests
         _editor.SaveAsync(
                 "de", Arg.Do<IReadOnlyList<TerminologyEntryInput>>(rows => terms = rows),
                 Arg.Do<IReadOnlyList<TerminologyEntryInput>>(rows => keys = rows),
-                Arg.Do<IReadOnlyList<TerminologyNamedInput>>(rows => named = rows), _actorId, Arg.Any<CancellationToken>())
+                Arg.Do<IReadOnlyList<TerminologyNamedInput>>(rows => named = rows), Arg.Any<CancellationToken>())
             .Returns(new EventSettingsSaveResult(true));
         var sut = BuildSut(new Dictionary<string, StringValues>(StringComparer.Ordinal)
         {
@@ -94,7 +84,7 @@ public sealed class SettingsTerminologyControllerTests
     [HumansFact]
     public async Task Refusal_UnknownLanguage_IsNotEchoedIntoRedirect()
     {
-        _editor.SaveAsync(default!, default!, default!, default!, default, default)
+        _editor.SaveAsync(default!, default!, default!, default!, default)
             .ReturnsForAnyArgs(new EventSettingsSaveResult(false, "Word row 2: no."));
         var sut = BuildSut();
 
@@ -108,7 +98,7 @@ public sealed class SettingsTerminologyControllerTests
     public async Task SaveAddresses_PassesTheMapAsPosted()
     {
         IReadOnlyList<TerminologyEntryInput>? rows = null;
-        _editor.SavePathsAsync(Arg.Do<IReadOnlyList<TerminologyEntryInput>>(posted => rows = posted), _actorId, Arg.Any<CancellationToken>())
+        _editor.SavePathsAsync(Arg.Do<IReadOnlyList<TerminologyEntryInput>>(posted => rows = posted), Arg.Any<CancellationToken>())
             .Returns(new EventSettingsSaveResult(false, "Addresses: /Settings cannot be renamed."));
         var sut = BuildSut(new Dictionary<string, StringValues>(StringComparer.Ordinal)
         {
@@ -128,11 +118,11 @@ public sealed class SettingsTerminologyControllerTests
     [HumansFact]
     public async Task Reset_RemovesTheEditsForThatLanguage()
     {
-        _editor.ResetAsync("en", _actorId, Arg.Any<CancellationToken>()).Returns(new EventSettingsSaveResult(true));
+        _editor.ResetAsync("en", Arg.Any<CancellationToken>()).Returns(new EventSettingsSaveResult(true));
 
         var result = await BuildSut().Reset("en", TestContext.Current.CancellationToken);
 
-        await _editor.Received(1).ResetAsync("en", _actorId, Arg.Any<CancellationToken>());
+        await _editor.Received(1).ResetAsync("en", Arg.Any<CancellationToken>());
         result.Should().BeOfType<RedirectResult>().Which.Url.Should().Be("/Settings?lang=en#terminology");
     }
 }

@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Configuration;
 using Humans.Base.Interfaces;
 using Humans.Users.Data.Repositories;
@@ -91,7 +91,8 @@ internal sealed class KiezBurnContributions : ISectionDataMigrations, ISectionJo
     {
         var off = string.IsNullOrEmpty(services.GetRequiredService<IConfiguration>()[PortalDiscordHandles.BotTokenKey]);
         yield return new RecurringJobDescriptor(
-            "users-discord-prefill", typeof(DiscordPrefillJob), off ? "" : "5 * * * *");
+            "users-discord-prefill", typeof(DiscordPrefillJob), off ? "" : "5 * * * *",
+            "Adds the Discord handle of members who linked Discord in the portal and list none here.");
     }
 
     void ISectionConfiguration.DeclareSettings(IConfiguration configuration, ConfigurationRegistry registry)

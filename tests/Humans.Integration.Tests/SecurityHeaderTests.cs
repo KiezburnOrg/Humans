@@ -13,16 +13,24 @@ public class SecurityHeaderTests(HumansTestDatabase database) : IntegrationTestB
     [HumansFact]
     public async Task Response_ContainsXFrameOptionsDeny()
     {
-        var response = await Client.GetAsync("/", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/");
 
         response.Headers.TryGetValues("X-Frame-Options", out var values).Should().BeTrue();
         values.Should().ContainSingle().Which.Should().Be("DENY");
     }
 
     [HumansFact]
+    public async Task VendoredAsset_CacheControl_IsImmutable()
+    {
+        var response = await Client.GetAsync("/lib/bootstrap/5.3.9/css/bootstrap.min.css");
+
+        response.Headers.CacheControl!.ToString().Should().Contain("immutable");
+    }
+
+    [HumansFact]
     public async Task Response_ContainsXContentTypeOptionsNosniff()
     {
-        var response = await Client.GetAsync("/", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/");
 
         response.Headers.TryGetValues("X-Content-Type-Options", out var values).Should().BeTrue();
         values.Should().ContainSingle().Which.Should().Be("nosniff");
@@ -31,7 +39,7 @@ public class SecurityHeaderTests(HumansTestDatabase database) : IntegrationTestB
     [HumansFact]
     public async Task Response_ContainsContentSecurityPolicy()
     {
-        var response = await Client.GetAsync("/", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/");
 
         response.Headers.TryGetValues("Content-Security-Policy", out var values).Should().BeTrue();
         var csp = string.Join("; ", values!);
@@ -41,7 +49,7 @@ public class SecurityHeaderTests(HumansTestDatabase database) : IntegrationTestB
     [HumansFact]
     public async Task Response_CspContainsNonce()
     {
-        var response = await Client.GetAsync("/", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/");
 
         response.Headers.TryGetValues("Content-Security-Policy", out var values).Should().BeTrue();
         var csp = string.Join("; ", values!);
@@ -51,7 +59,7 @@ public class SecurityHeaderTests(HumansTestDatabase database) : IntegrationTestB
     [HumansFact]
     public async Task Response_ContainsReferrerPolicy()
     {
-        var response = await Client.GetAsync("/", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/");
 
         response.Headers.TryGetValues("Referrer-Policy", out var values).Should().BeTrue();
         values.Should().ContainSingle().Which.Should().Be("strict-origin-when-cross-origin");
@@ -60,7 +68,7 @@ public class SecurityHeaderTests(HumansTestDatabase database) : IntegrationTestB
     [HumansFact]
     public async Task Response_ContainsPermissionsPolicy()
     {
-        var response = await Client.GetAsync("/", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/");
 
         response.Headers.TryGetValues("Permissions-Policy", out var values).Should().BeTrue();
         values.Should().ContainSingle().Which.Should().Contain("geolocation=()");
@@ -69,7 +77,7 @@ public class SecurityHeaderTests(HumansTestDatabase database) : IntegrationTestB
     [HumansFact]
     public async Task SignIn_IssuesPersistentCookie_NotSessionCookie()
     {
-        var response = await Client.GetAsync("/dev/login/volunteer", Xunit.TestContext.Current.CancellationToken);
+        var response = await Client.GetAsync("/dev/login/volunteer");
 
         response.Headers.TryGetValues("Set-Cookie", out var setCookies).Should().BeTrue();
         var raw = setCookies!.Should()

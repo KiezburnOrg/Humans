@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Constants;
 using Humans.Base.Enums;
 using Humans.Base.Interfaces;
@@ -23,14 +23,21 @@ public sealed class MembersSlugMigrationTests : TeamsTestHarness
     {
         public List<(string Action, Guid Subject, Guid Actor)> Entries { get; } = [];
 
-        public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-            string jobName, Guid? relatedEntityId = null, string? relatedEntityType = null) =>
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description) =>
             throw new NotSupportedException();
 
-        public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-            Guid actorUserId, Guid? relatedEntityId = null, string? relatedEntityType = null)
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+            Guid? targetId, string? targetType) =>
+            throw new NotSupportedException();
+
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+            string jobName, Guid? targetId = null, string? targetType = null) =>
+            throw new NotSupportedException();
+
+        public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+            Guid actorUserId, Guid? targetId = null, string? targetType = null)
         {
-            Entries.Add((action.Name, entityId, actorUserId));
+            Entries.Add((action.Name, subjectId, actorUserId));
             return Task.CompletedTask;
         }
     }

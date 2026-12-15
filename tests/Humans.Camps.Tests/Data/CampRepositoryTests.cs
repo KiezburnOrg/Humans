@@ -24,7 +24,7 @@ public sealed class CampRepositoryTests : IDisposable
             .AddInterceptors(new FailedInsert(failure)).Options;
         var repo = new CampRepository(new TestDbContextFactory<CampsDbContext>(options));
         var row = new CampRoleAssignment { Id = Guid.NewGuid(), CampSeasonId = Guid.NewGuid(), CampMemberId = Guid.NewGuid(), CampRoleDefinitionId = Guid.NewGuid() };
-        var insert = () => repo.AddAssignmentAsync(row, Xunit.TestContext.Current.CancellationToken);
+        var insert = () => repo.AddAssignmentAsync(row);
 
         if (duplicate)
             (await insert()).Assigned.Should().BeFalse();
@@ -64,9 +64,7 @@ public sealed class CampRepositoryTests : IDisposable
 
     public CampRepositoryTests()
     {
-        var options = new DbContextOptionsBuilder<CampsDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<CampsDbContext>();
         _dbContext = new CampsDbContext(options);
         _clock = new FakeClock(Instant.FromUtc(2026, 3, 1, 12, 0));
         _repo = new CampRepository(new TestDbContextFactory<CampsDbContext>(options));
@@ -82,7 +80,7 @@ public sealed class CampRepositoryTests : IDisposable
     {
         var camp = await SeedCampAsync("test-camp");
 
-        var exists = await _repo.SlugExistsAsync(camp.Slug, Xunit.TestContext.Current.CancellationToken);
+        var exists = await _repo.SlugExistsAsync(camp.Slug);
 
         exists.Should().BeTrue();
     }
@@ -90,7 +88,7 @@ public sealed class CampRepositoryTests : IDisposable
     [HumansFact]
     public async Task SlugExistsAsync_ReturnsFalse_WhenNoMatch()
     {
-        var exists = await _repo.SlugExistsAsync("no-such-camp", Xunit.TestContext.Current.CancellationToken);
+        var exists = await _repo.SlugExistsAsync("no-such-camp");
 
         exists.Should().BeFalse();
     }
@@ -131,14 +129,14 @@ public sealed class CampRepositoryTests : IDisposable
             }
         };
 
-        await _repo.CreateCampAsync(camp, season, member, assignment, history, Xunit.TestContext.Current.CancellationToken);
+        await _repo.CreateCampAsync(camp, season, member, assignment, history);
 
-        var persistedCamp = await _dbContext.Camps.AsNoTracking().FirstAsync(c => c.Id == camp.Id, Xunit.TestContext.Current.CancellationToken);
+        var persistedCamp = await _dbContext.Camps.AsNoTracking().FirstAsync(c => c.Id == camp.Id);
         persistedCamp.Slug.Should().Be("new-camp");
-        (await _dbContext.CampSeasons.AsNoTracking().CountAsync(s => s.CampId == camp.Id, Xunit.TestContext.Current.CancellationToken)).Should().Be(1);
-        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.CampSeasonId == season.Id, Xunit.TestContext.Current.CancellationToken)).Should().Be(1);
-        (await _dbContext.CampRoleAssignments.AsNoTracking().CountAsync(a => a.CampSeasonId == season.Id, Xunit.TestContext.Current.CancellationToken)).Should().Be(1);
-        (await _dbContext.CampHistoricalNames.AsNoTracking().CountAsync(h => h.CampId == camp.Id, Xunit.TestContext.Current.CancellationToken)).Should().Be(1);
+        (await _dbContext.CampSeasons.AsNoTracking().CountAsync(s => s.CampId == camp.Id)).Should().Be(1);
+        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.CampSeasonId == season.Id)).Should().Be(1);
+        (await _dbContext.CampRoleAssignments.AsNoTracking().CountAsync(a => a.CampSeasonId == season.Id)).Should().Be(1);
+        (await _dbContext.CampHistoricalNames.AsNoTracking().CountAsync(h => h.CampId == camp.Id)).Should().Be(1);
     }
 
     [HumansFact]
@@ -160,7 +158,7 @@ public sealed class CampRepositoryTests : IDisposable
         await SeedLeadAssignmentAsync(camp1.Id, workshopDef.Id, Guid.NewGuid());
         await SeedLeadAssignmentAsync(camp1.Id, regularDef.Id, Guid.NewGuid());
 
-        var result = await _repo.GetActiveLeadUserIdsAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _repo.GetActiveLeadUserIdsAsync();
 
         result.Should().BeEquivalentTo([userA, userB]);
     }
@@ -168,22 +166,20 @@ public sealed class CampRepositoryTests : IDisposable
     [HumansFact]
     public async Task SeasonExistsAsync_MatchesTheSeasonsEvent()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var camp = await SeedCampAsync("season-camp");
         var eventId = Guid.NewGuid();
         var season = BuildSeason(camp.Id, CampSeasonStatus.Pending, 2026);
         season.EventSettingsId = eventId;
         _dbContext.CampSeasons.Add(season);
-        await _dbContext.SaveChangesAsync(ct);
+        await _dbContext.SaveChangesAsync();
 
-        (await _repo.SeasonExistsAsync(camp.Id, eventId, ct)).Should().BeTrue();
-        (await _repo.SeasonExistsAsync(camp.Id, Guid.NewGuid(), ct)).Should().BeFalse();
+        (await _repo.SeasonExistsAsync(camp.Id, eventId)).Should().BeTrue();
+        (await _repo.SeasonExistsAsync(camp.Id, Guid.NewGuid())).Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task EventScopedWrites_IgnoreUnassignedAndOtherEvents()
+    public async Task EventScopedWrites_OtherEvents_AreIgnored()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var camp = await SeedCampAsync("unassigned");
         var current = BuildSeason(camp.Id, CampSeasonStatus.Active, 2026);
         var unassigned = BuildSeason(camp.Id, CampSeasonStatus.Active, 2026);
@@ -191,28 +187,28 @@ public sealed class CampRepositoryTests : IDisposable
         current.EventSettingsId = Guid.NewGuid();
         other.EventSettingsId = Guid.NewGuid();
         _dbContext.CampSeasons.AddRange(current, unassigned, other);
-        await _dbContext.SaveChangesAsync(ct);
+        await _dbContext.SaveChangesAsync();
 
-        (await _repo.SeasonExistsAsync(camp.Id, Guid.NewGuid(), ct)).Should().BeFalse();
-        (await _repo.SeasonExistsAsync(camp.Id, current.EventSettingsId.Value, ct)).Should().BeTrue();
+        (await _repo.SeasonExistsAsync(camp.Id, Guid.NewGuid())).Should().BeFalse();
+        (await _repo.SeasonExistsAsync(camp.Id, current.EventSettingsId.Value)).Should().BeTrue();
         var lockDate = new LocalDate(2026, 6, 1);
-        (await _repo.SetNameLockDateForEventAsync(current.EventSettingsId.Value, lockDate, ct)).Should().Be(1);
-        await _dbContext.Entry(current).ReloadAsync(ct);
-        await _dbContext.Entry(unassigned).ReloadAsync(ct);
-        await _dbContext.Entry(other).ReloadAsync(ct);
+        (await _repo.SetNameLockDateForEventAsync(current.EventSettingsId.Value, lockDate)).Should().Be(1);
+        await _dbContext.Entry(current).ReloadAsync();
+        await _dbContext.Entry(unassigned).ReloadAsync();
+        await _dbContext.Entry(other).ReloadAsync();
         current.NameLockDate.Should().Be(lockDate);
         unassigned.NameLockDate.Should().NotBe(lockDate);
         other.NameLockDate.Should().NotBe(lockDate);
     }
 
     [HumansFact]
-    public async Task HasApprovedSeasonAsync_ReturnsTrue_WhenAnyActiveFullOrWithdrawn()
+    public async Task HasApprovedSeasonAsync_ActiveFullOrWithdrawn_IsTrue()
     {
         var camp = await SeedCampAsync("approved-camp");
         await SeedSeasonAsync(camp.Id, 2025, CampSeasonStatus.Withdrawn);
         await SeedSeasonAsync(camp.Id, 2026, CampSeasonStatus.Pending);
 
-        (await _repo.HasApprovedSeasonAsync(camp.Id, Xunit.TestContext.Current.CancellationToken)).Should().BeTrue();
+        (await _repo.HasApprovedSeasonAsync(camp.Id)).Should().BeTrue();
     }
 
     [HumansFact]
@@ -222,7 +218,7 @@ public sealed class CampRepositoryTests : IDisposable
         await SeedSeasonAsync(camp.Id, 2025, CampSeasonStatus.Rejected);
         await SeedSeasonAsync(camp.Id, 2026, CampSeasonStatus.Pending);
 
-        (await _repo.HasApprovedSeasonAsync(camp.Id, Xunit.TestContext.Current.CancellationToken)).Should().BeFalse();
+        (await _repo.HasApprovedSeasonAsync(camp.Id)).Should().BeFalse();
     }
 
     [HumansFact]
@@ -249,9 +245,9 @@ public sealed class CampRepositoryTests : IDisposable
             SortOrder = 1,
             UploadedAt = _clock.GetCurrentInstant()
         });
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
-        (await _repo.CountImagesAsync(camp.Id, Xunit.TestContext.Current.CancellationToken)).Should().Be(2);
+        (await _repo.CountImagesAsync(camp.Id)).Should().Be(2);
     }
 
     [HumansFact]
@@ -259,44 +255,269 @@ public sealed class CampRepositoryTests : IDisposable
     {
         _dbContext.CampSettings.Add(new CampSettings
         {
-            Id = Guid.NewGuid(),
-            PublicYear = 2026
+            Id = Guid.NewGuid()
         });
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
-        var settings = await _repo.GetSettingsReadOnlyAsync(Xunit.TestContext.Current.CancellationToken);
+        var settings = await _repo.GetSettingsReadOnlyAsync();
 
         settings.Should().NotBeNull();
-        settings.PublicYear.Should().Be(2026);
     }
 
     [HumansFact]
     public async Task SetRegistrationOpenAsync_InsertsThenReportsOnlyRealChanges()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var eventId = Guid.NewGuid();
 
-        (await _repo.SetRegistrationOpenAsync(eventId, true, ct)).Should().BeTrue();
-        (await _repo.SetRegistrationOpenAsync(eventId, true, ct)).Should().BeFalse();
-        (await _repo.SetRegistrationOpenAsync(eventId, false, ct)).Should().BeTrue();
+        (await _repo.SetRegistrationOpenAsync(eventId, true)).Should().BeTrue();
+        (await _repo.SetRegistrationOpenAsync(eventId, true)).Should().BeFalse();
+        (await _repo.SetRegistrationOpenAsync(eventId, false)).Should().BeTrue();
 
-        (await _repo.GetEventSettingsAsync(ct)).Should().ContainSingle()
+        (await _repo.GetEventSettingsAsync()).Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new CampEventSettings { EventSettingsId = eventId, RegistrationOpen = false });
     }
 
     [HumansFact]
-    public async Task ReassignMembershipsToUserAsync_MovesMembership_WhenTargetNotMemberOfSeason()
+    public async Task SaveFreeCampingAsync_ExistingEvent_PreservesRegistration()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
+        var eventId = Guid.NewGuid();
+        const string waterUrl = "https://example.com/water";
+        const string mapUrl = "https://example.com/map";
+        await _repo.SetRegistrationOpenAsync(eventId, true);
+        await _repo.SetRegistrationInfoAsync(eventId, "Registration details");
+
+        (await _repo.SaveFreeCampingAsync(eventId, waterUrl, mapUrl, "Guide")).Should().BeTrue();
+        (await _repo.SaveFreeCampingAsync(eventId, waterUrl, mapUrl, "Guide")).Should().BeFalse();
+        (await _repo.SaveFreeCampingAsync(eventId, null, mapUrl, "Guide")).Should().BeTrue();
+
+        (await _repo.GetEventSettingsAsync()).Should().ContainSingle().Which.Should().BeEquivalentTo(new CampEventSettings
+        {
+            EventSettingsId = eventId,
+            RegistrationOpen = true,
+            RegistrationInfo = "Registration details",
+            FreeCampingMapUrl = mapUrl,
+            FreeCampingGuide = "Guide"
+        });
+    }
+
+    [HumansFact]
+    public async Task SaveFreeCampingAsync_MissingEvent_CreatesSettings()
+    {
+        var eventId = Guid.NewGuid();
+        const string waterUrl = "https://example.com/water";
+
+        (await _repo.SaveFreeCampingAsync(eventId, waterUrl, null, null)).Should().BeTrue();
+
+        (await _repo.GetEventSettingsAsync()).Should().ContainSingle().Which.Should().BeEquivalentTo(new CampEventSettings
+        {
+            EventSettingsId = eventId,
+            FreeWaterUrl = waterUrl
+        });
+    }
+
+    [HumansFact]
+    public async Task GetCampingPlansAsync_OptionalFilters_Intersect()
+    {
+        var eventId = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        var match = new CampingPlan { EventSettingsId = eventId, UserId = user, Choice = CampingChoice.Free };
+        _dbContext.CampingPlans.AddRange(
+            match,
+            new CampingPlan { EventSettingsId = Guid.NewGuid(), UserId = user, Choice = CampingChoice.Decline },
+            new CampingPlan { EventSettingsId = eventId, UserId = Guid.NewGuid(), Choice = CampingChoice.Free });
+        await _dbContext.SaveChangesAsync();
+
+        (await _repo.GetCampingPlansAsync()).Should().HaveCount(3);
+        (await _repo.GetCampingPlansAsync(eventId)).Should().HaveCount(2);
+        (await _repo.GetCampingPlansAsync(userId: user)).Should().HaveCount(2);
+        (await _repo.GetCampingPlansAsync(eventId, user)).Should().ContainSingle().Which.Id.Should().Be(match.Id);
+    }
+
+    [HumansFact]
+    public async Task SaveCampingPlanAsync_ExistingEventUser_PreservesIdentity()
+    {
+        var season = await SeedCampWithSeasonAsync("updated-plan");
+        var eventId = Guid.NewGuid();
+        season.EventSettingsId = eventId;
+        var user = Guid.NewGuid();
+        var member = await SeedMemberAsync(season.Id, user, CampMemberStatus.Active);
+        var plan = new CampingPlan
+        {
+            Id = Guid.NewGuid(),
+            EventSettingsId = eventId,
+            UserId = user,
+            Choice = CampingChoice.Free
+        };
+        var replacement = new CampingPlan
+        {
+            Id = Guid.NewGuid(),
+            EventSettingsId = eventId,
+            UserId = user,
+            Choice = CampingChoice.Named,
+            Visibility = CampingVisibility.Group,
+            CampMemberId = member.Id
+        };
+
+        (await _repo.SaveCampingPlanAsync(plan)).Should().BeTrue();
+        (await _repo.SaveCampingPlanAsync(replacement)).Should().BeTrue();
+        (await _repo.SaveCampingPlanAsync(replacement)).Should().BeFalse();
+
+        (await _repo.GetCampingPlansAsync()).Should().ContainSingle().Which.Should().BeEquivalentTo(new CampingPlan
+        {
+            Id = plan.Id,
+            EventSettingsId = eventId,
+            UserId = user,
+            Choice = CampingChoice.Named,
+            Visibility = CampingVisibility.Group,
+            CampMemberId = member.Id
+        });
+    }
+
+    [HumansFact]
+    public async Task SaveMemberAsync_Removal_ErasesLinkedPlan()
+    {
+        var season = await SeedCampWithSeasonAsync("removed-plan");
+        var eventId = Guid.NewGuid();
+        season.EventSettingsId = eventId;
+        var user = Guid.NewGuid();
+        var member = await SeedMemberAsync(season.Id, user, CampMemberStatus.Active);
+        var otherEventPlan = new CampingPlan { EventSettingsId = Guid.NewGuid(), UserId = user, Choice = CampingChoice.Free };
+        _dbContext.CampingPlans.AddRange(otherEventPlan, new CampingPlan
+        {
+            EventSettingsId = eventId,
+            UserId = user,
+            Choice = CampingChoice.Named,
+            CampMemberId = member.Id
+        });
+        await _dbContext.SaveChangesAsync();
+
+        member.Status = CampMemberStatus.Removed;
+        await _repo.SaveMemberAsync(member);
+
+        (await _repo.GetCampingPlansAsync()).Should().ContainSingle().Which.Id.Should().Be(otherEventPlan.Id);
+    }
+
+    [HumansFact]
+    public async Task SaveMemberAsync_PreviousMembershipRemoval_PreservesReplacementPlan()
+    {
+        var season = await SeedCampWithSeasonAsync("replacement-plan");
+        var eventId = Guid.NewGuid();
+        season.EventSettingsId = eventId;
+        var user = Guid.NewGuid();
+        var previousMember = await SeedMemberAsync(season.Id, user, CampMemberStatus.Removed);
+        var currentMember = await SeedMemberAsync(season.Id, user, CampMemberStatus.Active);
+        var plan = new CampingPlan
+        {
+            EventSettingsId = eventId,
+            UserId = user,
+            Choice = CampingChoice.Named,
+            CampMemberId = currentMember.Id
+        };
+        _dbContext.CampingPlans.Add(plan);
+        await _dbContext.SaveChangesAsync();
+
+        await _repo.SaveMemberAsync(previousMember);
+
+        (await _repo.GetCampingPlansAsync()).Should().ContainSingle().Which.CampMemberId.Should().Be(currentMember.Id);
+    }
+
+    [HumansFact]
+    public async Task DeleteCampFootprintForUserAsync_FreeCamper_ErasesOwnPlans()
+    {
+        var user = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        _dbContext.CampingPlans.AddRange(
+            new CampingPlan { EventSettingsId = eventId, UserId = user, Choice = CampingChoice.Free },
+            new CampingPlan { EventSettingsId = Guid.NewGuid(), UserId = user, Choice = CampingChoice.Decline },
+            new CampingPlan { EventSettingsId = eventId, UserId = other, Choice = CampingChoice.Free });
+        await _dbContext.SaveChangesAsync();
+
+        await _repo.DeleteCampFootprintForUserAsync(user);
+
+        (await _dbContext.CampingPlans.AsNoTracking().ToListAsync()).Should().ContainSingle()
+            .Which.UserId.Should().Be(other);
+    }
+
+    [HumansFact]
+    public async Task ReassignMembershipsToUserAsync_FreeCamper_ResetsSharingOnTransfer()
+    {
+        var source = Guid.NewGuid();
+        var target = Guid.NewGuid();
+        _dbContext.CampingPlans.Add(new CampingPlan
+        {
+            EventSettingsId = Guid.NewGuid(),
+            UserId = source,
+            Choice = CampingChoice.Free,
+            Visibility = CampingVisibility.Everyone
+        });
+        await _dbContext.SaveChangesAsync();
+
+        await _repo.ReassignMembershipsToUserAsync(source, target);
+
+        var plan = await _dbContext.CampingPlans.AsNoTracking().SingleAsync();
+        plan.UserId.Should().Be(target);
+        plan.Visibility.Should().Be(CampingVisibility.Private);
+    }
+
+    [HumansFact]
+    public async Task ReassignMembershipsToUserAsync_BothAnswered_KeepsSurvivorChoice()
+    {
+        var source = Guid.NewGuid();
+        var target = Guid.NewGuid();
+        var eventId = Guid.NewGuid();
+        _dbContext.CampingPlans.AddRange(
+            new CampingPlan { EventSettingsId = eventId, UserId = source, Choice = CampingChoice.Free },
+            new CampingPlan { EventSettingsId = eventId, UserId = target, Choice = CampingChoice.Decline });
+        await _dbContext.SaveChangesAsync();
+
+        await _repo.ReassignMembershipsToUserAsync(source, target);
+
+        var plan = await _dbContext.CampingPlans.AsNoTracking().SingleAsync();
+        plan.UserId.Should().Be(target);
+        plan.Choice.Should().Be(CampingChoice.Decline);
+    }
+
+    [HumansFact]
+    public async Task ReassignMembershipsToUserAsync_MergedMembers_PreservesConfirmationLink()
+    {
+        var season = await SeedCampWithSeasonAsync("camping-plan");
+        var eventId = Guid.NewGuid();
+        season.EventSettingsId = eventId;
+        var source = Guid.NewGuid();
+        var target = Guid.NewGuid();
+        var original = await SeedMemberAsync(season.Id, source, CampMemberStatus.Active);
+        var survivor = await SeedMemberAsync(season.Id, target, CampMemberStatus.Pending);
+        _dbContext.CampingPlans.Add(new CampingPlan
+        {
+            EventSettingsId = eventId,
+            UserId = source,
+            Choice = CampingChoice.Named,
+            CampMemberId = original.Id,
+            Visibility = CampingVisibility.Group
+        });
+        await _dbContext.SaveChangesAsync();
+
+        await _repo.ReassignMembershipsToUserAsync(source, target);
+
+        var plan = await _dbContext.CampingPlans.AsNoTracking().SingleAsync();
+        plan.CampMemberId.Should().Be(survivor.Id);
+        plan.UserId.Should().Be(target);
+        plan.Visibility.Should().Be(CampingVisibility.Private);
+    }
+
+    [HumansFact]
+    public async Task ReassignMembershipsToUserAsync_TargetNotMember_MovesMembership()
+    {
         var season = await SeedCampWithSeasonAsync("merge-camp");
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         await SeedMemberAsync(season.Id, source, CampMemberStatus.Active);
 
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
 
-        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source, ct)).Should().Be(0);
-        var moved = await _dbContext.CampMembers.AsNoTracking().SingleAsync(m => m.UserId == target, ct);
+        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source)).Should().Be(0);
+        var moved = await _dbContext.CampMembers.AsNoTracking().SingleAsync(m => m.UserId == target);
         moved.CampSeasonId.Should().Be(season.Id);
         moved.Status.Should().Be(CampMemberStatus.Active);
     }
@@ -304,7 +525,6 @@ public sealed class CampRepositoryTests : IDisposable
     [HumansFact]
     public async Task ReassignMembershipsToUserAsync_CarriesRoleAssignments_WhenMembershipMoves()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var season = await SeedCampWithSeasonAsync("role-camp");
         var leadDef = await SeedSpecialRoleDefinitionAsync(CampSpecialRole.Lead);
         var source = Guid.NewGuid();
@@ -312,20 +532,19 @@ public sealed class CampRepositoryTests : IDisposable
         var member = await SeedMemberAsync(season.Id, source, CampMemberStatus.Active);
         await SeedAssignmentAsync(season.Id, leadDef.Id, member.Id);
 
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
 
         var assignment = await _dbContext.CampRoleAssignments.AsNoTracking()
             .Include(a => a.CampMember)
-            .SingleAsync(a => a.CampSeasonId == season.Id, ct);
+            .SingleAsync(a => a.CampSeasonId == season.Id);
         assignment.CampMember.UserId.Should().Be(target);
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task ReassignMembershipsToUserAsync_CommitsRoleFoldingAndMemberRemovalTogether(bool failMemberRemoval)
+    public async Task ReassignMembershipsToUserAsync_Folding_CommitsTogether(bool failMemberRemoval)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var season = await SeedCampWithSeasonAsync("collide-camp");
         var leadDef = await SeedSpecialRoleDefinitionAsync(CampSpecialRole.Lead);
         var workshopDef = await SeedSpecialRoleDefinitionAsync(CampSpecialRole.Workshop);
@@ -345,12 +564,12 @@ public sealed class CampRepositoryTests : IDisposable
         var repo = new CampRepository(new TestDbContextFactory<CampsDbContext>(options));
         if (failMemberRemoval)
         {
-            Func<Task> merge = () => repo.ReassignMembershipsToUserAsync(source, target, ct);
+            Func<Task> merge = () => repo.ReassignMembershipsToUserAsync(source, target);
             await merge.Should().ThrowAsync<IOException>();
         }
         else
         {
-            await repo.ReassignMembershipsToUserAsync(source, target, ct);
+            await repo.ReassignMembershipsToUserAsync(source, target);
         }
 
         probe.TransactionIds.Should().HaveCount(2).And.NotContainNulls();
@@ -360,36 +579,35 @@ public sealed class CampRepositoryTests : IDisposable
         if (failMemberRemoval) return;
 
         // Source's duplicate membership is gone; survivor keeps exactly one for the season.
-        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source, ct)).Should().Be(0);
+        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source)).Should().Be(0);
         (await _dbContext.CampMembers.AsNoTracking()
-            .CountAsync(m => m.UserId == target && m.CampSeasonId == season.Id, ct)).Should().Be(1);
+            .CountAsync(m => m.UserId == target && m.CampSeasonId == season.Id)).Should().Be(1);
         // Survivor's member now holds both roles, lead deduped.
         var targetAssignments = await _dbContext.CampRoleAssignments.AsNoTracking()
-            .Where(a => a.CampMemberId == targetMember.Id).ToListAsync(ct);
+            .Where(a => a.CampMemberId == targetMember.Id).ToListAsync();
         targetAssignments.Select(a => a.CampRoleDefinitionId)
             .Should().BeEquivalentTo(new[] { leadDef.Id, workshopDef.Id });
         // Nothing left dangling on the deleted source member.
         (await _dbContext.CampRoleAssignments.AsNoTracking()
-            .CountAsync(a => a.CampMemberId == sourceMember.Id, ct)).Should().Be(0);
+            .CountAsync(a => a.CampMemberId == sourceMember.Id)).Should().Be(0);
     }
 
     [HumansFact]
-    public async Task ReassignMembershipsToUserAsync_RepointsRemovedSourceMember_EvenWhenTargetHasLiveMember()
+    public async Task ReassignMembershipsToUserAsync_RemovedSource_IsRepointed()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var season = await SeedCampWithSeasonAsync("history-camp");
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         await SeedMemberAsync(season.Id, source, CampMemberStatus.Removed);
         await SeedMemberAsync(season.Id, target, CampMemberStatus.Active);
 
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
 
         // Removed rows ignore the active-unique index, so the history row carries over
         // and coexists with the survivor's live membership.
-        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source, ct)).Should().Be(0);
+        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source)).Should().Be(0);
         var targetMembers = await _dbContext.CampMembers.AsNoTracking()
-            .Where(m => m.UserId == target && m.CampSeasonId == season.Id).ToListAsync(ct);
+            .Where(m => m.UserId == target && m.CampSeasonId == season.Id).ToListAsync();
         targetMembers.Select(m => m.Status)
             .Should().BeEquivalentTo(new[] { CampMemberStatus.Active, CampMemberStatus.Removed });
     }
@@ -397,7 +615,6 @@ public sealed class CampRepositoryTests : IDisposable
     [HumansFact]
     public async Task ReassignMembershipsToUserAsync_IsIdempotent_WhenRunTwice()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var season = await SeedCampWithSeasonAsync("idem-camp");
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
@@ -406,55 +623,53 @@ public sealed class CampRepositoryTests : IDisposable
         using var scope = new TransactionScope(TransactionScopeOption.Required,
             new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted },
             TransactionScopeAsyncFlowOption.Enabled);
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
         // Second run finds nothing left on source — must be a safe no-op, not a duplicate or throw.
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
 
-        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source, ct)).Should().Be(0);
+        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source)).Should().Be(0);
         (await _dbContext.CampMembers.AsNoTracking()
-            .CountAsync(m => m.UserId == target && m.CampSeasonId == season.Id, ct)).Should().Be(1);
+            .CountAsync(m => m.UserId == target && m.CampSeasonId == season.Id)).Should().Be(1);
         Transaction.Current!.TransactionInformation.Status.Should().Be(TransactionStatus.Active);
         scope.Complete();
     }
 
     [HumansFact]
-    public async Task ReassignMembershipsToUserAsync_KeepsActiveStatus_WhenFoldingActiveSourceIntoPendingTarget()
+    public async Task ReassignMembershipsToUserAsync_ActiveIntoPending_KeepsActive()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var season = await SeedCampWithSeasonAsync("status-camp");
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         await SeedMemberAsync(season.Id, source, CampMemberStatus.Active);
         await SeedMemberAsync(season.Id, target, CampMemberStatus.Pending);
 
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
 
         // Survivor must not be downgraded to the target's Pending state — active
         // role-assignment queries filter Status == Active, so a Pending survivor
         // would silently lose the leads the archived account held.
         var survivor = await _dbContext.CampMembers.AsNoTracking()
-            .SingleAsync(m => m.UserId == target && m.CampSeasonId == season.Id, ct);
+            .SingleAsync(m => m.UserId == target && m.CampSeasonId == season.Id);
         survivor.Status.Should().Be(CampMemberStatus.Active);
-        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source, ct)).Should().Be(0);
+        (await _dbContext.CampMembers.AsNoTracking().CountAsync(m => m.UserId == source)).Should().Be(0);
     }
 
     [HumansFact]
-    public async Task ReassignMembershipsToUserAsync_PreservesEarlyEntry_WhenFoldingIntoCollidingMember()
+    public async Task ReassignMembershipsToUserAsync_CollidingMember_KeepsEarlyEntry()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var season = await SeedCampWithSeasonAsync("ee-fold-camp");
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         var sourceMember = await SeedMemberAsync(season.Id, source, CampMemberStatus.Active);
         sourceMember.HasEarlyEntry = true;
-        await _dbContext.SaveChangesAsync(ct);
+        await _dbContext.SaveChangesAsync();
         await SeedMemberAsync(season.Id, target, CampMemberStatus.Active); // survivor has no EE grant
 
-        await _repo.ReassignMembershipsToUserAsync(source, target, ct);
+        await _repo.ReassignMembershipsToUserAsync(source, target);
 
         // The archived member's early-entry grant must survive the collision-drop.
         var survivor = await _dbContext.CampMembers.AsNoTracking()
-            .SingleAsync(m => m.UserId == target && m.CampSeasonId == season.Id, ct);
+            .SingleAsync(m => m.UserId == target && m.CampSeasonId == season.Id);
         survivor.HasEarlyEntry.Should().BeTrue();
     }
 
@@ -463,7 +678,7 @@ public sealed class CampRepositoryTests : IDisposable
         var camp = await SeedCampAsync(slug);
         var season = BuildSeason(camp.Id, CampSeasonStatus.Active, 2026);
         _dbContext.CampSeasons.Add(season);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         return season;
     }
 
@@ -479,7 +694,7 @@ public sealed class CampRepositoryTests : IDisposable
             ConfirmedAt = status == CampMemberStatus.Active ? _clock.GetCurrentInstant() : null,
         };
         _dbContext.CampMembers.Add(member);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         return member;
     }
 
@@ -494,21 +709,21 @@ public sealed class CampRepositoryTests : IDisposable
             AssignedAt = _clock.GetCurrentInstant(),
             AssignedByUserId = Guid.NewGuid(),
         });
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
     }
 
     private async Task<Camp> SeedCampAsync(string slug)
     {
         var camp = BuildCamp(slug);
         _dbContext.Camps.Add(camp);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         return camp;
     }
 
     private async Task SeedSeasonAsync(Guid campId, int year, CampSeasonStatus status)
     {
         _dbContext.CampSeasons.Add(BuildSeason(campId, status, year));
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
     }
 
     private Camp BuildCamp(string slug) => new()
@@ -559,7 +774,7 @@ public sealed class CampRepositoryTests : IDisposable
             UpdatedAt = _clock.GetCurrentInstant(),
         };
         _dbContext.CampRoleDefinitions.Add(def);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         return def;
     }
 
@@ -578,19 +793,19 @@ public sealed class CampRepositoryTests : IDisposable
             UpdatedAt = _clock.GetCurrentInstant(),
         };
         _dbContext.CampRoleDefinitions.Add(def);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         return def;
     }
 
     private async Task SeedLeadAssignmentAsync(Guid campId, Guid roleDefinitionId, Guid userId)
     {
         // Lands the assignment via the camp's current season and an Active CampMember.
-        var season = await _dbContext.CampSeasons.FirstOrDefaultAsync(s => s.CampId == campId, Xunit.TestContext.Current.CancellationToken);
+        var season = await _dbContext.CampSeasons.FirstOrDefaultAsync(s => s.CampId == campId);
         if (season is null)
         {
             season = BuildSeason(campId, CampSeasonStatus.Active, year: 2026);
             _dbContext.CampSeasons.Add(season);
-            await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+            await _dbContext.SaveChangesAsync();
         }
 
         var member = new CampMember
@@ -614,6 +829,6 @@ public sealed class CampRepositoryTests : IDisposable
             AssignedByUserId = userId,
         };
         _dbContext.CampRoleAssignments.Add(assignment);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
     }
 }

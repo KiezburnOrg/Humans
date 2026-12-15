@@ -149,7 +149,7 @@ internal sealed class CachingUserService(
         // holding only this one row would stamp an empty chain onto a survivor.
         await EnsureWarmedAsync(ct).ConfigureAwait(false);
         var row = await GetAsync(userId, ct).ConfigureAwait(false);
-        return row is null ? null : Stamp(Resolve(row));
+        return row is not null && Resolve(row) is { IsTombstone: false } resolved ? Stamp(resolved) : null;
     }
 
     /// <inheritdoc cref="IUserService.GetRawUserInfoAsync" />
@@ -178,9 +178,7 @@ internal sealed class CachingUserService(
     public async Task<IReadOnlyCollection<UserInfo>> GetAllUserInfosAsync(CancellationToken ct = default)
     {
         await EnsureWarmedAsync(ct).ConfigureAwait(false);
-        // Tombstones are omitted — one entry per living human. Merge tombstones and
-        // GDPR-erased rows alike: outside Users a merge chain does not exist. Both stay
-        // reachable by id through GetUserInfoAsync.
+        // Merge tombstones and GDPR-erased rows alike: outside Users a merge chain does not exist.
         return Values.Where(r => !r.IsTombstone).Select(Stamp).ToArray();
     }
 
@@ -220,10 +218,10 @@ internal sealed class CachingUserService(
         foreach (var id in ids)
         {
             if (cached.TryGetValue(id, out var info)
-                && info.Profile is not null && !info.IsGdprAnonymized
+                && info.Profile is not null && info.State != UserState.Deleted
                 && !string.IsNullOrWhiteSpace(info.BurnerName))
             {
-                result[id] = new EntityName("User", info.BurnerName);
+                result[id] = new EntityName(info.BurnerName);
             }
         }
         return result;
@@ -446,6 +444,13 @@ internal sealed class CachingUserService(
             await RefreshEntryAsync(userId);
         });
 
+    public Task SetHighContrastAsync(Guid userId, bool? highContrast, CancellationToken ct = default) =>
+        MutateAsync(async () =>
+        {
+            await WithInnerAsync(inner => inner.SetHighContrastAsync(userId, highContrast, ct));
+            await RefreshEntryAsync(userId);
+        });
+
     public async Task RecordSignInAsync(Guid userId, CancellationToken ct = default)
     {
         try
@@ -456,11 +461,7 @@ internal sealed class CachingUserService(
                 await RefreshEntryAsync(userId);
             });
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Could not finish login tracking for user {UserId}; sign-in continues", userId);
         }
@@ -525,18 +526,17 @@ internal sealed class CachingUserService(
             return result;
         });
 
-    public Task<UserProfileSaveResult> SaveProfileAsync(
+    public Task SaveProfileAsync(
         Guid userId,
         UserProfileSaveCommand command,
         byte[]? profilePictureData = null,
         CancellationToken ct = default,
-        IReadOnlyList<CVEntry>? volunteerHistory = null) =>
+        IReadOnlyList<CvEntry>? volunteerHistory = null) =>
         MutateAsync(async () =>
         {
-            var result = await WithInnerAsync(inner =>
+            await WithInnerAsync(inner =>
                 inner.SaveProfileAsync(userId, command, profilePictureData, ct, volunteerHistory));
             await RefreshEntryAsync(userId);
-            return result;
         });
 
     public Task SaveMedicalConditionsAsync(
@@ -597,8 +597,10 @@ internal sealed class CachingUserService(
         MutateAsync(async () =>
         {
             var updated = await WithInnerAsync(inner => inner.UpdateUserEmailAsync(userId, emailId, command, ct));
-            // The flag change committed; finish the read-through refresh before returning to its caller.
-            if (updated.Succeeded) await RefreshUserEmailsAsync(userId, CancellationToken.None);
+            // The flag change committed, or an erased address's pending row was removed; finish the read-through
+            // refresh before returning to its caller.
+            if (updated.Succeeded || string.Equals(updated.ErrorKey, UserService.ErasedErrorKey, StringComparison.Ordinal))
+                await RefreshUserEmailsAsync(userId, CancellationToken.None);
             return updated;
         });
 
@@ -627,12 +629,12 @@ internal sealed class CachingUserService(
             return result;
         });
 
-    public Task<ExpiredDeletionAnonymizationResult?> ApplyExpiredDeletionAnonymizationAsync(
+    public Task<bool> ApplyExpiredDeletionAnonymizationAsync(
         Guid userId, CancellationToken ct = default) =>
         MutateAsync(async () =>
         {
             var result = await WithInnerAsync(inner => inner.ApplyExpiredDeletionAnonymizationAsync(userId, ct));
-            if (result is not null) await RefreshEntryAsync(userId);
+            if (result) await RefreshEntryAsync(userId);
             return result;
         });
 

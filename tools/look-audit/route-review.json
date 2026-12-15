@@ -65,7 +65,7 @@
       "safe": true,
       "reason": "read-only"
     },
-    "/AuditLog": {
+    "/Audit": {
       "safe": true,
       "reason": "read-only"
     },
@@ -145,7 +145,7 @@
       "safe": true,
       "reason": "read-only"
     },
-    "/Budget/Admin/AuditLog": {
+    "/Budget/Admin/Changes": {
       "safe": true,
       "reason": "read-only"
     },
@@ -329,10 +329,6 @@
       "safe": true,
       "reason": "read-only"
     },
-    "/ColorPalette": {
-      "safe": true,
-      "reason": "read-only"
-    },
     "/Consent": {
       "safe": true,
       "reason": "read-only"
@@ -381,10 +377,6 @@
       "safe": true,
       "reason": "read-only JSON migration status"
     },
-    "/Debug/FormatGallery": {
-      "safe": true,
-      "reason": "read-only"
-    },
     "/Debug/HttpErrors": {
       "safe": true,
       "reason": "read-only"
@@ -405,17 +397,29 @@
       "safe": true,
       "reason": "read-only"
     },
-    "/Debug/Translations": {
-      "safe": true,
-      "reason": "read-only"
-    },
     "/Debug/Users": {
       "safe": true,
       "reason": "read-only"
     },
-    "/Debug/WidgetGallery": {
+    "/Development": {
       "safe": true,
-      "reason": "may close a lapsed assembly vote early, exactly as the hourly lapse job would (AssemblyVoteService.cs:81,341); accepted"
+      "reason": "read-only"
+    },
+    "/Development/Components": {
+      "safe": true,
+      "reason": "read-only"
+    },
+    "/Development/DateFormats": {
+      "safe": true,
+      "reason": "read-only"
+    },
+    "/Development/ScreenRules": {
+      "safe": true,
+      "reason": "read-only"
+    },
+    "/Development/Translations": {
+      "safe": true,
+      "reason": "read-only"
     },
     "/Email": {
       "safe": true,
@@ -625,29 +629,9 @@
       "safe": true,
       "reason": "read-only"
     },
-    "/Gate/Admin": {
-      "safe": true,
-      "reason": "read-only"
-    },
-    "/Gate/Admin/VendorCheckInBackfill": {
-      "safe": true,
-      "reason": "read-only preview; enqueueing is a separate POST (GateService.cs:310)"
-    },
-    "/Gate/Claim": {
-      "safe": true,
-      "reason": "read-only roster; PIN/stamp logic is POST-only"
-    },
     "/Gate/Evaluate": {
       "safe": true,
       "reason": "read-only pre-check; GateService.EvaluateAsync records nothing (GateService.cs:54)"
-    },
-    "/Gate/Leaderboard": {
-      "safe": true,
-      "reason": "read-only"
-    },
-    "/Gate/Search": {
-      "safe": true,
-      "reason": "read-only"
     },
     "/Gdpr/Deletion": {
       "safe": true,
@@ -676,10 +660,6 @@
     "/Google/ActivityLog": {
       "safe": true,
       "reason": "read-only"
-    },
-    "/Google/Admin/SyncHistoryMigration": {
-      "safe": true,
-      "reason": "read-only preview (PreviewAsync apply:false)"
     },
     "/Google/AllGroups": {
       "safe": true,
@@ -732,10 +712,6 @@
     "/Governance/Applications/Admin": {
       "safe": true,
       "reason": "read-only"
-    },
-    "/Governance/Applications/Admin/TermExpiry": {
-      "safe": true,
-      "reason": "read-only drift report; fix is POST"
     },
     "/Governance/Applications/Admin/{id}": {
       "safe": true,

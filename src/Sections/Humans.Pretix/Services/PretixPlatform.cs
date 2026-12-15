@@ -37,7 +37,7 @@ internal sealed partial class PretixPlatform(
 {
     public const string PlatformKey = "pretix";
     /// <summary>The <c>Stripe:MirrorAccounts</c> entry for the account pretix's Stripe settings charge into.</summary>
-    internal const string StripeAccountName = "Pretix";
+    internal const string StripeAccountName = "Tickets";
 
     /// <summary>
     /// Internal names of the carrier items every pretix event needs: one admission item taxed like a ticket, one
@@ -271,18 +271,69 @@ internal sealed partial class PretixPlatform(
         }
     }
 
+    /// <summary>Waits between polls of a shred, which pretix asks to be at least a second apart.</summary>
+    internal TimeSpan ShredPollDelay { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>About ten minutes at the default delay; the next run starts over if pretix is slower.</summary>
+    private const int ShredPollCap = 300;
+
+    /// <summary>
+    /// Runs every shredder pretix offers for the event: the order log's old emails and the Stripe plugin's billing details
+    /// go only this way. pretix shreds only an event that is over and offline, so the shop is taken offline first.
+    /// Invoices are off on Humans' events (<c>deploy/pretix/bootstrap.py</c>), so no tax record is lost.
+    /// </summary>
+    public async Task EraseEventPersonalDataAsync(string? platformEventRef, CancellationToken ct = default)
+    {
+        EnsureConfigured();
+        if (string.IsNullOrWhiteSpace(platformEventRef))
+            throw new TicketingPlatformException("pretix needs the event's slug as PlatformEventRef.");
+        var eventPath = EventPath(platformEventRef);
+
+        var ev = await SendAsync<PretixEvent>(HttpMethod.Get, eventPath, body: null, ct);
+        if (ev.Live)
+            await SendAsync<JsonElement>(HttpMethod.Patch, eventPath, new JsonObject { ["live"] = false }, ct);
+
+        var shredders = await ReadAllPagesAsync<PretixShredder>($"{eventPath}shredders/", ct);
+        if (shredders.Count == 0)
+            return;
+        var export = await SendAsync<PretixShredExport>(HttpMethod.Post, $"{eventPath}shredders/export/",
+            new JsonObject { ["shredders"] = new JsonArray([.. shredders.Select(s => (JsonNode?)s.Identifier)]) }, ct);
+
+        // The shred URL answers 409 until the export it shreds from is ready.
+        var started = await PollShredAsync(HttpMethod.Post, export.Shred, HttpStatusCode.Accepted, ct);
+        var status = Deserialize<PretixShredStarted>(started.Body).Status;
+        await PollShredAsync(HttpMethod.Get, status, HttpStatusCode.OK, ct);
+        logger.LogInformation("pretix shredded event {Event} with {Shredders}", platformEventRef,
+            string.Join(", ", shredders.Select(s => s.Identifier)));
+    }
+
+    private async Task<RawResponse> PollShredAsync(HttpMethod method, string url, HttpStatusCode done, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < ShredPollCap; attempt++)
+        {
+            var response = await SendRawAsync(method, url, body: null, ct);
+            if (response.Status == done)
+                return response;
+            if (response.Status != HttpStatusCode.Conflict)
+                throw new HttpRequestException(
+                    $"pretix shred {method} {url} failed with {(int)response.Status}: {response.Body}", null, response.Status);
+            await Task.Delay(ShredPollDelay, ct);
+        }
+        throw new HttpRequestException($"pretix shred {method} {url} still running after {ShredPollCap} polls.");
+    }
+
     public PlatformSetup Setup => new(
         "pretix",
         Hosting(),
-        Uri.TryCreate(Settings.BaseUrl, UriKind.Absolute, out var root) && !string.IsNullOrWhiteSpace(Settings.Organizer)
-            ? new Uri(root, $"control/organizer/{Uri.EscapeDataString(Settings.Organizer)}/")
+        !string.IsNullOrWhiteSpace(Settings.BaseUrl) && !string.IsNullOrWhiteSpace(Settings.Organizer)
+            ? new Uri(new Uri(Settings.BaseUrl, UriKind.Absolute), $"control/organizer/{Uri.EscapeDataString(Settings.Organizer)}/")
             : null,
         [
             new("Pretix:BaseUrl", "Instance root: our own instance, or https://pretix.eu/ for pretix Hosted", IsSecret: false,
                 !string.IsNullOrWhiteSpace(Settings.BaseUrl), NullIfBlank(Settings.BaseUrl)),
             new("Pretix:Organizer", "Organizer slug", IsSecret: false, !string.IsNullOrWhiteSpace(Settings.Organizer),
                 NullIfBlank(Settings.Organizer)),
-            new("PRETIX_API_TOKEN", "Team API token with order read and write on the events Humans sells", IsSecret: true,
+            new("PRETIX_API_TOKEN", "Team API token with order read and write, and general event settings write (to take a shop offline for the shred), on the events Humans sells", IsSecret: true,
                 !string.IsNullOrWhiteSpace(Settings.ApiToken), null),
             new("PRETIX_WEBHOOK_SECRET", "The secret in the webhook URL below", IsSecret: true,
                 !string.IsNullOrWhiteSpace(Settings.WebhookSecret), null),
@@ -294,23 +345,24 @@ internal sealed partial class PretixPlatform(
                 ? "pretix Hosted gives no shell for deploy/pretix/bootstrap.py: make the same settings by hand in the pretix control panel, following what bootstrap.py does."
                 : "deploy/pretix/bootstrap.py, run in the pretix container, sets this up.",
             "The webhook goes on the order actions; the event id in the ticketing settings is the pretix event slug.",
-            $"Fees and payouts reconcile from the Stripe account set in pretix's Stripe settings: a Stripe:MirrorAccounts entry named {StripeAccountName} with that account's id and a read-only key (Balance, Balance transactions, Payouts, PaymentIntents, Charges, Refunds, Disputes read).",
+            $"Fees and payouts reconcile from the Stripe account set in pretix's Stripe settings: the shared Tickets Stripe:MirrorAccounts entry named {StripeAccountName} with that account's id and a read-only key (Balance, Balance transactions, Payouts, PaymentIntents, Charges, Refunds, Disputes read).",
         ]);
 
-    private bool IsHosted => Uri.TryCreate(Settings.BaseUrl, UriKind.Absolute, out var root)
-        && (root.Host.Equals("pretix.eu", StringComparison.OrdinalIgnoreCase)
-            || root.Host.EndsWith(".pretix.eu", StringComparison.OrdinalIgnoreCase));
+    private bool IsHosted => !string.IsNullOrWhiteSpace(Settings.BaseUrl)
+        && new Uri(Settings.BaseUrl, UriKind.Absolute).Host is var host
+        && (host.Equals("pretix.eu", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".pretix.eu", StringComparison.OrdinalIgnoreCase));
 
-    private string Hosting() => !Uri.TryCreate(Settings.BaseUrl, UriKind.Absolute, out var root)
+    private string Hosting() => string.IsNullOrWhiteSpace(Settings.BaseUrl)
         ? "Not set"
-        : IsHosted ? "pretix Hosted (pretix.eu)" : $"Self-hosted at {root.Host}";
+        : IsHosted ? "pretix Hosted (pretix.eu)" : $"Self-hosted at {new Uri(Settings.BaseUrl, UriKind.Absolute).Host}";
 
     private static string? NullIfBlank(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     public async Task<IReadOnlyList<PlatformFinding>> CheckAsync(string? platformEventRef, CancellationToken ct = default)
     {
         if (!IsConfigured)
-            return [new(false, "pretix needs an absolute HTTP(S) Pretix:BaseUrl, Pretix:Organizer and a PRETIX_API_TOKEN valid in an HTTP header.")];
+            return [new(false, "Pretix:BaseUrl, Pretix:Organizer and PRETIX_API_TOKEN must be set.")];
 
         var findings = new List<PlatformFinding>
         {
@@ -360,11 +412,8 @@ internal sealed partial class PretixPlatform(
                     : new(false, $"The event has {count} active items with internal name {name}; it needs exactly one."));
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException
+            || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
             findings.Add(new(false, $"pretix could not be read: {ex.Message}"));
         }
@@ -407,7 +456,7 @@ internal sealed partial class PretixPlatform(
                 slugs ??= await EventSlugsAsync(ct);
                 orderOf[payment.PaymentIntentId] = humansOrderId = await HumansOrderOfAsync(payment, slugs, ct);
             }
-            entries.Add(new PaymentLedgerEntry(line.Id, line.CreatedAt, KindOf(line.ReportingCategory),
+            entries.Add(new PaymentLedgerEntry(line.Id, line.CreatedAt, PaymentLedgerEntry.KindOf(line.ReportingCategory),
                 line.AmountMinor, line.FeeMinor, humansOrderId, line.Description));
         }
 
@@ -429,28 +478,14 @@ internal sealed partial class PretixPlatform(
         return HumansOrderId(Deserialize<PretixOrder>(response.Body));
     }
 
-    /// <summary>By Stripe's reporting category, as Box Office reads its own account.</summary>
-    private static PaymentLedgerEntryKind KindOf(string reportingCategory) => reportingCategory switch
-    {
-        "charge" or "charge_failure" or "partial_capture_reversal" => PaymentLedgerEntryKind.Charge,
-        "refund" or "refund_failure" => PaymentLedgerEntryKind.Refund,
-        "dispute" or "dispute_reversal" => PaymentLedgerEntryKind.Chargeback,
-        "fee" => PaymentLedgerEntryKind.Fee,
-        "payout" or "payout_reversal" => PaymentLedgerEntryKind.Payout,
-        _ => PaymentLedgerEntryKind.Other,
-    };
-
     /// <summary>The organizer's event slugs, by the capitalised form pretix writes on a payment.</summary>
     private async Task<Dictionary<string, string>> EventSlugsAsync(CancellationToken ct)
     {
         var slugs = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (string? next = $"api/v1/organizers/{Uri.EscapeDataString(Settings.Organizer)}/events/"; next is not null;)
-        {
-            var page = await SendAsync<PretixPage<PretixEventSlug>>(HttpMethod.Get, next, body: null, ct);
-            foreach (var ev in page.Results)
-                slugs[ev.Slug.ToUpperInvariant()] = ev.Slug;
-            next = page.Next;
-        }
+        var events = await ReadAllPagesAsync<PretixEventSlug>(
+            $"api/v1/organizers/{Uri.EscapeDataString(Settings.Organizer)}/events/", ct);
+        foreach (var ev in events)
+            slugs[ev.Slug.ToUpperInvariant()] = ev.Slug;
 
         return slugs;
     }
@@ -644,18 +679,12 @@ internal sealed partial class PretixPlatform(
 
     private static JsonObject BuildOrderBody(PlatformOrderRequest request, string code, int ticketItem, int donationItem)
     {
-        var positions = new JsonArray();
-        for (var i = 0; i < request.Lines.Count; i++)
+        var positions = new JsonArray([.. request.Lines.Select((line, index) => new JsonObject
         {
-            var line = request.Lines[i];
-            var position = new JsonObject
-            {
-                ["positionid"] = i + 1,
-                ["item"] = line.Kind == OrderLineKind.Ticket ? ticketItem : donationItem,
-                ["price"] = FormatMoney(line.AmountMinor),
-            };
-            positions.Add(position);
-        }
+            ["positionid"] = index + 1,
+            ["item"] = line.Kind == OrderLineKind.Ticket ? ticketItem : donationItem,
+            ["price"] = FormatMoney(line.AmountMinor),
+        })]);
 
         return new JsonObject
         {
@@ -698,14 +727,14 @@ internal sealed partial class PretixPlatform(
             var line = request.Lines[i];
             var position = positions[i];
             if (ToMinor(position.Price) != line.AmountMinor)
-                return $"line {i + 1} costs {position.Price}, not {FormatMoney(line.AmountMinor)}";
+                return string.Create(CultureInfo.InvariantCulture, $"line {i + 1} costs {position.Price}, not {FormatMoney(line.AmountMinor)}");
             if (position.TaxRate != line.VatRate * 100m)
-                return $"line {i + 1} is taxed at {position.TaxRate}%, not {line.VatRate * 100m}%";
+                return string.Create(CultureInfo.InvariantCulture, $"line {i + 1} is taxed at {position.TaxRate}%, not {line.VatRate * 100m}%");
         }
 
         var expected = request.Lines.Sum(l => l.AmountMinor);
         return fresh && ToMinor(order.Total) != expected
-            ? $"total {order.Total}, not {FormatMoney(expected)}"
+            ? string.Create(CultureInfo.InvariantCulture, $"total {order.Total}, not {FormatMoney(expected)}")
             : null;
     }
 
@@ -901,6 +930,12 @@ internal sealed partial class PretixPlatform(
         int LocalId, string State, decimal Amount, string Provider, string? PaymentDate, JsonElement? Details = null);
 
     private sealed record PretixEventSlug(string Slug);
+
+    private sealed record PretixShredder(string Identifier);
+
+    private sealed record PretixShredExport(string Shred);
+
+    private sealed record PretixShredStarted(string Status);
 
     internal sealed record PretixRefund(
         int LocalId, string State, decimal Amount, int? Payment, string? Comment, string? Provider,

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Base.Authorization;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
 using Humans.Base.Localization;
@@ -80,16 +81,16 @@ internal interface ITerminologyEditService : IApplicationService
     /// row as an edit, a shipped row that is missing or has an empty text as a removal. A named term in
     /// <paramref name="named"/> is stored when its forms differ from the shipped ones, and as a removal when every
     /// form is empty; a term that is not posted keeps its stored edit. Audited, naming
-    /// <paramref name="actorUserId"/>, when something changed.
+    /// the signed-in caller, when something changed.
     /// </summary>
     /// <returns>An expected refusal naming the offending row.</returns>
     Task<EventSettingsSaveResult> SaveAsync(
         string culture, IReadOnlyList<TerminologyEntryInput> terms, IReadOnlyList<TerminologyEntryInput> keys,
-        IReadOnlyList<TerminologyNamedInput> named, Guid actorUserId, CancellationToken cancellationToken = default);
+        IReadOnlyList<TerminologyNamedInput> named, CancellationToken cancellationToken = default);
 
     /// <summary>Drops every stored edit for <paramref name="culture"/>, leaving the shipped file's words.</summary>
     Task<EventSettingsSaveResult> ResetAsync(
-        string culture, Guid actorUserId, CancellationToken cancellationToken = default);
+        string culture, CancellationToken cancellationToken = default);
 
     /// <summary>Puts the stored edits into effect. Startup only: every save does it for itself.</summary>
     Task LoadAsync(CancellationToken cancellationToken = default);
@@ -102,17 +103,18 @@ internal interface ITerminologyEditService : IApplicationService
     /// rule (<see cref="Humans.Base.Hosting.IDeploymentPaths.Problems"/>): a bad map breaks navigation.
     /// </summary>
     Task<EventSettingsSaveResult> SavePathsAsync(
-        IReadOnlyList<TerminologyEntryInput> paths, Guid actorUserId, CancellationToken cancellationToken = default);
+        IReadOnlyList<TerminologyEntryInput> paths, CancellationToken cancellationToken = default);
 
     /// <summary>Drops every stored address edit, leaving the shipped file's map.</summary>
-    Task<EventSettingsSaveResult> ResetPathsAsync(Guid actorUserId, CancellationToken cancellationToken = default);
+    Task<EventSettingsSaveResult> ResetPathsAsync(CancellationToken cancellationToken = default);
 }
 
 internal sealed class TerminologyEditor(
     ISettingsRepository repository,
     ITerminologyEdits terminology,
     Humans.Base.Hosting.IDeploymentPaths deploymentPaths,
-    IAuditLogService auditLog) : ITerminologyEditService
+    IAuditLogService auditLog,
+    ICurrentUserContext caller) : ITerminologyEditService
 {
     internal const int MaxRows = 200;
     internal const int MaxPaths = 50;
@@ -148,7 +150,7 @@ internal sealed class TerminologyEditor(
 
     public async Task<EventSettingsSaveResult> SaveAsync(
         string culture, IReadOnlyList<TerminologyEntryInput> terms, IReadOnlyList<TerminologyEntryInput> keys,
-        IReadOnlyList<TerminologyNamedInput> named, Guid actorUserId, CancellationToken cancellationToken = default)
+        IReadOnlyList<TerminologyNamedInput> named, CancellationToken cancellationToken = default)
     {
         if (!culture.IsSupportedCultureCode())
             return new(false, "Unknown language.");
@@ -168,20 +170,20 @@ internal sealed class TerminologyEditor(
             return new(false, refusal);
 
         return await StoreAsync(
-            culture, new TerminologyEntries(termEdits, keyEdits, namedEdits), actorUserId, cancellationToken);
+            culture, new TerminologyEntries(termEdits, keyEdits, namedEdits), cancellationToken);
     }
 
     public Task<EventSettingsSaveResult> ResetAsync(
-        string culture, Guid actorUserId, CancellationToken cancellationToken = default) =>
+        string culture, CancellationToken cancellationToken = default) =>
         culture.IsSupportedCultureCode()
-            ? StoreAsync(culture, TerminologyEntries.Empty, actorUserId, cancellationToken)
+            ? StoreAsync(culture, TerminologyEntries.Empty, cancellationToken)
             : Task.FromResult(new EventSettingsSaveResult(false, "Unknown language."));
 
     public IReadOnlyList<TerminologyRow> DescribePaths() =>
         Rows(terminology.Shipped.Paths, terminology.Edits.Paths, StringComparer.OrdinalIgnoreCase, _ => null);
 
     public async Task<EventSettingsSaveResult> SavePathsAsync(
-        IReadOnlyList<TerminologyEntryInput> paths, Guid actorUserId, CancellationToken cancellationToken = default)
+        IReadOnlyList<TerminologyEntryInput> paths, CancellationToken cancellationToken = default)
     {
         var edits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (Derive("Address", paths, terminology.Shipped.Paths, edits, segment => segment.Trim().Trim('/'),
@@ -194,24 +196,24 @@ internal sealed class TerminologyEditor(
         var all = terminology.Edits.WithPaths(edits);
         var problems = deploymentPaths.Problems(TerminologyWords.Layer(terminology.Shipped, all).Paths);
         if (problems.Count > 0)
-            return new(false, "Addresses: " + string.Join(" ", problems));
+            return new(false, "Addresses: " + string.Join(' ', problems));
 
-        return await StorePathsAsync(all, actorUserId, cancellationToken);
+        return await StorePathsAsync(all, cancellationToken);
     }
 
-    public Task<EventSettingsSaveResult> ResetPathsAsync(Guid actorUserId, CancellationToken cancellationToken = default) =>
+    public Task<EventSettingsSaveResult> ResetPathsAsync(CancellationToken cancellationToken = default) =>
         StorePathsAsync(
             terminology.Edits.WithPaths(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)),
-            actorUserId, cancellationToken);
+            cancellationToken);
 
     private async Task<EventSettingsSaveResult> StorePathsAsync(
-        TerminologyWords all, Guid actorUserId, CancellationToken cancellationToken)
+        TerminologyWords all, CancellationToken cancellationToken)
     {
         var changed = Changed(terminology.Edits.Paths, all.Paths);
         if (changed == 0)
             return new(true);
 
-        await PersistAsync(all, $"Terminology addresses: {changed} changed.", actorUserId, cancellationToken);
+        await PersistAsync(all, $"Terminology addresses: {changed} changed.", cancellationToken);
         return new(true);
     }
 
@@ -229,7 +231,7 @@ internal sealed class TerminologyEditor(
     }
 
     private async Task<EventSettingsSaveResult> StoreAsync(
-        string culture, TerminologyEntries edits, Guid actorUserId, CancellationToken cancellationToken)
+        string culture, TerminologyEntries edits, CancellationToken cancellationToken)
     {
         var before = terminology.Edits.For(culture);
         var (changedTerms, changedKeys) = (Changed(before.Terms, edits.Terms), Changed(before.Keys, edits.Keys));
@@ -241,7 +243,7 @@ internal sealed class TerminologyEditor(
         var named = changedNamed == 0 ? "" : $", {changedNamed} named terms";
         await PersistAsync(
             terminology.Edits.With(culture, edits),
-            $"Terminology {culture}: {changedTerms} words, {changedKeys} overrides{named} changed.", actorUserId, cancellationToken);
+            $"Terminology {culture}: {changedTerms} words, {changedKeys} overrides{named} changed.", cancellationToken);
         return new(true);
     }
 
@@ -337,8 +339,9 @@ internal sealed class TerminologyEditor(
             : a.Count == b.Count && a.All(form => string.Equals(b.GetValueOrDefault(form.Key), form.Value, StringComparison.Ordinal));
 
     private async Task PersistAsync(
-        TerminologyWords all, string description, Guid actorUserId, CancellationToken cancellationToken)
+        TerminologyWords all, string description, CancellationToken cancellationToken)
     {
+        var actorUserId = caller.RequireUserId();
         var json = all.IsEmpty ? "" : all.ToJson();
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var parts = 0;
@@ -349,7 +352,7 @@ internal sealed class TerminologyEditor(
         await repository.SetValuesAsync(values, cancellationToken);
         terminology.SetEdits(all);
         await auditLog.LogAsync(
-            SettingsAuditActions.EventSettingsUpdated, AuditEntityTypes.Terminology, Guid.Empty, description, actorUserId);
+            SettingsAuditActions.EventSettingsUpdated, SettingsAuditSubjectTypes.Terminology, Guid.Empty, description, actorUserId);
     }
 
     /// <summary>Null, with <paramref name="edits"/> filled, or the refusal for the first bad row.</summary>
@@ -434,7 +437,7 @@ internal sealed class TerminologyEditor(
         {
             return expected.Count == 0
                 ? "the original text has no placeholders, so { and } are not allowed."
-                : $"it must keep exactly the placeholders of the original: {string.Join(" ", expected.Order(StringComparer.Ordinal))}";
+                : $"it must keep exactly the placeholders of the original: {string.Join(' ', expected.Order(StringComparer.Ordinal))}";
         }
 
         return null;

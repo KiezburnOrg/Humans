@@ -147,7 +147,7 @@ internal sealed class UserInfoSaveChangesInterceptor(
             FirstName = user.FirstName,
             LastName = user.LastName,
             PreferredLanguage = user.PreferredLanguage,
-            ProfilePictureUrl = user.ProfilePictureUrl,
+            HighContrast = user.HighContrast,
             CreatedAt = user.CreatedAt,
             LastSignInAt = user.LastSignInAt,
             DeletionRequestedAt = user.DeletionRequestedAt,

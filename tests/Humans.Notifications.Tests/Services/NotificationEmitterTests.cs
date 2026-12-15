@@ -28,9 +28,7 @@ public class NotificationEmitterTests : IDisposable
 
     public NotificationEmitterTests()
     {
-        var notificationsOptions = new DbContextOptionsBuilder<NotificationsDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var notificationsOptions = TestDbOptions.InMemory<NotificationsDbContext>();
 
         _notificationsDb = new NotificationsDbContext(notificationsOptions);
         _clock = new FakeClock(Instant.FromUtc(2026, 4, 1, 12, 0));
@@ -50,24 +48,22 @@ public class NotificationEmitterTests : IDisposable
     }
 
     [HumansTheory]
-    [InlineData(null, null)]
-    [InlineData(UserState.Deleted, null)]
-    [InlineData(UserState.Merged, null)]
-    [InlineData(UserState.Bare, "erased@gdpr.local")]
-    [InlineData(UserState.Bare, "erased@deleted.local")]
-    public async Task Send_UnavailableRecipients_SkipsThem(UserState? state, string? identityEmail)
+    [InlineData(null)]
+    [InlineData(UserState.Deleted)]
+    [InlineData(UserState.Merged)]
+    public async Task Send_UnavailableRecipients_SkipsThem(UserState? state)
     {
         var availableId = Guid.NewGuid();
         var unavailableId = Guid.NewGuid();
         var people = new Dictionary<Guid, UserInfo> { [availableId] = UserFixtures.MakeUserInfo(availableId) };
         if (state is not null)
-            people[unavailableId] = UserFixtures.MakeUserInfo(unavailableId) with { State = state.Value, IdentityEmailColumn = identityEmail };
+            people[unavailableId] = UserFixtures.MakeUserInfo(unavailableId) with { State = state.Value };
         _users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>()).Returns(people);
 
         await _emitter.SendAsync(TestSources.TeamUpdate, NotificationClass.Informational, NotificationPriority.Normal,
-            "Update", [availableId, unavailableId], cancellationToken: TestContext.Current.CancellationToken);
+            "Update", [availableId, unavailableId]);
 
-        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync();
         rows.Should().ContainSingle().Which.UserId.Should().Be(availableId);
     }
 
@@ -84,14 +80,14 @@ public class NotificationEmitterTests : IDisposable
         _dbContext.CommunicationPreferences.Add(new() { UserId = survivorId, Category = TestSources.TeamUpdate.Category, InboxEnabled = !suppressed });
 
         await _emitter.SendAsync(TestSources.TeamUpdate, NotificationClass.Informational, NotificationPriority.Normal,
-            "Update", [archivedId, survivorId, archivedId], cancellationToken: TestContext.Current.CancellationToken);
+            "Update", [archivedId, survivorId, archivedId]);
 
-        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync();
         if (suppressed) rows.Should().BeEmpty();
         else rows.Should().ContainSingle().Which.UserId.Should().Be(survivorId);
         await _preferenceService.Received(1).GetUsersWithInboxDisabledAsync(
             Arg.Is<IReadOnlyList<Guid>>(ids => ids.Count == 1 && ids[0] == survivorId),
-            TestSources.TeamUpdate.Category, TestContext.Current.CancellationToken);
+            TestSources.TeamUpdate.Category);
     }
 
     [HumansFact]
@@ -101,9 +97,9 @@ public class NotificationEmitterTests : IDisposable
             .Returns(new Dictionary<Guid, UserInfo>());
 
         await _emitter.SendAsync(TestSources.TeamUpdate, NotificationClass.Informational, NotificationPriority.Normal,
-            "Update", [Guid.NewGuid()], cancellationToken: TestContext.Current.CancellationToken);
+            "Update", [Guid.NewGuid()]);
 
-        (await _notificationsDb.Notifications.CountAsync(TestContext.Current.CancellationToken)).Should().Be(0);
+        (await _notificationsDb.Notifications.CountAsync()).Should().Be(0);
         _preferenceService.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -115,10 +111,10 @@ public class NotificationEmitterTests : IDisposable
             .Returns(_ => ValueTask.FromException<IReadOnlyDictionary<Guid, UserInfo>>(failure));
 
         var send = () => _emitter.SendAsync(TestSources.Plain, NotificationClass.Actionable, NotificationPriority.Normal,
-            "Update", [Guid.NewGuid()], cancellationToken: TestContext.Current.CancellationToken);
+            "Update", [Guid.NewGuid()], sourceKey: "key");
 
         (await send.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
-        (await _notificationsDb.Notifications.CountAsync(TestContext.Current.CancellationToken)).Should().Be(0);
+        (await _notificationsDb.Notifications.CountAsync()).Should().Be(0);
     }
 
     [HumansFact]
@@ -129,9 +125,9 @@ public class NotificationEmitterTests : IDisposable
             NotificationClass.Informational,
             NotificationPriority.Normal,
             "Empty",
-            recipientUserIds: [], cancellationToken: TestContext.Current.CancellationToken);
+            recipientUserIds: []);
 
-        (await _notificationsDb.Notifications.CountAsync(TestContext.Current.CancellationToken)).Should().Be(0);
+        (await _notificationsDb.Notifications.CountAsync()).Should().Be(0);
     }
 
     [HumansTheory]
@@ -147,14 +143,13 @@ public class NotificationEmitterTests : IDisposable
             NotificationClass.Informational,
             NotificationPriority.Normal,
             "Hello",
-            recipientUserIds: duplicateRecipients ? [user1, user2, user1, user2] : [user1, user2],
-            cancellationToken: TestContext.Current.CancellationToken);
+            recipientUserIds: duplicateRecipients ? [user1, user2, user1, user2] : [user1, user2]);
 
         var stored = await _notificationsDb.Notifications
             .AsNoTracking()
             .Include(n => n.Recipients)
             .OrderBy(n => n.Id)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         stored.Should().HaveCount(2);
         stored.Should().OnlyContain(n => n.Recipients.Count == 1);
@@ -174,16 +169,16 @@ public class NotificationEmitterTests : IDisposable
             Category = TestSources.TeamUpdate.Category,
             InboxEnabled = false,
         });
-        await _dbContext.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
         await _emitter.SendAsync(
             TestSources.TeamUpdate,
             NotificationClass.Informational,
             NotificationPriority.Normal,
             "Filtered",
-            recipientUserIds: [suppressed, allowed], cancellationToken: TestContext.Current.CancellationToken);
+            recipientUserIds: [suppressed, allowed]);
 
-        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync();
         rows.Should().ContainSingle();
         rows.Single().UserId.Should().Be(allowed);
     }
@@ -206,16 +201,16 @@ public class NotificationEmitterTests : IDisposable
             Category = TestSources.TeamUpdate.Category,
             InboxEnabled = false,
         });
-        await _dbContext.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
         await _emitter.SendAsync(
             TestSources.TeamUpdate,
             NotificationClass.Informational,
             NotificationPriority.Normal,
             "All suppressed",
-            recipientUserIds: [u1, u2], cancellationToken: TestContext.Current.CancellationToken);
+            recipientUserIds: [u1, u2]);
 
-        (await _notificationsDb.Notifications.CountAsync(TestContext.Current.CancellationToken)).Should().Be(0);
+        (await _notificationsDb.Notifications.CountAsync()).Should().Be(0);
     }
 
     [HumansTheory]
@@ -231,7 +226,7 @@ public class NotificationEmitterTests : IDisposable
             Category = TestSources.Approval.Category,
             InboxEnabled = false,
         });
-        await _dbContext.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
         if (preferenceReadFails)
             _preferenceService.GetUsersWithInboxDisabledAsync(
@@ -243,9 +238,9 @@ public class NotificationEmitterTests : IDisposable
             NotificationClass.Actionable,
             NotificationPriority.High,
             "Action required",
-            recipientUserIds: [suppressed], cancellationToken: TestContext.Current.CancellationToken);
+            recipientUserIds: [suppressed], sourceKey: "approval");
 
-        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _notificationsDb.NotificationRecipients.AsNoTracking().ToListAsync();
         rows.Should().ContainSingle(r => r.UserId == suppressed);
     }
 
@@ -256,7 +251,7 @@ public class NotificationEmitterTests : IDisposable
     [InlineData(201, 20)]
     [InlineData(40, 2001)]
     [InlineData(201, 2001)]
-    public async Task SendAsync_CopyFitsStorageWithoutSplittingUnicodeOrLosingTheFullTitle(
+    public async Task SendAsync_LongCopy_FitsStorage(
         int titleLength, int? bodyLength)
     {
         var title = string.Concat(Enumerable.Repeat("🚀", titleLength));
@@ -266,10 +261,9 @@ public class NotificationEmitterTests : IDisposable
         var bodyLimit = entity.FindProperty(nameof(Notification.Body))!.GetMaxLength()!.Value;
 
         await _emitter.SendAsync(TestSources.Plain, NotificationClass.Actionable,
-            NotificationPriority.Normal, title, [Guid.NewGuid()], body,
-            cancellationToken: TestContext.Current.CancellationToken);
+            NotificationPriority.Normal, title, [Guid.NewGuid()], body, sourceKey: "one");
 
-        var stored = await _notificationsDb.Notifications.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var stored = await _notificationsDb.Notifications.AsNoTracking().SingleAsync();
         stored.Title.EnumerateRunes().Count().Should().BeLessThanOrEqualTo(titleLimit);
         if (stored.Body is not null)
             stored.Body.EnumerateRunes().Count().Should().BeLessThanOrEqualTo(bodyLimit);
@@ -300,9 +294,9 @@ public class NotificationEmitterTests : IDisposable
             body: "Body text",
             actionUrl: "/somewhere",
             actionLabel: "Open",
-            targetGroupName: "Build Team", cancellationToken: TestContext.Current.CancellationToken);
+            sourceKey: "coverage");
 
-        var n = await _notificationsDb.Notifications.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var n = await _notificationsDb.Notifications.AsNoTracking().SingleAsync();
         n.Title.Should().Be("Title");
         n.Body.Should().Be("Body text");
         n.ActionUrl.Should().Be("/somewhere");
@@ -310,7 +304,7 @@ public class NotificationEmitterTests : IDisposable
         n.Source.Should().Be(TestSources.ShiftUpdate.Name);
         n.Class.Should().Be(NotificationClass.Actionable);
         n.Priority.Should().Be(NotificationPriority.Critical);
-        n.TargetGroupName.Should().Be("Build Team");
+        n.SourceKey.Should().Be("coverage");
         n.CreatedAt.Should().Be(_clock.GetCurrentInstant());
     }
 
@@ -318,17 +312,50 @@ public class NotificationEmitterTests : IDisposable
     public async Task SendAsync_UpdatesRecipientBadgeCounts()
     {
         var user = Guid.NewGuid();
-        var ct = TestContext.Current.CancellationToken;
-        var inbox = new NotificationInboxService(_repo, TestSources.Registry, _clock);
-        (await inbox.GetUnreadBadgeCountsAsync(user, ct)).Should().Be((0, 0));
+        var inbox = Inbox(_repo, _clock, user);
+        (await inbox.GetInboxAsync()).Unread.Should().BeEmpty();
 
         await _emitter.SendAsync(
             TestSources.TeamUpdate,
             NotificationClass.Informational,
             NotificationPriority.Normal,
             "Cache evict",
-            recipientUserIds: [user], cancellationToken: TestContext.Current.CancellationToken);
+            recipientUserIds: [user]);
 
-        (await inbox.GetUnreadBadgeCountsAsync(user, ct)).Should().Be((0, 1));
+        (await inbox.GetInboxAsync()).Unread.Should().ContainSingle();
+    }
+
+    [HumansTheory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    [InlineData(" key")]
+    public async Task Send_InvalidPromptKey_SkipsDelivery(string? key)
+    {
+        await _emitter.SendAsync(TestSources.Plain, NotificationClass.Actionable, NotificationPriority.Normal,
+            "Prompt", [Guid.NewGuid()], sourceKey: key);
+        (await _notificationsDb.Notifications.AnyAsync()).Should().BeFalse();
+    }
+
+    [HumansFact]
+    public async Task Send_Retry_PreservesReadUntilNewOccurrence()
+    {
+        var user = Guid.NewGuid();
+        var first = _clock.GetCurrentInstant();
+        Task SendAsync(string title) => _emitter.SendAsync(TestSources.Plain, NotificationClass.Actionable,
+            NotificationPriority.High, title, [user], sourceKey: "one");
+        await SendAsync("First");
+        var id = (await _notificationsDb.Notifications.AsNoTracking().SingleAsync()).Id;
+        await _repo.MarkReadAsync(user, [id], first);
+        _clock.Advance(Duration.FromDays(1));
+        await SendAsync("Updated");
+        var row = await _notificationsDb.NotificationRecipients.AsNoTracking().Include(r => r.Notification).SingleAsync();
+        row.Notification.Title.Should().Be("Updated");
+        row.Notification.CreatedAt.Should().Be(first);
+        row.ReadAt.Should().Be(first);
+        await new NotificationService(_repo, _clock).ResolveBySourceKeyAsync(TestSources.Plain, "one", user);
+        await SendAsync("Reassigned");
+        var open = await _notificationsDb.NotificationRecipients.AsNoTracking().SingleAsync(r => r.Notification.ResolvedAt == null);
+        open.NotificationId.Should().NotBe(id);
+        open.ReadAt.Should().BeNull();
     }
 }

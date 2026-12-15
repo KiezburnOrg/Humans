@@ -1,5 +1,3 @@
-using Humans.Users.Contracts;
-using System.Security.Claims;
 using Humans.Shifts.Contracts;
 using Humans.Base.Constants;
 using Microsoft.AspNetCore.Authorization;
@@ -11,7 +9,7 @@ namespace Humans.Shifts.Authorization;
 /// on any team, in one handler because a policy's requirements AND.
 /// </summary>
 internal sealed class IsAnyTeamManagerOrCoordinatorHandler(
-    IShiftService shiftManagement, IUserService users, IHttpContextAccessor httpContextAccessor)
+    IShiftService shiftManagement)
     : AuthorizationHandler<IsAnyTeamManagerOrCoordinatorRequirement>
 {
     protected override async Task HandleRequirementAsync(
@@ -29,14 +27,7 @@ internal sealed class IsAnyTeamManagerOrCoordinatorHandler(
             return;
         }
 
-        var userIdClaim = user.FindFirst(ClaimTypes.NameIdentifier);
-        if (userIdClaim is null || !Guid.TryParse(userIdClaim.Value, out var userId))
-            return;
-
-        var ct = httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None;
-        var viewer = await users.GetUserInfoAsync(userId, ct);
-        if (viewer is null) return;
-        if (await shiftManagement.CanManageOrApproveAnyShiftsAsync(viewer.Id, ct))
+        if (await shiftManagement.CanManageOrApproveAnyShiftsAsync())
             context.Succeed(requirement);
     }
 }

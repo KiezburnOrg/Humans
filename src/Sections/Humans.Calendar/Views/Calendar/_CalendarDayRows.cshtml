@@ -1,5 +1,7 @@
 @model Humans.Calendar.Models.CalendarMonthViewModel
-@* Shared by List and Team; ViewData["ShowTeamName"] is the only difference. data-blocks, data-block and data-source
+@using Humans.Base.Models.Tables
+@using Microsoft.AspNetCore.Html
+@* Shared by List and Team; ViewData["ShowTeamName"] is the only difference. data-blocks, block-eyebrow and data-source
    are palette hooks (docs/features/global/deployment-palette.md). *@
 @{
     var showTeamName = ViewData["ShowTeamName"] as bool? ?? false;
@@ -33,65 +35,33 @@
     }
 }
 
-<table class="table table-bordered align-top">
-    <tbody>
-        @for (int d = 1; d <= daysInMonth; d++)
+@{
+    var dayRows = Enumerable.Range(0, daysInMonth)
+        .Select(i => firstOfMonth.PlusDays(i))
+        .Select(day => Tuple.Create(day, byDate.TryGetValue(day, out var list) ? list : new List<CalendarOccurrence>()))
+        .ToList();
+    Func<Tuple<LocalDate, List<CalendarOccurrence>>, IHtmlContent> dayCell = @<strong>@item.Item1.ToWeekdayDayMonth()</strong>;
+    Func<Tuple<LocalDate, List<CalendarOccurrence>>, IHtmlContent> occurrencesCell = @<text>
+        @if (item.Item2.Count == 0)
         {
-            var day = firstOfMonth.PlusDays(d - 1);
-            var dayOccs = byDate.TryGetValue(day, out var list) ? list : [];
-            <tr data-blocks>
-                <td style="width: 10rem" data-block="eyebrow"><strong>@day.ToWeekdayDayMonth()</strong></td>
-                <td>
-                    @if (dayOccs.Count == 0)
-                    {
-                        <span class="text-muted">—</span>
-                    }
-                    else
-                    {
-                        @foreach (var o in dayOccs)
-                        {
-                            var localStart = o.OccurrenceStartUtc?.InZone(zone).LocalDateTime;
-                            var isCommunityItem = o.IsCommunityContribution();
-                            <div data-source="@o.Source">
-                                <span class="badge bg-light text-dark">
-                                    @switch (o.TimeLabelFor(day, zone))
-                                    {
-                                        case OccurrenceTimeLabel.Continues:
-                                            @Localizer["Calendar_Continues"].Value
-                                            break;
-                                        case OccurrenceTimeLabel.AllDay:
-                                            @Localizer["Calendar_AllDay"].Value
-                                            break;
-                                        default:
-                                            @DateFormattingExtensions.TimeOfDayPattern.Format(localStart!.Value.TimeOfDay)
-                                            break;
-                                    }
-                                </span>
-                                @if (isCommunityItem)
-                                {
-                                    if (o.Url is { } occUrl)
-                                    {
-                                        <a href="@occUrl" target="_blank" rel="noopener">@o.Title</a>
-                                    }
-                                    else
-                                    {
-                                        @o.Title
-                                    }
-                                    <small class="text-muted">— @o.LocalizedSource(Localizer)</small>
-                                }
-                                else
-                                {
-                                    <a asp-action="Event" asp-route-id="@o.EventId">@o.Title</a>
-                                    @if (showTeamName)
-                                    {
-                                        <small class="text-muted">— @o.OwningTeamName</small>
-                                    }
-                                }
-                            </div>
-                        }
-                    }
-                </td>
-            </tr>
+            <span class="text-muted">—</span>
         }
-    </tbody>
-</table>
+        else
+        {
+            @foreach (var o in item.Item2)
+            {
+                <div data-source="@o.Source">
+                    @await Html.PartialAsync("_CalendarOccurrenceLabel", (o, item.Item1, zone, showTeamName, "badge bg-light text-dark"))
+                </div>
+            }
+        }
+    </text>;
+    var dayTable = TableModel.For(dayRows)
+        .Template(SharedLocalizer["Common_Date"].Value, dayCell, c => c.Css("text-nowrap block-eyebrow"))
+        .Template(Localizer["Calendar_EventTitle"].Value, occurrencesCell)
+        .RowData("blocks", _ => null)
+        .NoHeader()
+        .Css("table-bordered align-top")
+        .Build();
+}
+<partial name="_Table" model="dayTable" />

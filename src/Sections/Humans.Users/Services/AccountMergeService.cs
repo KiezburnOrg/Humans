@@ -4,7 +4,7 @@ using Humans.Base.Extensions;
 using Humans.Users.Data.Repositories;
 using Humans.Users.Contracts;
 using Humans.Users.Data;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Gdpr.Contracts;
 
 namespace Humans.Users.Services;
@@ -17,44 +17,25 @@ internal sealed class AccountMergeService(
     ILogger<AccountMergeService> logger,
     IClock clock,
     IEnumerable<IUserMerge> userMerges,
-    IUserManagement userService) : IAccountMergeService, IUserDataContributor
+    IUserManagement userService,
+    UsersCaller usersCaller) : IAccountMergeService, IUserDataContributor
 {
     internal const string AccountMergeRequests = "AccountMergeRequests";
 
     public async Task<IReadOnlyList<AccountMergeRequestSnapshot>> GetPendingRequestsAsync(CancellationToken ct = default)
     {
         var requests = await mergeRepository.GetPendingAsync(ct);
-        if (requests.Count == 0) return [];
-
-        var userIds = CollectUserIds(requests);
-        var users = await GetRawUserInfosAsync(userIds, ct);
-        return requests.Select(r => ToSnapshot(r, users)).ToList();
+        return requests.Select(r => new AccountMergeRequestSnapshot(
+            r.Id,
+            r.Email,
+            new AccountMergeUserSnapshot(r.TargetUserId),
+            new AccountMergeUserSnapshot(r.SourceUserId),
+            r.CreatedAt)).ToList();
     }
 
-    /// <summary>
-    /// Raw rows: merge code needs a tombstone's own <c>MergedToUserId</c>, which the cross-section
-    /// read resolves away. Filtering the warmed snapshot costs no query.
-    /// </summary>
-    private async Task<IReadOnlyDictionary<Guid, UserInfo>> GetRawUserInfosAsync(
-        IReadOnlyCollection<Guid> userIds, CancellationToken ct)
-    {
-        var wanted = userIds.ToHashSet();
-        return (await userService.GetAllRawUserInfosAsync(ct))
-            .Where(u => wanted.Contains(u.Id))
-            .ToDictionary(u => u.Id);
-    }
-
-    private static IReadOnlyCollection<Guid> CollectUserIds(IReadOnlyList<AccountMergeRequest> requests)
-    {
-        var ids = new HashSet<Guid>();
-        foreach (var r in requests)
-        {
-            ids.Add(r.TargetUserId);
-            ids.Add(r.SourceUserId);
-            if (r.ResolvedByUserId is Guid resolvedBy) ids.Add(resolvedBy);
-        }
-        return ids;
-    }
+    public async Task<AccountMergeResult> AdminMergeAsync(
+        Guid survivorUserId, Guid archivedUserId, string? notes = null, CancellationToken ct = default) =>
+        await MergeAsync(survivorUserId, archivedUserId, await usersCaller.RequireAdminAsync(ct), notes, ct: ct);
 
     public async Task<AccountMergeResult> MergeAsync(
         Guid survivorUserId, Guid archivedUserId, Guid actorUserId,
@@ -68,11 +49,11 @@ internal sealed class AccountMergeService(
         if (survivor is null) return new(Refusal: $"Survivor user {survivorUserId} not found.");
         var archived = await userService.GetRawUserInfoAsync(archivedUserId, ct);
         if (archived is null) return new(Refusal: $"Archived user {archivedUserId} not found.");
-        if (survivor.State == UserState.Deleted || survivor.IsGdprAnonymized)
+        if (survivor.State == UserState.Deleted)
             return new(Refusal: $"Survivor user {survivorUserId} is deleted and cannot be merged.");
         if (survivor.IsTombstone)
             return new(Refusal: $"Survivor user {survivorUserId} is already tombstoned.");
-        if (archived.State == UserState.Deleted || archived.IsGdprAnonymized)
+        if (archived.State == UserState.Deleted)
             return new(Refusal: $"Archived user {archivedUserId} is deleted and cannot be merged.");
         if (archived.IsTombstone)
             return new(Refusal: archived.MergedToUserId is { } mergedTo
@@ -97,7 +78,7 @@ internal sealed class AccountMergeService(
 
             // 2. Settle the pending email the row-collapse missed. A missing or consumed one is
             //    the desired end state, so the result is ignored.
-            if (pendingEmailIdToVerify is Guid pendingId)
+            if (pendingEmailIdToVerify is { } pendingId)
                 await userRepository.MarkUserEmailVerifiedAsync(pendingId, now, ct);
 
             // 3. Tombstone the archived account LAST: the observable commit point. No wipe —
@@ -110,7 +91,7 @@ internal sealed class AccountMergeService(
                 AuditSubjectTypes.User, archivedUserId,
                 $"Folded archived {archivedUserId} into survivor {survivorUserId}. Notes: {notes ?? "(none)"}",
                 actorUserId,
-                relatedEntityId: survivorUserId, relatedEntityType: AuditSubjectTypes.User);
+                targetId: survivorUserId, targetType: AuditSubjectTypes.User);
 
             // 5. Best-effort: the tombstone already makes leftover requests self-reconcilable.
             await CloseRequestsForPairAsync(survivorUserId, archivedUserId, actorUserId, now, notes, ct);
@@ -127,7 +108,7 @@ internal sealed class AccountMergeService(
                     $"Merge of archived {archivedUserId} into survivor {survivorUserId} stopped part-way " +
                     $"({failure.GetType().Name}). Merge the same two accounts again to finish it.",
                     actorUserId,
-                    relatedEntityId: survivorUserId, relatedEntityType: AuditSubjectTypes.User);
+                    targetId: survivorUserId, targetType: AuditSubjectTypes.User);
             }
             catch (Exception ex)
             {
@@ -150,28 +131,6 @@ internal sealed class AccountMergeService(
             }
             throw;
         }
-    }
-
-    private static AccountMergeRequestSnapshot ToSnapshot(
-        AccountMergeRequest request,
-        IReadOnlyDictionary<Guid, UserInfo> users) =>
-        new(
-            request.Id,
-            request.Email,
-            ToUserSnapshot(request.TargetUserId, users),
-            ToUserSnapshot(request.SourceUserId, users),
-            request.CreatedAt);
-
-    private static AccountMergeUserSnapshot ToUserSnapshot(
-        Guid userId,
-        IReadOnlyDictionary<Guid, UserInfo> users)
-    {
-        if (users.TryGetValue(userId, out var user))
-        {
-            return new(
-                user.Id);
-        }
-        return new(userId);
     }
 
     // Filters GetPendingAsync in memory rather than adding a pair-scoped query; the set is tiny.

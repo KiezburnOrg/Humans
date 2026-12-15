@@ -1,6 +1,7 @@
 using Humans.Surveys.Contracts;
 using Humans.Base.Attributes;
 using Humans.Surveys.Domain;
+using JetBrains.Annotations;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 
 namespace Humans.Surveys.Models;
@@ -61,7 +62,7 @@ internal sealed class SurveyPageQuestion
     public string RatingMaxLabel { get; init; } = string.Empty;
     public IReadOnlyList<SurveyPageOption> Options { get; init; } = [];
     public GridSelectionMode? GridSelectionMode { get; init; }
-    public IReadOnlyList<SurveyPageGridRow> GridRows { get; init; } = [];
+    public IReadOnlyList<SurveyPageOption> GridRows { get; init; } = [];
     public IReadOnlyList<SurveyPageInformationImage> InformationImages { get; init; } = [];
     public bool AsksForComment { get; init; }
     public string CommentPrompt { get; init; } = string.Empty;
@@ -82,8 +83,6 @@ internal sealed class SurveyPageQuestion
 
 internal sealed record SurveyPageOption(string Value, string Label);
 
-internal sealed record SurveyPageGridRow(string Value, string Label);
-
 internal sealed record SurveyPageInformationImage(string Url, string Label, string AltText);
 
 internal sealed record SurveyPreviewNoticeModel(
@@ -91,6 +90,7 @@ internal sealed record SurveyPreviewNoticeModel(
     string Message,
     string AdditionalCssClasses = "");
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class SurveyPageInputModel
 {
     // Non-nullable strings are implicitly [Required]; the public path posts no Token, and blank
@@ -103,6 +103,7 @@ internal sealed class SurveyPageInputModel
     public bool Back { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class SurveyPostedAnswer
 {
     public Guid QuestionId { get; set; }
@@ -120,6 +121,7 @@ internal sealed class SurveyPostedGridRow
     public List<string> SelectedColumnValues { get; set; } = [];
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class SurveyPostedRankedOption
 {
     [ValidateNever]

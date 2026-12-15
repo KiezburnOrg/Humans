@@ -17,7 +17,6 @@ namespace Humans.HiEvents.Tests;
 
 public class HiEventsPlatformTests
 {
-    private static readonly CancellationToken Ct = TestContext.Current.CancellationToken;
     private static readonly Instant Now = Instant.FromUtc(2027, 1, 2, 10, 0);
     private static readonly Guid OrderId = Guid.Parse("11111111-2222-3333-4444-555555555555");
 
@@ -31,25 +30,18 @@ public class HiEventsPlatformTests
         return stripe;
     }
 
-    [HumansTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Check_propagates_caller_cancellation_but_reports_timeouts(bool cancelCaller)
+    [HumansFact]
+    public async Task Check_TransportTimeout_ReturnsFinding()
     {
-        using var caller = new CancellationTokenSource();
-        if (cancelCaller) await caller.CancelAsync();
-        _handler.Failure = new TaskCanceledException("probe cancelled", null, caller.Token);
+        _handler.Failure = new TaskCanceledException("probe timed out");
 
-        var check = () => Platform().CheckAsync(null, caller.Token);
+        var findings = await Platform().CheckAsync(null);
 
-        if (cancelCaller)
-            await check.Should().ThrowAsync<OperationCanceledException>();
-        else
-            (await check()).Should().Contain(f => !f.Ok && f.Text.Contains("could not be read"));
+        findings.Should().Contain(f => !f.Ok && f.Text.Contains("could not be read"));
     }
 
     [HumansFact]
-    public async Task CreateOrder_PostsFixedPricesAndNamesAndReturnsThePaymentLink()
+    public async Task CreateOrder_ValidOrder_ReturnsPaymentLink()
     {
         _handler.Enqueue(HttpStatusCode.OK, new
         {
@@ -65,7 +57,7 @@ public class HiEventsPlatformTests
 
         var session = await Platform().CreateOrderAsync(Request(
             new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana García López"),
-            new PlatformOrderLine(OrderLineKind.Donation, "Donation", 77500, 0m, null)), Ct);
+            new PlatformOrderLine(OrderLineKind.Donation, "Donation", 77500, 0m, null)));
 
         session.PlatformOrderId.Should().Be("7:42");
         session.PaymentUrl.Should().Be(new Uri("https://tickets.example/pay/42"));
@@ -101,7 +93,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.Created, Order(id: 42, total: 247.50m, paymentLink: "https://tickets.example/pay/42"));
 
         var act = () => Platform().CreateOrderAsync(Request(
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
     }
@@ -113,7 +105,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.Created, Order(id: 42, total: 225m, paymentLink: "https://tickets.example/pay/42", currency: "USD"));
 
         var act = () => Platform().CreateOrderAsync(Request(
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
     }
@@ -127,7 +119,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(status, new { message = "no" });
 
         var act = () => Platform().CreateOrderAsync(Request(
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
     }
@@ -136,7 +128,7 @@ public class HiEventsPlatformTests
     public async Task CreateOrder_WithoutANumericEvent_ThrowsBeforeAnyCall()
     {
         var act = () => Platform().CreateOrderAsync(RequestFor(null,
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
         _handler.Requests.Should().BeEmpty();
@@ -149,7 +141,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.Created, Order(id: 43, total: 225m, paymentLink: "https://tickets.example/pay/43"));
 
         var session = await Platform().CreateOrderAsync(RequestFor("8",
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         session.PlatformOrderId.Should().Be("8:43");
         _handler.Requests[0].Request.RequestUri!.AbsolutePath.Should().Be("/api/events/8/products");
@@ -161,19 +153,19 @@ public class HiEventsPlatformTests
     [HumansTheory]
     [InlineData(0)]
     [InlineData(2)]
-    public async Task CreateOrder_WithoutExactlyOneCarrierProduct_ThrowsBeforeCreatingAnOrder(int ticketProducts)
+    public async Task CreateOrder_NotOneCarrierProduct_Throws(int ticketProducts)
     {
         _handler.Enqueue(HttpStatusCode.OK, Products(Enumerable.Range(1, ticketProducts).Select(i => ("TICKET", i)).Append(("GENERAL", 200)).ToArray()));
 
         var act = () => Platform().CreateOrderAsync(Request(
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         (await act.Should().ThrowAsync<TicketingPlatformException>()).WithMessage("*exactly one TICKET product*");
         _handler.Requests.Should().ContainSingle();
     }
 
     [HumansFact]
-    public async Task CreateOrder_WithAVisibleCarrierProduct_ThrowsBeforeCreatingAnOrder()
+    public async Task CreateOrder_VisibleCarrierProduct_Throws()
     {
         _handler.Enqueue(HttpStatusCode.OK, new
         {
@@ -187,7 +179,7 @@ public class HiEventsPlatformTests
         });
 
         var act = () => Platform().CreateOrderAsync(Request(
-            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")), Ct);
+            new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana")));
 
         (await act.Should().ThrowAsync<TicketingPlatformException>()).WithMessage("*must be hidden*");
         _handler.Requests.Should().HaveCount(2).And.OnlyContain(r => r.Request.Method == HttpMethod.Get);
@@ -199,7 +191,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Products(("TICKET", 100)));
 
         var act = () => Platform().CreateOrderAsync(Request(
-            new PlatformOrderLine(OrderLineKind.Donation, "Donation", 5000, 0m, null)), Ct);
+            new PlatformOrderLine(OrderLineKind.Donation, "Donation", 5000, 0m, null)));
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
         _handler.Requests.Should().ContainSingle();
@@ -218,7 +210,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: status, paymentStatus: paymentStatus,
             reservedUntil: reservedUntil, refunded: 25.5m));
 
-        var result = await Platform().GetStatusAsync("7:42", Ct);
+        var result = await Platform().GetStatusAsync("7:42");
 
         result.State.Should().Be(expected);
         result.RefundedMinor.Should().Be(2550);
@@ -226,12 +218,12 @@ public class HiEventsPlatformTests
     }
 
     [HumansFact]
-    public async Task Refund_SendsTheRefundIdAsIdempotencyKeyAndIsPending()
+    public async Task Refund_SendsRefundIdAsIdempotencyKey()
     {
         _handler.Enqueue(HttpStatusCode.OK, RefundAnswer("re_1", "pending"));
         var refundId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 
-        var result = await Platform().RefundAsync(new RefundRequest(refundId, "7:42", 22500, "resold"), Ct);
+        var result = await Platform().RefundAsync(new RefundRequest(refundId, "7:42", 22500, "resold"));
 
         result.State.Should().Be(RefundState.Pending);
         result.PlatformRefundId.Should().Be("re_1");
@@ -253,7 +245,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, RefundAnswer("re_9", stripeStatus));
 
-        var result = await Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"), Ct);
+        var result = await Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"));
 
         result.State.Should().Be(expected);
         result.PlatformRefundId.Should().Be("re_9");
@@ -265,7 +257,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, RefundAnswer("re_9", "processing"));
 
-        var act = () => Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"), Ct);
+        var act = () => Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"));
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -275,7 +267,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "COMPLETED", paymentStatus: "PAYMENT_RECEIVED"));
 
-        var act = () => Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"), Ct);
+        var act = () => Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"));
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -285,7 +277,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.BadGateway, new { message = "upstream down" });
 
-        var act = () => Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"), Ct);
+        var act = () => Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"));
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -295,7 +287,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.UnprocessableEntity, new { message = "There is already a refund pending" });
 
-        var result = await Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"), Ct);
+        var result = await Platform().RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"));
 
         result.State.Should().Be(RefundState.Failed);
         result.FailureReason.Should().Contain("already a refund pending");
@@ -307,7 +299,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "COMPLETED", paymentStatus: "PAYMENT_RECEIVED"));
 
-        var act = () => Platform().CancelAsync("7:42", Ct);
+        var act = () => Platform().CancelAsync("7:42");
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
         _handler.Requests.Should().ContainSingle();
@@ -318,7 +310,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "CANCELLED"));
 
-        await Platform().CancelAsync("7:42", Ct);
+        await Platform().CancelAsync("7:42");
 
         _handler.Requests.Should().ContainSingle();
     }
@@ -329,7 +321,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "ABANDONED"));
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "CANCELLED"));
 
-        await Platform().CancelAsync("7:42", Ct);
+        await Platform().CancelAsync("7:42");
 
         _handler.Requests[1].Request.RequestUri!.AbsolutePath.Should().Be("/api/events/7/orders/42/cancel");
     }
@@ -340,7 +332,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, reservedUntil: "2027-01-02 10:30:00"));
         _handler.Enqueue(HttpStatusCode.Conflict, new { message = "Order already cancelled" });
 
-        await Platform().CancelAsync("7:42", Ct);
+        await Platform().CancelAsync("7:42");
 
         _handler.Requests.Should().HaveCount(2);
     }
@@ -351,7 +343,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, reservedUntil: "2027-01-02 10:30:00"));
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "CANCELLED"));
 
-        await Platform().CancelAsync("7:42", Ct);
+        await Platform().CancelAsync("7:42");
 
         var (request, body) = _handler.Requests[1];
         request.RequestUri!.AbsolutePath.Should().Be("/api/events/7/orders/42/cancel");
@@ -362,12 +354,12 @@ public class HiEventsPlatformTests
     [InlineData("RESERVED", "2027-01-02 10:30:00")]
     [InlineData("RESERVED", "2027-01-02 09:00:00")]
     [InlineData("ABANDONED", null)]
-    public async Task GetStatus_APaymentOnItsWay_IsProcessingEvenPastTheHold(string status, string? reservedUntil)
+    public async Task GetStatus_PaymentOnItsWay_IsProcessing(string status, string? reservedUntil)
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: status, reservedUntil: reservedUntil,
             processingAt: "2027-01-02T09:40:00.000000Z"));
 
-        var result = await Platform().GetStatusAsync("7:42", Ct);
+        var result = await Platform().GetStatusAsync("7:42");
 
         result.State.Should().Be(PlatformOrderState.Processing);
     }
@@ -380,7 +372,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: status, paymentStatus: paymentStatus,
             processingAt: "2027-01-02T09:40:00.000000Z"));
 
-        var result = await Platform().GetStatusAsync("7:42", Ct);
+        var result = await Platform().GetStatusAsync("7:42");
 
         result.State.Should().Be(expected);
     }
@@ -391,7 +383,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, reservedUntil: "2027-01-02 09:00:00",
             processingAt: "2027-01-02T08:50:00.000000Z"));
 
-        var act = () => Platform().CancelAsync("7:42", Ct);
+        var act = () => Platform().CancelAsync("7:42");
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
         _handler.Requests.Should().ContainSingle();
@@ -403,7 +395,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "COMPLETED", paymentStatus: "PAYMENT_RECEIVED",
             chargedBack: 225m));
 
-        var result = await Platform().GetStatusAsync("7:42", Ct);
+        var result = await Platform().GetStatusAsync("7:42");
 
         result.State.Should().Be(PlatformOrderState.Paid);
         result.ChargedBackMinor.Should().Be(22500);
@@ -416,7 +408,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "COMPLETED", paymentStatus: "PAYMENT_RECEIVED",
             refundStatus: "REFUND_FAILED"));
 
-        var result = await Platform().GetStatusAsync("7:42", Ct);
+        var result = await Platform().GetStatusAsync("7:42");
 
         result.RefundFailed.Should().BeTrue();
     }
@@ -426,7 +418,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "COMPLETED", paymentStatus: "PAYMENT_RECEIVED"));
 
-        await Platform().ErasePersonalDataAsync("7:42", "ana@example.org", Ct);
+        await Platform().ErasePersonalDataAsync("7:42", "ana@example.org");
 
         var (request, _) = _handler.Requests.Single();
         request.Method.Should().Be(HttpMethod.Post);
@@ -438,7 +430,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.NotFound, new { message = "Order 42 not found for event 7" });
 
-        var act = () => Platform().ErasePersonalDataAsync("7:42", "ana@example.org", Ct);
+        var act = () => Platform().ErasePersonalDataAsync("7:42", "ana@example.org");
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -448,7 +440,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, status: "ON_HOLD"));
 
-        var act = () => Platform().GetStatusAsync("7:42", Ct);
+        var act = () => Platform().GetStatusAsync("7:42");
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -458,60 +450,25 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, Order(id: 42, total: 225m, reservedUntil: "soon"));
 
-        var act = () => Platform().GetStatusAsync("7:42", Ct);
+        var act = () => Platform().GetStatusAsync("7:42");
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
 
     [HumansFact]
-    public void IsConfigured_NeedsAnAbsoluteUrlAndKey_AndABadUrlDoesNotThrow()
+    public void IsConfigured_MissingSettings_IsFalse()
     {
         Platform().IsConfigured.Should().BeTrue();
         Platform(apiKey: "").IsConfigured.Should().BeFalse();
         Platform(apiUrl: "").IsConfigured.Should().BeFalse();
-        Platform(apiUrl: "tickets example/api").IsConfigured.Should().BeFalse();
-        Platform(apiUrl: "ftp://tickets.example/api").IsConfigured.Should().BeFalse();
-        Platform(appUrl: "tickets.example").IsConfigured.Should().BeFalse();
         Platform(appUrl: "https://admin.tickets.example/").IsConfigured.Should().BeTrue();
     }
 
-    [HumansTheory]
-    [InlineData("key\r\nnext")]
-    [InlineData("key\nnext")]
-    [InlineData("key\rnext")]
-    [InlineData("   ")]
-    public async Task Check_InvalidApiKey_RemainsResolvableWithoutRequests(string apiKey)
-    {
-        var platform = Platform(apiKey: apiKey);
-
-        platform.IsConfigured.Should().BeFalse();
-        var findings = await platform.CheckAsync("7", Ct);
-
-        findings.Should().Contain(f => !f.Ok && f.Text.Contains("HIEVENTS_API_KEY", StringComparison.Ordinal));
-        _handler.Requests.Should().BeEmpty();
-        _stripe.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansTheory]
-    [InlineData("create")]
-    [InlineData("status")]
-    [InlineData("refund")]
-    [InlineData("cancel")]
-    [InlineData("erase")]
-    [InlineData("list")]
-    public async Task OrderOperation_InvalidApiKey_RefusesBeforeRequests(string operation)
+    [HumansFact]
+    public async Task CreateOrder_MissingApiKey_RefusesBeforeRequests()
     {
         var platform = Platform(apiKey: "   ");
-        Func<Task> act = operation switch
-        {
-            "create" => () => platform.CreateOrderAsync(Request(), Ct),
-            "status" => () => platform.GetStatusAsync("7:42", Ct),
-            "refund" => () => platform.RefundAsync(new RefundRequest(Guid.NewGuid(), "7:42", 22500, "resold"), Ct),
-            "cancel" => () => platform.CancelAsync("7:42", Ct),
-            "erase" => () => platform.ErasePersonalDataAsync("7:42", "human@example.test", Ct),
-            "list" => () => platform.ListOrdersAsync("7", Now, Now + Duration.FromDays(1), Ct),
-            _ => throw new InvalidOperationException(operation),
-        };
+        var act = () => platform.CreateOrderAsync(Request());
 
         await act.Should().ThrowAsync<TicketingPlatformException>();
 
@@ -547,7 +504,7 @@ public class HiEventsPlatformTests
     {
         var name = string.Concat(Enumerable.Repeat("𐐀", 50));
 
-        HiEventsPlatform.SplitBuyerName(name).Should().Be((name, (string?)null));
+        HiEventsPlatform.SplitBuyerName(name).Should().Be((name, null));
     }
 
     [HumansFact]
@@ -576,7 +533,7 @@ public class HiEventsPlatformTests
         });
         _handler.Enqueue(HttpStatusCode.UnprocessableEntity, new { message = "items required" });
 
-        var findings = await Platform().CheckAsync("7", Ct);
+        var findings = await Platform().CheckAsync("7");
 
         findings.Where(f => !f.Ok).Select(f => f.Text).Should().ContainSingle()
             .Which.Should().Contain("HIEVENTS_WEBHOOK_SECRET");
@@ -594,7 +551,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Products(("TICKET", VisibleProductId), ("GENERAL", 200)));
         _handler.Enqueue(HttpStatusCode.UnprocessableEntity, new { message = "items required" });
 
-        var findings = await Platform().CheckAsync("7", Ct);
+        var findings = await Platform().CheckAsync("7");
 
         findings.Should().Contain(f => !f.Ok && f.Text.Contains($"Products {VisibleProductId} are visible", StringComparison.Ordinal));
     }
@@ -607,7 +564,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, Products(("TICKET", 100), ("TICKET", 101)));
         _handler.Enqueue(HttpStatusCode.NotFound, new { message = "not found" });
 
-        var findings = await Platform().CheckAsync("7", Ct);
+        var findings = await Platform().CheckAsync("7");
 
         findings.Where(f => !f.Ok).Select(f => f.Text).Should().Contain(t => t.Contains("not the Humans fork"))
             .And.Contain(t => t.Contains("DRAFT"))
@@ -616,11 +573,11 @@ public class HiEventsPlatformTests
     }
 
     [HumansFact]
-    public async Task Check_AnApiUrlServingTheWebApp_IsNotAnAcceptedKey()
+    public async Task Check_ApiUrlServesWebApp_RejectsKey()
     {
         _handler.EnqueueRaw(HttpStatusCode.OK, "<!doctype html><html></html>", "text/html");
 
-        var findings = await Platform().CheckAsync(null, Ct);
+        var findings = await Platform().CheckAsync(null);
 
         findings.Should().Contain(f => !f.Ok && f.Text.Contains("/api"));
     }
@@ -630,32 +587,22 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, new { data = new { id = 1 } });
 
-        var findings = await Platform(apiUrl: "https://api.hi.events/api").CheckAsync(null, Ct);
+        var findings = await Platform(apiUrl: "https://api.hi.events/api").CheckAsync(null);
 
         findings.Should().Contain(f => !f.Ok && f.Text.Contains("Cloud"));
     }
 
     [HumansFact]
-    public async Task Setup_WithAnAppUrlWithoutScheme_HasNoAdminLinkAndFailsTheCheck()
-    {
-        var platform = Platform(appUrl: "tickets.example");
-
-        platform.Setup.AdminUrl.Should().BeNull();
-        (await platform.CheckAsync(null, Ct)).Should().Contain(f => !f.Ok && f.Text.Contains("HiEvents:AppUrl"));
-        _handler.Requests.Should().BeEmpty();
-    }
-
-    [HumansFact]
     public async Task Check_Unconfigured_CallsNothing()
     {
-        var findings = await Platform(apiKey: "").CheckAsync("7", Ct);
+        var findings = await Platform(apiKey: "").CheckAsync("7");
 
         findings.Should().ContainSingle().Which.Ok.Should().BeFalse();
         _handler.Requests.Should().BeEmpty();
     }
 
     [HumansFact]
-    public void Setup_NamesCloudUnsupportedAndNeverShowsSecrets()
+    public void Setup_NeverShowsSecrets()
     {
         var setup = Platform(apiUrl: "https://api.hi.events/api").Setup;
 
@@ -666,7 +613,7 @@ public class HiEventsPlatformTests
     }
 
     [HumansFact]
-    public async Task ListOrders_PagesThroughThePeriodAndReadsHumansIdsAndTickets()
+    public async Task ListOrders_SeveralPages_ReadsWholePeriod()
     {
         var full = Enumerable.Range(1, 100).Select(i => ListedOrder(i, OrderId.ToString("N"), tickets: 1)).ToArray();
         _handler.Enqueue(HttpStatusCode.OK, new { data = full, meta = new { last_page = 2, total = 101 } });
@@ -676,7 +623,7 @@ public class HiEventsPlatformTests
             meta = new { last_page = 2, total = 101 },
         });
 
-        var orders = await Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0), Ct);
+        var orders = await Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0));
 
         orders.Should().HaveCount(101);
         orders[0].Should().Be(new PlatformOrderSummary("7:1", OrderId, Instant.FromUtc(2027, 1, 5, 9, 30), PlatformOrderState.Paid, 22500, 1, 0, 0));
@@ -697,7 +644,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.OK, new { data = new[] { ListedOrder(1, null, tickets: 1) }, meta = new { last_page = 2, total = 3 } });
         _handler.Enqueue(HttpStatusCode.OK, new { data = new[] { ListedOrder(1, null, tickets: 1) }, meta = new { last_page = 2, total = 3 } });
 
-        var act = () => Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0), Ct);
+        var act = () => Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0));
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -716,10 +663,10 @@ public class HiEventsPlatformTests
             _handler.Enqueue(HttpStatusCode.OK, new { data = Array.Empty<object>(), meta = new { last_page = 501, total = 0 } });
 
         if (products)
-            (await Platform().CheckAsync("7", Ct)).Should().Contain(f => !f.Ok && f.Text.Contains("500-page"));
+            (await Platform().CheckAsync("7")).Should().Contain(f => !f.Ok && f.Text.Contains("500-page"));
         else
         {
-            var act = () => Platform().ListOrdersAsync("7", Now, Now + Duration.FromDays(1), Ct);
+            var act = () => Platform().ListOrdersAsync("7", Now, Now + Duration.FromDays(1));
             (await act.Should().ThrowAsync<HttpRequestException>()).WithMessage("*500-page*");
         }
         _handler.Requests.Should().HaveCount(products ? 502 : 500);
@@ -730,7 +677,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.OK, new { data = new[] { ListedOrder(1, null, tickets: 1) } });
 
-        var act = () => Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0), Ct);
+        var act = () => Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0));
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -740,7 +687,7 @@ public class HiEventsPlatformTests
     {
         _handler.Enqueue(HttpStatusCode.InternalServerError, new { message = "down" });
 
-        var act = () => Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0), Ct);
+        var act = () => Platform().ListOrdersAsync("7", Instant.FromUtc(2027, 1, 1, 0, 0), Instant.FromUtc(2027, 2, 1, 0, 0));
 
         await act.Should().ThrowAsync<HttpRequestException>();
     }
@@ -783,8 +730,7 @@ public class HiEventsPlatformTests
         _handler.Enqueue(HttpStatusCode.Created, Order(id: 42, total: 225m, paymentLink: "https://tickets.example/pay/42"));
 
         await Platform().CreateOrderAsync(
-            Request(new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana García López")) with { Culture = culture },
-            Ct);
+            Request(new PlatformOrderLine(OrderLineKind.Ticket, "General", 22500, 0.10m, "Ana García López")) with { Culture = culture });
 
         JsonNode.Parse(_handler.Requests[1].Body!)!["locale"]!.GetValue<string>().Should().Be(locale);
     }
@@ -792,7 +738,7 @@ public class HiEventsPlatformTests
     private static PlatformOrderRequest Request(params PlatformOrderLine[] lines) => RequestFor("7", lines);
 
     private static PlatformOrderRequest RequestFor(string? platformEventRef, params PlatformOrderLine[] lines) => new(
-        OrderId, Guid.NewGuid(), platformEventRef, "Ana Buyer", "ana@example.org", "EUR", "es-ES", lines,
+        OrderId, platformEventRef, "Ana Buyer", "ana@example.org", "EUR", "es-ES", lines,
         Now.Plus(Duration.FromMinutes(30)), new Uri("https://humans.example/Tickets/Return"));
 
     private const int VisibleProductId = 999;

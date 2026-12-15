@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Humans.Notifications\Humans.Notifications.csproj" />
     <InternalsVisibleTo Include="Humans.Expenses.Tests" />
     <!-- The one assembly allowed to see many sections. -->
     <InternalsVisibleTo Include="Humans.Integration.Tests" />
@@ -26,9 +27,7 @@
     <!-- ISystemRoleService: the services read the actor's Finance Admin role themselves. -->
     <ProjectReference Include="..\Humans.Auth\Humans.Auth.csproj" />
     <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
-    <!-- Permissions: declares Expenses.Endorse, and checks it on teams. -->
-    <ProjectReference Include="..\Humans.Permissions\Humans.Permissions.csproj" />
-    <ProjectReference Include="..\Humans.Email.Contracts\Humans.Email.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
     <!--
       The report grid's category column renders Budget's own Budget_ColCategory key
       (IStringLocalizer<BudgetResource>). Acyclic: nothing on Humans.Budget's graph names
@@ -36,10 +35,10 @@
     -->
     <ProjectReference Include="..\Humans.Budget\Humans.Budget.csproj" />
     <!--
-      <vc:audit-log> on the report detail page. Acyclic: nothing on Humans.AuditLog's graph
+      <vc:audit-log> on the report detail page. Acyclic: nothing on Humans.Audit's graph
       names Expenses.
     -->
-    <ProjectReference Include="..\Humans.AuditLog\Humans.AuditLog.csproj" />
+    <ProjectReference Include="..\Humans.Audit\Humans.Audit.csproj" />
     <!--
       Creditor bindings and the payment round-trip come from Finance's contracts leaf, never
       from Humans.Finance itself (memory/architecture/section-project-cycle-fix.md).
@@ -58,9 +57,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Jobs/HoldedExpenseOutboxJob.cs — [DisableConcurrentExecution] and IRecurringJob.
-         Package, not project, so no cycle is possible. -->
-    <PackageReference Include="Hangfire.Core" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="NodaTime" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />

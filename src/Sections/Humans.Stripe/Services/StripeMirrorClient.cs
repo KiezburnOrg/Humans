@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Humans.Base.Extensions;
 using Humans.Stripe.Domain;
 using NodaTime;
 // `Stripe` would bind to this section inside its namespaces; see StripeService.cs.
@@ -21,7 +22,7 @@ internal sealed class StripeMirrorAccount
     public string ApiKey { get; set; } = "";
 
     public bool UsesOrgKey => string.IsNullOrEmpty(KeyVariable);
-    public bool IsConfigured => StripeSettings.IsUsableApiKey(ApiKey);
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(ApiKey);
 }
 
 internal sealed class StripeMirrorOptions
@@ -49,13 +50,16 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
     /// <summary>Throws rather than returning a prefix. 500 pages is 50,000 rows, ten times Tickets 2026.</summary>
     private const int PageSafetyCap = 500;
 
+    /// <summary>Cron does not retry a failed run, so a 429 that outlasts this ladder leaves the mirror stale until tomorrow.</summary>
+    private const int RateLimitRetries = 3;
+
     private static readonly TimeSpan DefaultRetryAfter = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(60);
 
     public async Task<StripeAccountFetch> FetchAsync(StripeMirrorAccount account, CancellationToken ct = default)
     {
         if (!account.IsConfigured)
-            throw new InvalidOperationException($"Stripe mirror account {account.Name} has no usable API key.");
+            throw new InvalidOperationException($"Stripe mirror account {account.Name} has no API key.");
 
         var client = new StripeClient(account.ApiKey, httpClient: httpClient);
         // The org key reaches each account through Stripe-Context; an account's own key needs none. The SDK always
@@ -89,11 +93,26 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
             foreach (var t in ids) payoutOf[t.Id] = payout.Id;
         }
 
-        var balance = await RetryOnceOnRateLimitAsync(() => new BalanceService(client).GetAsync(Request(), ct), ct);
+        var balance = await RetryOnRateLimitAsync(() => new BalanceService(client).GetAsync(Request(), ct), ct);
 
         return new StripeAccountFetch(
             listed.Select(t => ToTransaction(account.Id, t, payoutOf.GetValueOrDefault(t.Id))).ToList(),
-            payouts.Select(p => ToPayout(account.Id, p)).ToList(),
+            payouts.Select(p => new StripePayout
+            {
+                Id = p.Id,
+                AccountId = account.Id,
+                Amount = p.Amount,
+                Currency = (p.Currency ?? "").ToUpperInvariant(),
+                Status = p.Status ?? "",
+                Automatic = p.Automatic,
+                Method = p.Method,
+                Created = Instant.FromDateTimeUtc(DateTime.SpecifyKind(p.Created, DateTimeKind.Utc)),
+                ArrivalDate = Instant.FromDateTimeUtc(DateTime.SpecifyKind(p.ArrivalDate, DateTimeKind.Utc)),
+                BalanceTransactionId = p.BalanceTransactionId,
+                FailureCode = p.FailureCode,
+                FailureMessage = p.FailureMessage?.Truncate(1000),
+                StatementDescriptor = p.StatementDescriptor,
+            }).ToList(),
             ToBalances(account.Id, balance));
     }
 
@@ -106,7 +125,7 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
         string? after = null;
         for (var n = 1; n <= PageSafetyCap; n++)
         {
-            var list = await RetryOnceOnRateLimitAsync(() => page(after), ct);
+            var list = await RetryOnRateLimitAsync(() => page(after), ct);
             if (list?.Data is null) throw new InvalidOperationException($"Stripe {what}: a page without data.");
             // The SDK bool defaults to false when absent; inspect the retained response before completing a sweep.
             using var body = JsonDocument.Parse(list.StripeResponse.Content);
@@ -130,20 +149,28 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
         throw new InvalidOperationException($"Stripe {what}: hit the {PageSafetyCap}-page safety cap.");
     }
 
-    /// <summary>The SDK does not retry a 429. These are all reads, so one paced retry is safe; a second 429 throws
-    /// and the job's own retry takes over.</summary>
-    private static async Task<T> RetryOnceOnRateLimitAsync<T>(Func<Task<T>> call, CancellationToken ct)
+    /// <summary>The SDK does not retry a 429. These are all reads, so up to <see cref="RateLimitRetries"/> paced
+    /// retries are safe; the next 429 throws and fails the account.</summary>
+    private static async Task<T> RetryOnRateLimitAsync<T>(Func<Task<T>> call, CancellationToken ct)
     {
-        try
+        for (var retry = 0; ; retry++)
         {
-            return await call();
+            try
+            {
+                return await call();
+            }
+            catch (StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.TooManyRequests && retry < RateLimitRetries)
+            {
+                await Task.Delay(RateLimitWait(retry, ex.StripeResponse?.Headers?.RetryAfter?.Delta), ct);
+            }
         }
-        catch (StripeException ex) when (ex.HttpStatusCode == HttpStatusCode.TooManyRequests)
-        {
-            var wait = ex.StripeResponse?.Headers?.RetryAfter?.Delta ?? DefaultRetryAfter;
-            await Task.Delay(wait > MaxRetryAfter ? MaxRetryAfter : wait, ct);
-            return await call();
-        }
+    }
+
+    /// <summary>Stripe's <c>Retry-After</c>, else 2 s doubling per retry; 60 s at most.</summary>
+    internal static TimeSpan RateLimitWait(int retry, TimeSpan? retryAfter)
+    {
+        var wait = retryAfter ?? DefaultRetryAfter * (1 << retry);
+        return wait > MaxRetryAfter ? MaxRetryAfter : wait;
     }
 
     private static void RequireMirrorFields(
@@ -190,7 +217,7 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
                 c.Metadata),
             Refund r => (r.PaymentIntentId, null, null, r.Metadata),
             Dispute d => (d.PaymentIntentId, null, null, d.Metadata),
-            _ => ((string?)null, (string?)null, (string?)null, (Dictionary<string, string>?)null),
+            _ => (null, null, null, null),
         };
 
         return new StripeBalanceTransaction
@@ -206,12 +233,12 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
             Net = t.Net,
             Created = Instant.FromDateTimeUtc(DateTime.SpecifyKind(t.Created, DateTimeKind.Utc)),
             AvailableOn = Instant.FromDateTimeUtc(DateTime.SpecifyKind(t.AvailableOn, DateTimeKind.Utc)),
-            Description = Clip(t.Description, 1000),
+            Description = t.Description?.Truncate(1000),
             SourceId = t.SourceId,
             PayoutId = string.Equals(t.Type, "payout", StringComparison.Ordinal) ? t.SourceId : payoutId,
             PaymentIntentId = paymentIntentId,
-            CustomerName = Clip(name, 256),
-            CustomerEmail = Clip(email, 256),
+            CustomerName = name?.Truncate(256),
+            CustomerEmail = email?.Truncate(256),
             Metadata = metadata is { Count: > 0 } ? JsonSerializer.Serialize(metadata) : null,
             Raw = RawWithSourceId(t),
         };
@@ -231,31 +258,6 @@ internal sealed class StripeMirrorClient(IHttpClient? httpClient = null) : IStri
     private static string? Meta(Dictionary<string, string>? metadata, string key) =>
         metadata is not null && metadata.TryGetValue(key, out var v) ? NonBlank(v) : null;
 
-    internal static string? Clip(string? value, int max)
-    {
-        if (value is null || value.Length <= max) return value;
-        var length = max;
-        if (char.IsHighSurrogate(value[length - 1]) && char.IsLowSurrogate(value[length]))
-            length--;
-        return value[..length];
-    }
-
-    private static StripePayout ToPayout(string accountId, Payout p) => new()
-    {
-        Id = p.Id,
-        AccountId = accountId,
-        Amount = p.Amount,
-        Currency = (p.Currency ?? "").ToUpperInvariant(),
-        Status = p.Status ?? "",
-        Automatic = p.Automatic,
-        Method = p.Method,
-        Created = Instant.FromDateTimeUtc(DateTime.SpecifyKind(p.Created, DateTimeKind.Utc)),
-        ArrivalDate = Instant.FromDateTimeUtc(DateTime.SpecifyKind(p.ArrivalDate, DateTimeKind.Utc)),
-        BalanceTransactionId = p.BalanceTransactionId,
-        FailureCode = p.FailureCode,
-        FailureMessage = Clip(p.FailureMessage, 1000),
-        StatementDescriptor = p.StatementDescriptor,
-    };
 
     private static List<StripeBalance> ToBalances(string accountId, Balance balance)
     {

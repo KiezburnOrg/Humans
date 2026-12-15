@@ -1,11 +1,12 @@
 @model Humans.Camps.Models.CampEditViewModel
 @{
+    var detailsAction = Model.EventSettingsId.HasValue ? "SeasonDetails" : "Details";
     ViewData["Title"] = $"{SharedLocalizer["Common_Edit"]} {Model.Name}";
 }
 
 @section Crumbs {
     <a asp-action="Index">@SharedLocalizer["Camp_Plural"]</a>
-    <a asp-action="Details" asp-route-slug="@Model.Slug">@Model.Name</a>
+    <a asp-action="@detailsAction" asp-route-slug="@Model.Slug" asp-route-eventSettingsId="@Model.EventSettingsId">@Model.Name</a>
     <span>@SharedLocalizer["Common_Edit"]</span>
 }
 
@@ -53,8 +54,8 @@
                             <input asp-for="ContactPhone" class="form-control" type="tel" pattern="\+[\d\s\-()]{6,20}" placeholder="@Localizer["Camps_ContactPhonePlaceholder"]" />
                         </div>
                         <div class="col-12">
-                            <label class="form-label">@Localizer["Camps_Edit_Links"]</label>
-                            <div id="links-container">
+                            <div class="form-label" id="camp-links-label">@Localizer["Camps_Edit_Links"]</div>
+                            <div role="group" aria-labelledby="camp-links-label" id="links-container">
                                 @for (var i = 0; i < Model.Links.Count; i++)
                                 {
                                     <div class="input-group mb-2 link-entry">
@@ -170,8 +171,8 @@
                             <input asp-for="PerformanceTypes" class="form-control" />
                         </div>
                         <div class="col-12">
-                            <label class="form-label">@Localizer["Camps_VibesLabel"]</label>
-                            <div class="d-flex flex-wrap gap-3">
+                            <div class="form-label" id="camp-vibes-label">@Localizer["Camps_VibesLabel"]</div>
+                            <div role="group" aria-labelledby="camp-vibes-label" class="d-flex flex-wrap gap-3">
                                 @foreach (var vibe in Enum.GetValues<CampVibe>())
                                 {
                                     <div class="form-check">
@@ -227,7 +228,7 @@
             </div>
 
             <div class="d-flex justify-content-between mb-4">
-                <a asp-action="Details" asp-route-slug="@Model.Slug" class="btn btn-outline-secondary">@SharedLocalizer["Common_Cancel"]</a>
+                <a asp-action="@detailsAction" asp-route-slug="@Model.Slug" asp-route-eventSettingsId="@Model.EventSettingsId" class="btn btn-outline-secondary">@SharedLocalizer["Common_Cancel"]</a>
                 <button type="submit" class="btn btn-primary">
                     <i class="fa-solid fa-floppy-disk me-1"></i> @SharedLocalizer["Common_Save"]
                 </button>
@@ -333,8 +334,8 @@
                 <div class="card-body">
                     <form asp-action="UploadImage" asp-route-slug="@Model.Slug" method="post" enctype="multipart/form-data">
                         @Html.AntiForgeryToken()
-                        <input type="file" name="file" class="form-control mb-2" accept="image/jpeg,image/png,image/webp" required />
-                        <div class="form-text mb-2">@Localizer["Camps_Edit_ImageUploadHelp"]</div>
+                        <input type="file" name="file" class="form-control mb-2" accept="image/jpeg,image/png,image/webp" required aria-label="@Localizer["Camps_Edit_UploadImage"]" aria-describedby="camp-image-help" />
+                        <div id="camp-image-help" class="form-text mb-2">@Localizer["Camps_Edit_ImageUploadHelp"]</div>
                         <button type="submit" class="btn btn-outline-primary w-100">
                             <i class="fa-solid fa-upload me-1"></i> @Localizer["Camps_Edit_UploadImage"]
                         </button>

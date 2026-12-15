@@ -11,7 +11,7 @@ namespace Humans.Tickets.Tests.Services;
 public class AttendeeContactImportServiceSquatterTests
 {
     [HumansFact]
-    public async Task Squatter_DomainAliases_ReplaceOnceAndAttachEveryAttendee()
+    public async Task Squatter_DomainAliases_ReplaceOnce()
     {
         var harness = new PlanHarness();
         var ownerId = Guid.NewGuid();
@@ -38,10 +38,9 @@ public class AttendeeContactImportServiceSquatterTests
                 ? new AccountProvisioningResult(newUserId, Created: true)
                 : throw new InvalidOperationException("The unverified replacement plan is stale."));
         var service = harness.Service;
-        var plan = await service.BuildPlanAsync(Xunit.TestContext.Current.CancellationToken);
+        var plan = await service.BuildPlanAsync();
 
-        var result = await service.ApplyAsync(plan, attendees.Select(a => a.Id).ToHashSet(), Guid.NewGuid(),
-            Xunit.TestContext.Current.CancellationToken);
+        var result = await service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, attendees.Select(a => a.Id).ToHashSet());
 
         result.Errors.Should().Be(0);
         result.TotalAttempted.Should().Be(1);
@@ -85,7 +84,7 @@ public class AttendeeContactImportServiceSquatterTests
                     null, squatterRowId, squatterUserId, null)
         ], 1);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { attendeeId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { attendeeId });
 
         attendee.MatchedUserId.Should().Be(fails ? null : newVictimUserId);
         result.Errors.Should().Be(fails ? 1 : 0);
@@ -94,6 +93,6 @@ public class AttendeeContactImportServiceSquatterTests
         attendee.MatchedUserId.Should().NotBe(squatterUserId);
         await harness.Provisioning.Received(1).ReplaceUnverifiedEmailAsync(
             squatterUserId, squatterRowId, "victim@x.com", "Victim", ContactSource.TicketTailor, Arg.Any<CancellationToken>());
-        await harness.UserEmails.DidNotReceiveWithAnyArgs().DeleteEmailAsync(default, default);
+        await harness.UserEmails.DidNotReceiveWithAnyArgs().DeletePlainEmailAsync(default, default);
     }
 }

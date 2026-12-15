@@ -1,6 +1,7 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Holded.Contracts;
+using Humans.Settings.Contracts;
 using Humans.Store.Data;
 using Humans.Store.Domain;
 using Humans.Store.Services;
@@ -9,12 +10,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
-using Xunit;
 
 namespace Humans.Store.Tests.Services;
 
 public class CatalogAccountsTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
+
     private readonly IStoreRepository _repo = Substitute.For<IStoreRepository>();
     private readonly IAuditLogService _audit = Substitute.For<IAuditLogService>();
     private readonly IHoldedService _holded = Substitute.For<IHoldedService>();
@@ -32,13 +34,15 @@ public class CatalogAccountsTests
             Account(56000000, "Fianzas recibidas a corto plazo"),
         ]);
         _catalog = new CatalogService(_repo, _audit, new FakeClock(Instant.FromUtc(2026, 3, 14, 12, 0)), _holded,
+            new StoreEvents(Substitute.For<ISettingsService>(), new FakeClock(Instant.FromUtc(2026, 3, 14, 12, 0))),
+            TestStoreCaller.Create(Caller),
             NullLogger<CatalogService>.Instance);
     }
 
     [HumansFact]
-    public async Task Choices_split_the_unarchived_chart_into_the_three_blocks()
+    public async Task Choices_UnarchivedChart_SplitIntoThreeBlocks()
     {
-        var choices = await _catalog.GetAccountChoicesAsync(TestContext.Current.CancellationToken);
+        var choices = await _catalog.GetAccountChoicesAsync();
 
         choices.Income.Should().BeEquivalentTo(new[]
         {
@@ -51,13 +55,13 @@ public class CatalogAccountsTests
     }
 
     [HumansFact]
-    public async Task Saving_a_product_with_an_account_no_longer_in_the_chart_is_refused()
+    public async Task Save_AccountNotInChart_IsRefused()
     {
         var product = MakeProduct("Ice");
         _repo.GetProductByIdAsync(product.Id, Arg.Any<CancellationToken>()).Returns(product);
         var draft = CatalogService.MapProduct(product) with { HoldedRevenueAccountNum = 75900009 };
 
-        var result = await _catalog.UpdateProductAsync(draft, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await _catalog.As(Caller, Guid.NewGuid()).UpdateProductAsync(draft);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Contain("Income account 75900009 is no longer in the Holded chart");
@@ -65,28 +69,28 @@ public class CatalogAccountsTests
     }
 
     [HumansFact]
-    public async Task An_account_the_product_already_holds_does_not_block_other_edits()
+    public async Task Save_AccountAlreadyHeld_AllowsOtherEdits()
     {
         var product = MakeProduct("Ice", income: 75900009);
         _repo.GetProductByIdAsync(product.Id, Arg.Any<CancellationToken>()).Returns(product);
         var draft = CatalogService.MapProduct(product) with { UnitPriceEur = 12m };
 
-        var result = await _catalog.UpdateProductAsync(draft, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await _catalog.As(Caller, Guid.NewGuid()).UpdateProductAsync(draft);
 
         result.Succeeded.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task Bulk_save_writes_and_audits_changed_rows_only()
+    public async Task BulkSave_ChangedRows_OnlyThoseWritten()
     {
         var gas = MakeProduct("Gas");
         var ice = MakeProduct("Ice", income: 75900008);
-        _repo.GetAllProductsForYearAsync(2026, Arg.Any<CancellationToken>()).Returns([gas, ice]);
+        _repo.GetAllProductsForEventAsync(Arg.Is<StoreEventKey>(k => k.Year == 2026), Arg.Any<CancellationToken>()).Returns([gas, ice]);
 
-        var result = await _catalog.SaveAccountsAsync(2026, [
+        var result = await _catalog.As(Caller, Guid.NewGuid()).SaveAccountsAsync(new StoreEventKey(null, 2026, OwnsUnstampedRows: true), [
             new ProductAccounts(gas.Id, 75900008, 62900001, 62990001),
             new ProductAccounts(ice.Id, 75900008, null, null),
-        ], Guid.NewGuid(), TestContext.Current.CancellationToken);
+        ]);
 
         result.Succeeded.Should().BeTrue();
         await _repo.Received(1).UpdateProductAsync(
@@ -95,21 +99,21 @@ public class CatalogAccountsTests
             Arg.Any<CancellationToken>());
         await _repo.DidNotReceive().UpdateProductAsync(Arg.Is<Product>(p => p.Id == ice.Id), Arg.Any<CancellationToken>());
         await _audit.Received(1).LogAsync(
-            StoreAuditActions.StoreProductUpdated, AuditEntityTypes.Product, gas.Id,
+            StoreAuditActions.StoreProductUpdated, StoreAuditSubjectTypes.Product, gas.Id,
             Arg.Is<string>(s => s.Contains("income 75900008")), Arg.Any<Guid>());
     }
 
     [HumansFact]
-    public async Task Bulk_save_with_one_bad_row_writes_nothing()
+    public async Task BulkSave_OneBadRow_WritesNothing()
     {
         var gas = MakeProduct("Gas");
         var ice = MakeProduct("Ice");
-        _repo.GetAllProductsForYearAsync(2026, Arg.Any<CancellationToken>()).Returns([gas, ice]);
+        _repo.GetAllProductsForEventAsync(Arg.Is<StoreEventKey>(k => k.Year == 2026), Arg.Any<CancellationToken>()).Returns([gas, ice]);
 
-        var result = await _catalog.SaveAccountsAsync(2026, [
+        var result = await _catalog.As(Caller, Guid.NewGuid()).SaveAccountsAsync(new StoreEventKey(null, 2026, OwnsUnstampedRows: true), [
             new ProductAccounts(gas.Id, 75900008, null, null),
             new ProductAccounts(ice.Id, null, 62990001, null),
-        ], Guid.NewGuid(), TestContext.Current.CancellationToken);
+        ]);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Be("Ice: Cost account 62990001 is no longer in the Holded chart. Pick another.");
@@ -117,12 +121,11 @@ public class CatalogAccountsTests
     }
 
     [HumansFact]
-    public async Task Settings_save_the_stripe_gateway_treasury_and_audit_it()
+    public async Task Settings_StripeTreasury_SavedWithAudit()
     {
         var actor = Guid.NewGuid();
-        var ct = TestContext.Current.CancellationToken;
 
-        var saved = await _catalog.SaveSettingsAsync(new StoreSettingsDto(" 6a22e0f6e5e9f791670d311a ", 400m), actor, ct);
+        var saved = await _catalog.As(Caller, actor).SaveSettingsAsync(new StoreSettingsDto(" 6a22e0f6e5e9f791670d311a ", 400m));
 
         saved.Succeeded.Should().BeTrue();
         await _repo.Received(1).SaveSettingsAsync(

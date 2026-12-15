@@ -1,6 +1,4 @@
-using Humans.Base.Extensions;
 using Humans.Preapprovals.Services;
-using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Authorization;
 
 namespace Humans.Preapprovals.Authorization;
@@ -9,37 +7,30 @@ namespace Humans.Preapprovals.Authorization;
 internal sealed class ProgramOperationRequirement : IAuthorizationRequirement
 {
     /// <summary>See the program and its grants: a manager of this program, Admin, FinanceAdmin or Board.</summary>
-    public static readonly ProgramOperationRequirement View = new(nameof(View));
+    public static readonly ProgramOperationRequirement View = new();
 
     /// <summary>Issue, approve, decline, revoke, change an amount: a manager of this program, Admin or FinanceAdmin.</summary>
-    public static readonly ProgramOperationRequirement Manage = new(nameof(Manage));
+    public static readonly ProgramOperationRequirement Manage = new();
 
     /// <summary>Create or edit the program itself and its managers: Admin, FinanceAdmin.</summary>
-    public static readonly ProgramOperationRequirement Administer = new(nameof(Administer));
+    public static readonly ProgramOperationRequirement Administer = new();
 
-    private ProgramOperationRequirement(string name) => Name = name;
-
-    public string Name { get; }
+    private ProgramOperationRequirement()
+    {
+    }
 }
 
-internal sealed class ProgramAuthorizationHandler(IUserService users, IHttpContextAccessor httpContextAccessor)
+/// <summary>An adapter: the rules are <see cref="PreapprovalsCaller"/>'s.</summary>
+internal sealed class ProgramAuthorizationHandler(PreapprovalsCaller caller)
     : AuthorizationHandler<ProgramOperationRequirement, ProgramInfo>
 {
     protected override async Task HandleRequirementAsync(
         AuthorizationHandlerContext context, ProgramOperationRequirement requirement, ProgramInfo resource)
     {
-        if (PreapprovalsPolicyHandler.IsAdministeringRole(context.User)
-            || (requirement == ProgramOperationRequirement.View && PreapprovalsPolicyHandler.IsReadingRole(context.User)))
-        {
+        var allowed = requirement == ProgramOperationRequirement.Administer ? await caller.CanAdministerAsync()
+            : requirement == ProgramOperationRequirement.Manage ? await caller.CanManageAsync(resource.ManagerUserIds)
+            : await caller.CanViewAsync(resource.ManagerUserIds);
+        if (allowed)
             context.Succeed(requirement);
-        }
-        else if (requirement != ProgramOperationRequirement.Administer
-            && context.User.GetUserId() is { } userId
-            && await users.GetUserInfoAsync(userId,
-                httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None) is { } viewer
-            && viewer.AllUserIds.Any(resource.IsManager))
-        {
-            context.Succeed(requirement);
-        }
     }
 }

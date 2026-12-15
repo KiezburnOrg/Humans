@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using System.ComponentModel.DataAnnotations;
 using Humans.Settings.Contracts;
+using NodaTime;
 
 namespace Humans.Events.Models;
 
@@ -15,17 +16,17 @@ internal sealed class GuideSettingsViewModel
     [Required]
     [Display(Name = "Submission Opens")]
     [BindRequired]
-    public DateTime SubmissionOpenAt { get; set; }
+    public LocalDateTime SubmissionOpenAt { get; set; }
 
     [Required]
     [Display(Name = "Submission Closes")]
     [BindRequired]
-    public DateTime SubmissionCloseAt { get; set; }
+    public LocalDateTime SubmissionCloseAt { get; set; }
 
     [Required]
     [Display(Name = "Guide Published")]
     [BindRequired]
-    public DateTime GuidePublishAt { get; set; }
+    public LocalDateTime GuidePublishAt { get; set; }
 
     [Required]
     [Range(0, 10000)]
@@ -33,32 +34,8 @@ internal sealed class GuideSettingsViewModel
     [BindRequired]
     public int MaxPrintSlots { get; set; } = 100;
 
-    public List<EventSettingsOptionViewModel> AvailableEventSettings { get; set; } = [];
+    public IReadOnlyList<EventSettingsInfo> AvailableEventSettings { get; set; } = [];
     public string? TimeZoneId { get; set; }
-}
-
-internal sealed class EventSettingsOptionViewModel
-{
-    public Guid Id { get; set; }
-    public string EventName { get; set; } = string.Empty;
-
-    internal static List<EventSettingsOptionViewModel> From(IReadOnlyList<EventSettingsInfo> options) =>
-        options.Select(e => new EventSettingsOptionViewModel { Id = e.Id, EventName = e.EventName }).ToList();
-}
-
-internal sealed class EventCategoryListViewModel
-{
-    public List<EventCategoryRowViewModel> Categories { get; set; } = [];
-}
-
-internal sealed class EventCategoryRowViewModel
-{
-    public Guid Id { get; set; }
-    public string Name { get; set; } = string.Empty;
-    public string Slug { get; set; } = string.Empty;
-    public bool IsSensitive { get; set; }
-    public bool IsActive { get; set; }
-    public int EventCount { get; set; }
 }
 
 internal sealed class EventCategoryFormViewModel
@@ -85,20 +62,6 @@ internal sealed class EventCategoryFormViewModel
     [Display(Name = "Display Order")]
     [BindRequired]
     public int DisplayOrder { get; set; }
-}
-
-internal sealed class GuideVenueListViewModel
-{
-    public List<GuideVenueRowViewModel> Venues { get; set; } = [];
-}
-
-internal sealed class GuideVenueRowViewModel
-{
-    public Guid Id { get; set; }
-    public string Name { get; set; } = string.Empty;
-    public string? LocationDescription { get; set; }
-    public bool IsActive { get; set; }
-    public int EventCount { get; set; }
 }
 
 internal sealed class GuideVenueFormViewModel

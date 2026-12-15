@@ -1,6 +1,6 @@
 using Humans.Google.Domain;
 using Humans.Google.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using NSubstitute;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -22,18 +22,18 @@ public class SyncSettingsServiceTests : IDisposable
     private readonly SyncSettingsService _service;
     private readonly IAuditLogService _audit = Substitute.For<IAuditLogService>();
 
+    private FakeCurrentUserContext Caller { get; } = new();
+
     public SyncSettingsServiceTests()
     {
-        var options = new DbContextOptionsBuilder<GoogleIntegrationDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<GoogleIntegrationDbContext>();
 
         _factory = new TestDbContextFactory<GoogleIntegrationDbContext>(options);
         _seedContext = _factory.CreateDbContext();
         _clock = new FakeClock(Instant.FromUtc(2026, 3, 1, 12, 0));
 
         var repository = new SyncSettingsRepository(_factory);
-        _service = new SyncSettingsService(repository, _clock, _audit);
+        _service = new SyncSettingsService(repository, _clock, _audit, TestGoogleCaller.Create(Caller));
     }
 
     public void Dispose()
@@ -46,9 +46,9 @@ public class SyncSettingsServiceTests : IDisposable
     public async Task GetAllAsync_ReturnsAllSettings()
     {
         SeedSettings(3);
-        await _seedContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _seedContext.SaveChangesAsync();
 
-        var result = await _service.GetAllAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetAllAsync();
 
         result.Should().HaveCount(3);
         var googleDriveRow = result.First(r => r.ServiceType == Enum.GetValues<SyncServiceType>()[0]);
@@ -66,17 +66,18 @@ public class SyncSettingsServiceTests : IDisposable
             SyncMode = SyncMode.None,
             UpdatedAt = _clock.GetCurrentInstant()
         });
-        await _seedContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _seedContext.SaveChangesAsync();
 
-        var result = await _service.GetModeAsync(SyncServiceType.GoogleDrive, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetModeAsync(SyncServiceType.GoogleDrive);
 
         result.Should().Be(SyncMode.None);
     }
 
     [HumansFact]
-    public async Task UpdateModeAsync_ChangesModeAndTracksActor()
+    public async Task UpdateModeAsync_Changed_TracksActor()
     {
         var actorId = Guid.NewGuid();
+        Caller.AsUser(actorId);
         _seedContext.SyncServiceSettings.Add(new SyncServiceSettings
         {
             Id = Guid.NewGuid(),
@@ -84,13 +85,13 @@ public class SyncSettingsServiceTests : IDisposable
             SyncMode = SyncMode.None,
             UpdatedAt = Instant.FromUtc(2026, 1, 1, 0, 0)
         });
-        await _seedContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _seedContext.SaveChangesAsync();
 
-        await _service.UpdateModeAsync(SyncServiceType.GoogleGroups, SyncMode.AddAndRemove, actorId, Xunit.TestContext.Current.CancellationToken);
+        await _service.UpdateModeAsync(SyncServiceType.GoogleGroups, SyncMode.AddAndRemove);
 
-        await using var verify = await _factory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verify = await _factory.CreateDbContextAsync();
         var updated = await verify.SyncServiceSettings
-            .FirstAsync(s => s.ServiceType == SyncServiceType.GoogleGroups, Xunit.TestContext.Current.CancellationToken);
+            .FirstAsync(s => s.ServiceType == SyncServiceType.GoogleGroups);
         updated.SyncMode.Should().Be(SyncMode.AddAndRemove);
         updated.UpdatedByUserId.Should().Be(actorId);
         updated.UpdatedAt.Should().Be(_clock.GetCurrentInstant());
@@ -106,9 +107,9 @@ public class SyncSettingsServiceTests : IDisposable
     public async Task UpdateModeAsync_Throws_WhenServiceTypeHasNoRow()
     {
         var actorId = Guid.NewGuid();
+        Caller.AsUser(actorId);
 
-        var act = () => _service.UpdateModeAsync(
-            SyncServiceType.Discord, SyncMode.AddAndRemove, actorId, Xunit.TestContext.Current.CancellationToken);
+        var act = () => _service.UpdateModeAsync(SyncServiceType.Discord, SyncMode.AddAndRemove);
 
         await act.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*Discord*");
@@ -119,15 +120,14 @@ public class SyncSettingsServiceTests : IDisposable
     public async Task GetModeAsync_ReturnsNone_WhenServiceTypeNotFound()
     {
         // No settings seeded at all
-        var result = await _service.GetModeAsync(SyncServiceType.Discord, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetModeAsync(SyncServiceType.Discord);
 
         result.Should().Be(SyncMode.None);
     }
 
     [HumansFact]
-    public async Task CachingDecorator_ServesModesFromMemory_UntilAModeChangeClearsIt()
+    public async Task CachingDecorator_ModeChange_ClearsCache()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _seedContext.SyncServiceSettings.Add(new SyncServiceSettings
         {
             Id = Guid.NewGuid(),
@@ -135,7 +135,7 @@ public class SyncSettingsServiceTests : IDisposable
             SyncMode = SyncMode.None,
             UpdatedAt = _clock.GetCurrentInstant()
         });
-        await _seedContext.SaveChangesAsync(ct);
+        await _seedContext.SaveChangesAsync();
         var inner = new CountingSyncSettings(_service);
         var services = new ServiceCollection();
         services.AddKeyedScoped<ISyncSettingsService>(CachingSyncSettingsService.InnerServiceKey, (_, _) => inner);
@@ -143,13 +143,14 @@ public class SyncSettingsServiceTests : IDisposable
             services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
             NullLogger<CachingSyncSettingsService>.Instance);
 
-        (await cache.GetModeAsync(SyncServiceType.GoogleGroups, ct)).Should().Be(SyncMode.None);
-        (await cache.GetModeAsync(SyncServiceType.GoogleDrive, ct)).Should().Be(SyncMode.None);
+        (await cache.GetModeAsync(SyncServiceType.GoogleGroups)).Should().Be(SyncMode.None);
+        (await cache.GetModeAsync(SyncServiceType.GoogleDrive)).Should().Be(SyncMode.None);
         inner.Reads.Should().Be(1);
 
-        await cache.UpdateModeAsync(SyncServiceType.GoogleGroups, SyncMode.AddAndRemove, Guid.NewGuid(), ct);
+        Caller.AsUser(Guid.NewGuid());
+        await cache.UpdateModeAsync(SyncServiceType.GoogleGroups, SyncMode.AddAndRemove);
 
-        (await cache.GetModeAsync(SyncServiceType.GoogleGroups, ct)).Should().Be(SyncMode.AddAndRemove);
+        (await cache.GetModeAsync(SyncServiceType.GoogleGroups)).Should().Be(SyncMode.AddAndRemove);
     }
 
     private sealed class CountingSyncSettings(ISyncSettingsService real) : ISyncSettingsService
@@ -169,8 +170,8 @@ public class SyncSettingsServiceTests : IDisposable
         }
 
         public Task UpdateModeAsync(
-            SyncServiceType serviceType, SyncMode mode, Guid actorUserId, CancellationToken ct = default) =>
-            real.UpdateModeAsync(serviceType, mode, actorUserId, ct);
+            SyncServiceType serviceType, SyncMode mode, CancellationToken ct = default) =>
+            real.UpdateModeAsync(serviceType, mode, ct);
     }
 
     private void SeedSettings(int count)

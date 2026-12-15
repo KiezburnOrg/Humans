@@ -24,12 +24,12 @@ internal sealed class UsersController(
     private readonly IUserService _userService = userService;
 
     [HttpGet("Birthdays")]
-    public async Task<IActionResult> Birthdays(int? month, CancellationToken ct)
+    public async Task<IActionResult> Birthdays(int? month)
     {
         var thisMonth = clock.GetCurrentInstant().InZone(HttpContext.Session.GetUserTimeZone()).Month;
         var currentMonth = month is >= 1 and <= 12 ? month.Value : thisMonth;
 
-        var people = (await _userService.GetAllUserInfosAsync(ct))
+        var people = (await _userService.GetAllUserInfosAsync())
             .Where(u => u.IsProfileBrowsable
                         && u.Profile is { BirthdayDay: not null }
                         && u.Profile.BirthdayMonth == currentMonth)
@@ -38,7 +38,7 @@ internal sealed class UsersController(
 
         var ids = people.Select(u => u.Id).ToHashSet();
         var teamsByUser = new Dictionary<Guid, List<string>>();
-        foreach (var team in (await teamService.GetTeamsAsync(ct)).Values
+        foreach (var team in (await teamService.GetTeamsAsync()).Values
             .Where(t => t.IsActive && t.SystemTeamType == SystemTeamType.None && !t.IsHidden))
         {
             foreach (var member in team.Members.Where(m => ids.Contains(m.UserId)))
@@ -55,7 +55,7 @@ internal sealed class UsersController(
         return View(new BirthdayCalendarViewModel
         {
             CurrentMonth = currentMonth,
-            CurrentMonthName = new DateTime(2000, currentMonth, 1).ToMonthName(),
+            CurrentMonthName = new LocalDate(2000, currentMonth, 1).ToMonthName(),
             Birthdays = people.Select(u => new BirthdayEntryViewModel
             {
                 UserId = u.Id,
@@ -66,9 +66,9 @@ internal sealed class UsersController(
     }
 
     [HttpGet("Map")]
-    public async Task<IActionResult> Map(CancellationToken ct)
+    public async Task<IActionResult> Map()
     {
-        var markers = (await _userService.GetAllUserInfosAsync(ct))
+        var markers = (await _userService.GetAllUserInfosAsync())
             .Where(u => u.IsProfileBrowsable && u.Profile is { Latitude: >= -90d and <= 90d, Longitude: >= -180d and <= 180d })
             .Select(u => new MapMarkerViewModel
             {
@@ -85,6 +85,6 @@ internal sealed class UsersController(
         ViewData["GoogleMapsApiKey"] = configuration.GetRequiredSetting(
             configRegistry, "GoogleMaps:ApiKey", "Google Maps", isSensitive: true);
 
-        return View(new MapViewModel { Markers = markers });
+        return View(markers);
     }
 }

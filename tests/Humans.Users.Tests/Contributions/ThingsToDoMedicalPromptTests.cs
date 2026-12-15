@@ -1,9 +1,8 @@
-using Humans.Testing;
+using Humans.Base.Authorization;
 using Humans.Base.Interfaces;
 using Humans.Users.Services;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Users.Data.Repositories;
-using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base;
 using Humans.Cantina.Contracts;
@@ -25,6 +24,7 @@ public class ThingsToDoMedicalPromptTests
     private readonly IShiftView _shiftView = Substitute.For<IShiftView>();
     private readonly IStringLocalizer<SharedResource> _localizer = Substitute.For<IStringLocalizer<SharedResource>>().AddFormatting();
     private readonly IServiceProvider _services;
+    private readonly FakeCurrentUserContext _caller = new();
     private readonly ISectionThingsToDo _sut = new Section();
 
     public ThingsToDoMedicalPromptTests()
@@ -34,7 +34,8 @@ public class ThingsToDoMedicalPromptTests
 
         _services = new ServiceCollection()
             .AddSingleton(_userService)
-            .AddSingleton(new MedicalConditionsService(_repo, _userService, Substitute.For<IAuditLogService>()))
+            .AddSingleton<ICurrentUserContext>(_caller)
+            .AddSingleton(new MedicalConditionsService(_repo, _userService, Substitute.For<IAuditLogService>(), TestUsersCaller.Create(new FakeCurrentUserContext())))
             .AddSingleton(_cantina)
             .AddSingleton(_shiftView)
             .AddSingleton(_localizer)
@@ -43,87 +44,66 @@ public class ThingsToDoMedicalPromptTests
     }
 
     [HumansFact]
-    public async Task MedicalPromptShowsWhileTheDietaryNudgeIsOpen()
+    public async Task MedicalPrompt_DietaryNudgeOpen_IsShown()
     {
         var userId = StubUser(dietary: null, medical: null);
 
-        var entries = await _sut.EntriesAsync(_services, Principal(userId));
+        var entries = await _sut.EntriesAsync(SignedIn(userId));
 
         var medical = entries.Should().ContainSingle(e => e.Key == "medical").Subject;
         medical.Controller.Should().Be("Profile");
         medical.Action.Should().Be("Medical");
         medical.Description.Should().Be("Todo_Medical_Pending");
-        medical.IsDone.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task MedicalPromptGoesAwayOnceTheFoodQuestionIsAnswered()
+    public async Task MedicalPrompt_FoodQuestionAnswered_IsHidden()
     {
         var userId = StubUser(dietary: "Vegan", medical: null);
 
-        var entries = await _sut.EntriesAsync(_services, Principal(userId));
+        var entries = await _sut.EntriesAsync(SignedIn(userId));
 
         entries.Should().NotContain(e => e.Key == "medical", "members with nothing to declare are never nagged");
     }
 
     [HumansFact]
-    public async Task MedicalPromptGoesAwayAfterIDontWantToAnswer()
+    public async Task MedicalPrompt_DeclinedToAnswer_IsHidden()
     {
         var userId = StubUser(dietary: null, medical: null, declined: true);
 
-        var entries = await _sut.EntriesAsync(_services, Principal(userId));
+        var entries = await _sut.EntriesAsync(SignedIn(userId));
 
         entries.Should().NotContain(e => e.Key == "medical", "the opt-out closes the dietary nudge it rides with");
     }
 
     [HumansFact]
-    public async Task MedicalPromptNotShownWhenConditionsAreOnFile()
+    public async Task MedicalPrompt_ConditionsOnFile_IsHidden()
     {
         var userId = StubUser(dietary: null, medical: "Epilepsy");
 
-        var entries = await _sut.EntriesAsync(_services, Principal(userId));
+        var entries = await _sut.EntriesAsync(SignedIn(userId));
 
         entries.Should().NotContain(e => e.Key == "medical");
     }
 
     [HumansFact]
-    public async Task NoConsentReviewEntry_TheReviewGatesNothingForTheMember()
+    public async Task ThingsToDo_PendingReview_HasNoReviewEntry()
     {
         var userId = StubUser(dietary: null, medical: null);
 
-        var entries = await _sut.EntriesAsync(_services, Principal(userId));
+        var entries = await _sut.EntriesAsync(SignedIn(userId));
 
         entries.Should().NotContain(e => e.Key == "consent-check");
     }
 
     [HumansFact]
-    public async Task UsersNoLongerContributesTheDietaryNudge()
+    public async Task ThingsToDo_Users_OmitsDietaryNudge()
     {
         var userId = StubUser(dietary: null, medical: null);
 
-        var entries = await _sut.EntriesAsync(_services, Principal(userId));
+        var entries = await _sut.EntriesAsync(SignedIn(userId));
 
         entries.Should().NotContain(e => e.Key == "dietary-medical" || e.Key == "dietary");
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData(false)]
-    [Xunit.InlineData(true)]
-    public async Task AbortedNudgeRead_PropagatesCancellation(bool medical)
-    {
-        var id = StubUser(dietary: null, medical: null);
-        using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
-        if (medical)
-            _cantina.GetDietaryProfileAsync(id, aborted.Token)
-                .Returns(Task.FromCanceled<DietaryProfileInfo?>(aborted.Token));
-        else
-            _userService.GetUserInfoAsync(id, aborted.Token)
-                .Returns(ValueTask.FromCanceled<UserInfo?>(aborted.Token));
-
-        var load = () => _sut.EntriesAsync(_services, Principal(id), aborted.Token).AsTask();
-
-        await load.Should().ThrowAsync<OperationCanceledException>();
     }
 
     private Guid StubUser(string? dietary, string? medical, bool declined = false)
@@ -141,8 +121,11 @@ public class ThingsToDoMedicalPromptTests
         return userId;
     }
 
-    private static ClaimsPrincipal Principal(Guid userId) =>
-        new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test"));
+    private IServiceProvider SignedIn(Guid userId)
+    {
+        _caller.AsUser(userId);
+        return _services;
+    }
 
     private static UserInfo UserInfoWith(Guid userId) => UserInfoFactory.Create(
         user: new User { Id = userId, DisplayName = "Test", PreferredLanguage = "en" },

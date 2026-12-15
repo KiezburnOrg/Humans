@@ -41,7 +41,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.Group,
             "Some Group",
             "some-group@nobodies.team",
-            SyncRemovalReason.Reconciliation, Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.Reconciliation);
 
         // The builder is sealed with no interface, so the sent message is the assertion surface.
         await _emailService.DidNotReceiveWithAnyArgs().SendAsync(default!);
@@ -75,7 +75,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.Group,
             "Some Group",
             "some-group@nobodies.team",
-            SyncRemovalReason.EmailRotation, Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.EmailRotation);
 
         await _emailService.Received(1).SendAsync(
             Arg.Is<EmailMessage>(m => m.TemplateName == "google_access_removal_secondary_cleanup"
@@ -121,7 +121,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.Group,
             "My Group",
             "my-group@nobodies.team",
-            SyncRemovalReason.Reconciliation, Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.Reconciliation);
 
         await _emailService.Received(1).SendAsync(
             Arg.Is<EmailMessage>(m => m.TemplateName == "google_access_removal_secondary_cleanup"
@@ -143,7 +143,7 @@ public sealed class GoogleRemovalNotificationServiceTests
     [Xunit.InlineData(" ", "en")]
     [Xunit.InlineData("not a culture!", "en")]
     [Xunit.InlineData("fr-FR", "en")]
-    public async Task NotifyRemovalAsync_LossOfAccess_Group_SendsVariant1Group(string language, string expectedCulture)
+    public async Task NotifyRemovalAsync_GroupAccessLost_SendsVariant1Group(string language, string expectedCulture)
     {
         using var actorCulture = new CultureScope("fr");
         var userId = Guid.NewGuid();
@@ -166,7 +166,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.Group,
             "Comms Team",
             "comms@nobodies.team",
-            SyncRemovalReason.Reconciliation, Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.Reconciliation);
 
         await _emailService.Received(1).SendAsync(
             Arg.Is<EmailMessage>(m => m.TemplateName == "google_group_removal_loss_of_access"
@@ -187,7 +187,7 @@ public sealed class GoogleRemovalNotificationServiceTests
     [Xunit.InlineData(" ", "en")]
     [Xunit.InlineData("not a culture!", "en")]
     [Xunit.InlineData("fr-FR", "en")]
-    public async Task NotifyRemovalAsync_LossOfAccess_Drive_SendsVariant1Drive(string language, string expectedCulture)
+    public async Task NotifyRemovalAsync_DriveAccessLost_SendsVariant1Drive(string language, string expectedCulture)
     {
         using var actorCulture = new CultureScope("fr");
         var userId = Guid.NewGuid();
@@ -210,7 +210,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.DriveFolder,
             "Public Resources",
             "https://drive.google.com/drive/folders/abc",
-            SyncRemovalReason.Reconciliation, Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.Reconciliation);
 
         await _emailService.Received(1).SendAsync(
             Arg.Is<EmailMessage>(m => m.TemplateName == "google_drive_removal_loss_of_access"
@@ -246,7 +246,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.Group,
             resourceName: null,
             resourceIdentifier: "fallback@nobodies.team",
-            SyncRemovalReason.Reconciliation, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.Reconciliation);
 
         await _emailService.Received(1).SendAsync(
             Arg.Is<EmailMessage>(m => m.TemplateName == "google_group_removal_loss_of_access"
@@ -265,7 +265,7 @@ public sealed class GoogleRemovalNotificationServiceTests
             GoogleResourceType.Group,
             "G",
             "g@nobodies.team",
-            SyncRemovalReason.Reconciliation, Xunit.TestContext.Current.CancellationToken);
+            SyncRemovalReason.Reconciliation);
 
         await _userEmailService.DidNotReceiveWithAnyArgs()
             .FindByAddressAsync(null!, false, false, Arg.Any<CancellationToken>());

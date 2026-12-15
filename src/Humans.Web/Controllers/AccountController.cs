@@ -1,6 +1,7 @@
 using Humans.Base.Interfaces;
 using Humans.Auth.Contracts;
 using Humans.Base.Controllers;
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -90,9 +91,6 @@ public class AccountController(
             ? Microsoft.AspNetCore.Identity.SignInResult.Failed
             : await signIn.ExternalLoginSignInAsync(info);
 
-        // Deliberately not passing HttpContext.RequestAborted: a client disconnect
-        // mid-provisioning would abort past the rollback and strand a half-built
-        // account. The callback runs to completion once Identity has answered.
         var completion = await externalLoginService.CompleteExternalLoginAsync(
             BuildExternalLoginAttempt(
                 info,
@@ -102,6 +100,9 @@ public class AccountController(
 
         if (completion.SignInUserId is { } signInUserId)
             await signIn.SignInAsync(signInUserId);
+
+        if (LoginErrorCode(completion.Outcome) is { } error)
+            return RedirectToAction(nameof(Login), new { returnUrl, error });
 
         switch (completion.Outcome)
         {
@@ -114,20 +115,23 @@ public class AccountController(
                 SetError(localizer["EmailGrid_LinkFailed"].Value);
                 return LocalRedirect(Url.IsLocalUrl(returnUrl) ? returnUrl : "/Profile/Me/Emails");
 
-            case ExternalLoginOutcome.LockedOut:
-                return RedirectToAction(nameof(Login), new { returnUrl, error = "lockedout" });
-
-            case ExternalLoginOutcome.ProviderError:
-                return RedirectToAction(nameof(Login), new { returnUrl, error = "oauth" });
-
             case ExternalLoginOutcome.CreateFailed:
                 return LoginViewWithErrors(returnUrl, completion.Errors);
 
             case ExternalLoginOutcome.SetupFailed:
             default:
-                return LoginViewWithModelError(returnUrl);
+                return LoginViewWithErrors(returnUrl, [localizer["Login_SetupFailed"].Value]);
         }
     }
+
+    // Outcomes the sign-in page explains itself; null for the rest.
+    private static string? LoginErrorCode(ExternalLoginOutcome outcome) => outcome switch
+    {
+        ExternalLoginOutcome.LockedOut => "lockedout",
+        ExternalLoginOutcome.ProviderError => "oauth",
+        ExternalLoginOutcome.ErasedAddress => "erased",
+        _ => null,
+    };
 
     // Projects the provider's assertion into the service's input. OIDC
     // email_verified missing/unparseable reads as false (the displacement gate
@@ -144,21 +148,14 @@ public class AccountController(
             EmailVerified: bool.TryParse(info.Principal.FindFirstValue("email_verified"), out var verified) && verified,
             ProviderSignInSucceeded: providerSignInSucceeded,
             ProviderSignInLockedOut: providerSignInLockedOut,
-            CurrentUserId: currentUserId);
+            CurrentUserId: currentUserId,
+            Language: CultureInfo.CurrentUICulture.Name);
 
     private IActionResult LoginViewWithErrors(string returnUrl, IEnumerable<string> errors)
     {
         foreach (var error in errors)
             ModelState.AddModelError(string.Empty, error);
 
-        ViewData["ReturnUrl"] = returnUrl;
-        return View(nameof(Login));
-    }
-
-    private IActionResult LoginViewWithModelError(string returnUrl)
-    {
-        ModelState.AddModelError(string.Empty,
-            localizer["Login_SetupFailed"].Value);
         ViewData["ReturnUrl"] = returnUrl;
         return View(nameof(Login));
     }
@@ -285,8 +282,7 @@ public class AccountController(
 
         // Redeem only once the submission is complete — consuming before the
         // validation re-render above would burn the link on a blank field.
-        var redemption = await signInLinkService.ConsumeSignupTokenAsync(
-            token, email, HttpContext.RequestAborted);
+        var redemption = await signInLinkService.ConsumeSignupTokenAsync(token, email);
         if (redemption.Email is not { } redeemedEmail)
         {
             // Already redeemed. A resubmit that carries the cookie the first POST set
@@ -310,16 +306,7 @@ public class AccountController(
                 burnerName,
                 firstName,
                 lastName,
-                HttpContext.RequestAborted);
-        }
-        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            // The reservation must still be released: no account may have been created, and a
-            // retry either completes signup or finds the account this request already created.
-            signInLinkService.ReleaseSignupToken(token);
-            logger.LogWarning("Sign-in link signup request was cancelled for {Email}; " +
-                "the signup token reservation was released", redeemedEmail);
-            throw;
+                CultureInfo.CurrentUICulture.Name);
         }
         catch (Exception ex)
         {
@@ -332,7 +319,7 @@ public class AccountController(
             throw;
         }
 
-        if (await SignInNewAccountAsync(result.UserId) is { } signInError)
+        if (await SignInNewAccountAsync(result) is { } signInError)
         {
             // The redemption accomplished nothing. Hand the link back rather than
             // making the person request a new email over a transient failure.
@@ -346,10 +333,12 @@ public class AccountController(
     }
 
     /// <summary>Signs in the account signup just provisioned; returns the error page's reason when that fails.</summary>
-    private async Task<string?> SignInNewAccountAsync(Guid? userId)
+    private async Task<string?> SignInNewAccountAsync(SignInLinkSignupResult result)
     {
+        if (result.Outcome == SignInLinkSignupOutcome.ErasedAddress)
+            return "erased";
         // A null id means provisioning failed and rolled itself back.
-        if (userId is not { } id)
+        if (result.UserId is not { } id)
             return "signup-failed";
         return await signIn.SignInAsync(id) ? null : "account-not-found";
     }

@@ -1,7 +1,9 @@
 using Humans.Auth.Contracts;
+using Humans.Base;
 using Humans.Camps.Contracts;
 using Humans.Teams.Contracts;
 using Humans.Tickets.Contracts;
+using Microsoft.Extensions.Localization;
 
 namespace Humans.Tickets.Services;
 
@@ -11,38 +13,38 @@ internal sealed class OnsiteRosterService : IOnsiteRosterService
     private readonly ICampService _camps;
     private readonly ITeamService _teams;
     private readonly ISystemRoleService _roles;
+    private readonly IStringLocalizer<SharedResource> _sharedLocalizer;
 
     public OnsiteRosterService(
         ITicketService participations,
         ICampService camps,
         ITeamService teams,
-        ISystemRoleService roles)
+        ISystemRoleService roles,
+        IStringLocalizer<SharedResource> sharedLocalizer)
     {
         _participations = participations;
         _camps = camps;
         _teams = teams;
         _roles = roles;
+        _sharedLocalizer = sharedLocalizer;
     }
 
     public async Task<OnsiteRosterResult> GetRosterAsync(
-        int year,
+        Guid eventSettingsId,
         string? campFilter,
         string? teamFilter,
         string? roleFilter,
         CancellationToken ct = default)
     {
-        if (year <= 0)
-            return new OnsiteRosterResult([], [], [], []);
-
         var onsite = (await _participations.GetAllParticipationsAsync(ct))
-            .Where(p => p.Year == year && p.OnsiteSince is not null)
+            .Where(p => p.EventSettingsId == eventSettingsId && p.OnsiteSince is not null)
             .ToList();
         if (onsite.Count == 0)
             return new OnsiteRosterResult([], [], [], []);
 
         var onsiteIds = onsite.Select(o => o.UserId).ToHashSet();
 
-        var campNamesByUserId = await BuildCampNamesAsync(year, onsiteIds, ct);
+        var campNamesByUserId = await BuildCampNamesAsync(eventSettingsId, onsiteIds, ct);
         var teamNamesByUserId = await BuildTeamNamesAsync(onsiteIds, ct);
         var roleNamesByUserId = await BuildRoleNamesAsync(onsiteIds, ct);
 
@@ -78,21 +80,15 @@ internal sealed class OnsiteRosterService : IOnsiteRosterService
     }
 
     private async Task<Dictionary<Guid, HashSet<string>>> BuildCampNamesAsync(
-        int year, HashSet<Guid> onsiteIds, CancellationToken ct)
+        Guid eventSettingsId, HashSet<Guid> onsiteIds, CancellationToken ct)
     {
         var result = new Dictionary<Guid, HashSet<string>>();
-        var camps = await _camps.GetCampsForYearAsync(year, ct);
-        foreach (var camp in camps)
+        var camping = await _camps.GetVisibleCampingAsync(eventSettingsId, ct);
+        foreach (var (userId, camp) in camping)
         {
-            foreach (var season in camp.Seasons)
-            {
-                foreach (var m in season.Members)
-                {
-                    if (!onsiteIds.Contains(m.UserId)) continue;
-                    if (m.Status != CampMemberStatus.Active) continue;
-                    Add(result, m.UserId, season.Name);
-                }
-            }
+            if (!onsiteIds.Contains(userId)) continue;
+            var name = camp.CampId is null ? _sharedLocalizer["Settings_TabFreeCamping"].Value : camp.CampName;
+            if (name is not null) Add(result, userId, name);
         }
         return result;
     }

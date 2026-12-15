@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Resources;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
 using Humans.Email.Contracts;
 using Humans.Users.Contracts;
@@ -66,7 +66,6 @@ public class CampContactServiceTests : IDisposable
             [Guid.NewGuid()],
             "/Barrios/cool-camp");
 
-        result.Success.Should().BeTrue();
         result.RateLimited.Should().BeFalse();
 
         _emailMessages.Received(1).FacilitatedMessage(
@@ -90,7 +89,7 @@ public class CampContactServiceTests : IDisposable
     [HumansTheory]
     [Xunit.MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
     [Xunit.InlineData("xx")]
-    public async Task Contact_notice_uses_each_lead_language(string language)
+    public async Task ContactNotice_EachLead_GetsOwnLanguage(string language)
     {
         var leadId = Guid.NewGuid();
         _users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
@@ -115,7 +114,7 @@ public class CampContactServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task Contact_notice_routes_merged_leads_to_one_live_recipient()
+    public async Task ContactNotice_MergedLeads_ReachOneRecipient()
     {
         var archivedLead = Guid.NewGuid();
         var liveLead = Guid.NewGuid();
@@ -127,7 +126,7 @@ public class CampContactServiceTests : IDisposable
             _campId, "camp@example.com", "Camp", _senderId, "Alice", "alice@example.com",
             "Hello", false, [archivedLead, liveLead, archivedLead], "/Barrios/camp");
 
-        result.Success.Should().BeTrue();
+        result.RateLimited.Should().BeFalse();
         var notice = _notificationEmitter.ReceivedCalls().Should().ContainSingle().Subject.GetArguments();
         notice[0].Should().Be(CampsNotificationSources.FacilitatedMessageReceived);
         ((IReadOnlyList<Guid>)notice[4]!).Should().ContainSingle().Which.Should().Be(liveLead);
@@ -138,7 +137,7 @@ public class CampContactServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task Contact_notice_failed_language_lookup_falls_back_to_English()
+    public async Task ContactNotice_LanguageLookupFails_UsesEnglish()
     {
         _users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromException<IReadOnlyDictionary<Guid, UserInfo>>(new IOException("Lookup failed")));
@@ -156,7 +155,7 @@ public class CampContactServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task Contact_notice_failed_language_group_does_not_stop_other_leads()
+    public async Task ContactNotice_LanguageGroupFails_OtherLeadsNotified()
     {
         var spanishLead = Guid.NewGuid();
         var englishLead = Guid.NewGuid();
@@ -175,7 +174,7 @@ public class CampContactServiceTests : IDisposable
             _campId, "camp@example.com", "Camp", _senderId, "Alice", "alice@example.com",
             "Hello", false, [spanishLead, englishLead], "/Barrios/camp");
 
-        result.Success.Should().BeTrue();
+        result.RateLimited.Should().BeFalse();
         await _notificationEmitter.Received(1).SendAsync(
             CampsNotificationSources.FacilitatedMessageReceived, NotificationClass.Informational,
             NotificationPriority.Normal, "New message for Camp - check your email",
@@ -184,7 +183,7 @@ public class CampContactServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task Contact_notice_long_name_dispatches_full_copy()
+    public async Task ContactNotice_LongName_SendsFullCopy()
     {
         var campName = string.Concat(Enumerable.Repeat("🏕️", 128));
         await _service.SendFacilitatedMessageAsync(
@@ -198,21 +197,20 @@ public class CampContactServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendFacilitatedMessageAsync_RateLimited_ReturnsFalse()
+    public async Task SendFacilitatedMessageAsync_TooSoon_ReturnsRateLimited()
     {
         // First call succeeds
         var result1 = await _service.SendFacilitatedMessageAsync(
             _campId, "camp@example.com", "Camp", _senderId,
             "Alice", "alice@example.com", "Hello", false, [], "/Barrios/camp");
 
-        result1.Success.Should().BeTrue();
+        result1.RateLimited.Should().BeFalse();
 
         // Second call within rate limit window is rejected
         var result2 = await _service.SendFacilitatedMessageAsync(
             _campId, "camp@example.com", "Camp", _senderId,
             "Alice", "alice@example.com", "Hello again", false, [], "/Barrios/camp");
 
-        result2.Success.Should().BeFalse();
         result2.RateLimited.Should().BeTrue();
 
         // Email only sent once
@@ -235,12 +233,12 @@ public class CampContactServiceTests : IDisposable
             otherCampId, "camp2@example.com", "Camp 2", _senderId,
             "Alice", "alice@example.com", "Hello 2", false, [], "/Barrios/camp-2");
 
-        result1.Success.Should().BeTrue();
-        result2.Success.Should().BeTrue();
+        result1.RateLimited.Should().BeFalse();
+        result2.RateLimited.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task Contact_audit_failure_after_queueing_keeps_success_and_rate_limit()
+    public async Task Contact_AuditFailure_KeepsSuccess()
     {
         var failure = new InvalidOperationException("Audit unavailable");
         _auditLogService.LogAsync(Arg.Any<AuditActionDefinition>(), Arg.Any<string>(), Arg.Any<Guid>(),
@@ -253,7 +251,7 @@ public class CampContactServiceTests : IDisposable
         var result = await send();
         var retry = await send();
 
-        result.Success.Should().BeTrue();
+        result.RateLimited.Should().BeFalse();
         retry.RateLimited.Should().BeTrue();
         await _emailService.Received(1).SendAsync(Arg.Any<EmailMessage>(), Arg.Any<CancellationToken>());
         _notificationEmitter.ReceivedCalls().Should().ContainSingle();
@@ -285,11 +283,11 @@ public class CampContactServiceTests : IDisposable
             _campId, "camp@example.com", "Camp", _senderId,
             "Alice", "alice@example.com", "Hello", false, [], "/Barrios/camp");
 
-        retryResult.Success.Should().BeTrue();
+        retryResult.RateLimited.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task SendFacilitatedMessageAsync_PassesMessageThroughForTheRendererToSanitize()
+    public async Task SendFacilitatedMessageAsync_Message_PassesUnsanitized()
     {
         // Sanitization happens once, inside EmailMessageFactory.FacilitatedMessage via
         // SanitizedMarkdownRenderer (see EmailMessageFactoryTests) — this service hands the

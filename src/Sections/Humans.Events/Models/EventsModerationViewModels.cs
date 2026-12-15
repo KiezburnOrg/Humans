@@ -1,6 +1,8 @@
+using Humans.Events.Services.Dtos;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using System.ComponentModel.DataAnnotations;
 using Humans.Events.Domain;
+using NodaTime;
 
 namespace Humans.Events.Models;
 
@@ -12,7 +14,6 @@ internal sealed class ModerationQueueViewModel
     public int RejectedCount { get; set; }
     public int ResubmitRequestedCount { get; set; }
     public int WithdrawnCount { get; set; }
-    public string? TimeZoneId { get; set; }
     public List<ModerationEventRowViewModel> Events { get; set; } = [];
 }
 
@@ -26,13 +27,13 @@ internal sealed class ModerationEventRowViewModel
     public string? CampSlug { get; set; }
     public string? VenueName { get; set; }
     public string CategoryName { get; set; } = string.Empty;
-    public DateTime StartAt { get; set; }
+    public LocalDateTime StartAt { get; set; }
     public int DurationMinutes { get; set; }
     public string? LocationNote { get; set; }
     public bool IsRecurring { get; set; }
     public string? RecurrenceDays { get; set; }
     public int? PriorityRank { get; set; }
-    public DateTime SubmittedAt { get; set; }
+    public LocalDateTime SubmittedAt { get; set; }
     public EventStatus Status { get; set; }
     public List<ModerationHistoryItemViewModel> History { get; set; } = [];
     public List<DuplicateCandidateViewModel> DuplicateCandidates { get; set; } = [];
@@ -44,14 +45,13 @@ internal sealed class ModerationHistoryItemViewModel
     public Guid ActorUserId { get; set; }
     public EventModerationActionType Action { get; set; }
     public string? Reason { get; set; }
-    public DateTime CreatedAt { get; set; }
+    public LocalDateTime CreatedAt { get; set; }
 }
 
 internal sealed class DuplicateCandidateViewModel
 {
-    public Guid Id { get; set; }
     public string Title { get; set; } = string.Empty;
-    public DateTime StartAt { get; set; }
+    public LocalDateTime StartAt { get; set; }
     public int DurationMinutes { get; set; }
     public EventStatus Status { get; set; }
 }
@@ -99,12 +99,12 @@ internal sealed class AdminEventFormViewModel
     [Required]
     [Display(Name = "Date")]
     [BindRequired]
-    public DateOnly StartDate { get; set; }
+    public LocalDate StartDate { get; set; }
 
     [Required]
     [Display(Name = "Start Time")]
     [BindRequired]
-    public TimeOnly StartTime { get; set; }
+    public LocalTime StartTime { get; set; }
 
     [Required]
     [Range(15, 1440)]
@@ -141,8 +141,8 @@ internal sealed class AdminEventFormViewModel
     [Display(Name = "Edit note (optional)")]
     public string? Note { get; set; }
 
-    public List<CategoryOptionViewModel> Categories { get; set; } = [];
-    public List<VenueOptionViewModel> Venues { get; set; } = [];
+    public List<EventCategoryView> Categories { get; set; } = [];
+    public List<EventVenueView> Venues { get; set; } = [];
     public List<EventDayOptionViewModel> EventDays { get; set; } = [];
     public string? TimeZoneId { get; set; }
 }

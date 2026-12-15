@@ -1,8 +1,7 @@
 using System.Transactions;
 using Humans.Base.Extensions;
-using Humans.Users.Services;
 using Humans.Auth.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Email.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Onboarding.Contracts;
@@ -14,7 +13,6 @@ using Humans.Tickets.Contracts;
 using Humans.Base.Interfaces;
 using Microsoft.Extensions.Hosting;
 using NodaTime;
-using Humans.Users;
 
 namespace Humans.Users.Services;
 
@@ -32,6 +30,7 @@ internal sealed class AccountDeletionService(
     UsersEmails emailMessages,
     IClock clock,
     IHostEnvironment environment,
+    UsersCaller usersCaller,
     ILogger<AccountDeletionService> logger) : IAccountDeletionService, IOrchestrator
 {
     /// <summary>Purge is a dev/QA tool, never run in production.</summary>
@@ -42,6 +41,8 @@ internal sealed class AccountDeletionService(
 
     public async Task<DeletionRequestResult> RequestDeletionAsync(Guid userId, CancellationToken ct = default)
     {
+        var caller = await usersCaller.RequireSelfOrAdminAsync(userId, ct);
+        Guid? actorId = caller == userId ? null : caller;
         var user = await userService.GetRawUserInfoAsync(userId, ct);
         if (user is null)
             return new DeletionRequestResult(false, "NotFound");
@@ -50,7 +51,7 @@ internal sealed class AccountDeletionService(
             return new DeletionRequestResult(false, "AlreadyPending");
 
         var now = clock.GetCurrentInstant();
-        var deletionDate = now.Plus(Duration.FromDays(30));
+        var deletionDate = now.Plus(Duration.FromDays(DeletionGracePeriod.Days));
 
         // Held until after the event so the ticket stays usable.
         var eligibleAfter = (await ticketQueryService.GetUserTicketHoldingsAsync(userId, ct)).PostEventHoldDate;
@@ -92,13 +93,15 @@ internal sealed class AccountDeletionService(
 
         await auditLogService.LogAsync(
             UsersAuditActions.MembershipsRevokedOnDeletionRequest, AuditSubjectTypes.User, userId,
-            $"Revoked {endedMemberships} team membership(s) and {endedRoles} role assignment(s) on deletion request",
-            userId);
+            actorId is null
+                ? $"Revoked {endedMemberships} team membership(s) and {endedRoles} role assignment(s) on deletion request"
+                : $"Revoked {endedMemberships} team membership(s) and {endedRoles} role assignment(s) on deletion request made by an admin on their behalf",
+            actorId ?? userId);
 
         logger.LogWarning(
-            "User {UserId} requested account deletion. Scheduled for {DeletionDate} (eligibleAfter {EligibleAfter}). " +
+            "User {UserId} requested account deletion (actor {ActorId}). Scheduled for {DeletionDate} (eligibleAfter {EligibleAfter}). " +
             "Revoked {MembershipCount} memberships and {RoleCount} roles immediately",
-            userId, deletionDate, eligibleAfter, endedMemberships, endedRoles);
+            userId, actorId ?? userId, deletionDate, eligibleAfter, endedMemberships, endedRoles);
 
         // The request and access revocations are committed; confirmation cannot undo them.
         try
@@ -148,7 +151,10 @@ internal sealed class AccountDeletionService(
         return new OnboardingResult(true);
     }
 
-    public async Task<OnboardingResult> PurgeAsync(Guid userId, Guid? actorId = null, CancellationToken ct = default)
+    public async Task<OnboardingResult> PurgeAsync(Guid userId, CancellationToken ct = default) =>
+        await PurgeAsync(userId, await usersCaller.RequireAdminAsync(ct), ct);
+
+    public async Task<OnboardingResult> PurgeAsync(Guid userId, Guid actorId, CancellationToken ct = default)
     {
         if (environment.IsProduction())
         {
@@ -167,22 +173,12 @@ internal sealed class AccountDeletionService(
 
         // The same fan-out as the expiry path, so a purge erases no less. The Account contributor
         // owns the identity collapse; a second pass here would capture the tombstone instead of
-        // the real name and break IsGdprAnonymized.
+        // the real name.
         await EraseEverySectionAsync(userId, ct);
 
         // Must not name the human: the audit log survives erasure.
-        const string description = "Admin-initiated purge: identity collapsed";
-        if (actorId is { } actor)
-        {
-            await auditLogService.LogAsync(
-                UsersAuditActions.AccountPurged, AuditSubjectTypes.User, userId, description, actor);
-        }
-        else
-        {
-            await auditLogService.LogAsync(
-                UsersAuditActions.AccountPurged, AuditSubjectTypes.User, userId, description,
-                jobName: nameof(AccountDeletionService));
-        }
+        await auditLogService.LogAsync(UsersAuditActions.AccountPurged, AuditSubjectTypes.User, userId,
+            "Admin-initiated purge: identity collapsed", actorId);
 
         return new OnboardingResult(true);
     }
@@ -236,7 +232,7 @@ internal sealed class AccountDeletionService(
     /// </summary>
     /// <remarks>
     /// Cache invalidation is interleaved, not batched: a contributor that throws mid-chain still
-    /// leaves every attempted id refreshed or evicted, and a <see cref="PurgeAsync"/> has no daily retry.
+    /// leaves every attempted id refreshed or evicted, and a <see cref="PurgeAsync(Guid, Guid, CancellationToken)"/> has no daily retry.
     /// </remarks>
     private async Task EraseEverySectionAsync(Guid userId, CancellationToken ct)
     {

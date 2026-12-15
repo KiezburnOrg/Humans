@@ -25,7 +25,7 @@ coordinators’ system-team membership. Google resources stay active until recon
 | Question shape | Asked by | Answered by |
 |---|---|---|
 | "Which teams exist / what is team X?" (whole graph, by id, by slug, with parents, name fan-out, search) | almost every section, Shell tiles, global search, the auth handler | `ITeamService.GetTeamsAsync` / `GetTeamAsync` / `GetTeamBySlugAsync` / `GetTeamsWithParentsAsync` / `SearchAsync`; `IEntityNameContributor` |
-| "What may this human do on this team?" (coordinator of, coordinated ids, budget-scoped ids) | Shifts, Expenses, Google, `TeamAuthorizationHandler` | `ITeamService.IsUserCoordinatorOfTeamAsync` / `GetUserCoordinatedTeamIdsAsync` / `GetEffectiveBudgetCoordinatorTeamIdsAsync`; `TeamCoordinatorAccess` |
+| "What may this human do on this team?" (coordinator of, coordinated ids, budget-scoped ids) | Teams' temporary permission source, the permission comparison tests | `ITeamService.IsUserCoordinatorOfTeamAsync` / `GetUserCoordinatedTeamIdsAsync` / `GetEffectiveBudgetCoordinatorTeamIdsAsync`; `TeamCoordinatorAccess` |
 | "Which teams is this human in?" | Users, Google, the profile card | `ITeamService.GetUserTeamMembershipsAsync` |
 | "Show me the directory / the tree / a team page / my teams / the roster / the summary" | the section's own controllers | `ITeamPageService.GetTeamDirectoryAsync` / `GetTeamPageDetailAsync` / `GetMyTeamMembershipsAsync` / `GetRosterAsync`; `ITeamManagementService.GetAdminTeamListAsync` |
 | "Send this member a message as my team" | coordinators, from another member's profile | `ITeamMessageOptionsProvider`; `TeamMessageController`; Email's facilitated-message factory |
@@ -33,7 +33,7 @@ coordinators’ system-team membership. Google resources stay active until recon
 | "Shape the team" (create, edit, deactivate, page content, Google group prefix) | TeamsAdmin/Admin via the controllers (Board reads); Google for the prefix | `CreateTeamWithGoogleGroupAsync` / `UpdateTeamWithGoogleGroupAsync` / `DeleteTeamAsync` / `UpdateTeamPageContentAsync`; `ITeamWrite.SetGoogleGroupPrefixAsync` |
 | "Staff the team" (members, role definitions, role assignments) | coordinators via the controllers | `AddMemberToTeamAsync` / `RemoveMemberAsync`; the role-definition members; `AssignToRoleAsync` / `UnassignFromRoleAsync` |
 | "Who gets in early, for what?" | the per-team EE page; the EE roster | the EE-grant members; `IEarlyEntryProvider.GetEarlyEntriesAsync` |
-| "Recompute the system teams" | Hangfire, the Google sync admin page, other sections' provisioning flows | `ISystemTeamSync` (job) over `ITeamWrite.ApplySystemTeamMembershipDeltaAsync` and the management interface's role-reconciliation members |
+| "Recompute the system teams" | Cron, the Google sync admin page, other sections' provisioning flows | `ISystemTeamSync` (job) over `ITeamWrite.ApplySystemTeamMembershipDeltaAsync` and the management interface's role-reconciliation members |
 | "This human is gone / merged" | Users (deletion, merge), Gdpr | `RevokeAllMembershipsAsync`; `IUserMerge.ReassignAsync`; `IUserDataContributor` (export + erasure, via the decorator, which evicts) |
 | "Seed a fixture" | Development, Budget dev seeders | `ITeamSeeding` |
 

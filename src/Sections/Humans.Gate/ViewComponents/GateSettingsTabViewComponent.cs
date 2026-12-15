@@ -10,8 +10,8 @@ internal sealed class GateSettingsTabViewComponent(IGateService gate) : ViewComp
 {
     public async Task<IViewComponentResult> InvokeAsync()
     {
-        var s = await gate.GetSettingsAsync(HttpContext.RequestAborted);
+        var s = await gate.GetSettingsAsync();
         return View(new GateSettingsViewModel(
-            InstantPattern.ExtendedIso.Format(s.GeneralEntryOpensAt), s.MinorAgeThresholdYears));
+            InstantPattern.ExtendedIso.Format(s.GeneralEntryOpensAt)));
     }
 }

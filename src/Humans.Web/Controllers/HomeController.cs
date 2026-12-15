@@ -20,14 +20,7 @@ public class HomeController(
     [AllowAnonymous]
     public async Task<IActionResult> Index()
     {
-        if (!User.Identity?.IsAuthenticated ?? true)
-        {
-            return View();
-        }
-
-        var ct = HttpContext.RequestAborted;
-        var user = await GetCurrentUserInfoAsync(ct);
-        if (user is null)
+        if (!IsAuthenticated() || await GetCurrentUserInfoAsync() is not { } user)
         {
             return View();
         }

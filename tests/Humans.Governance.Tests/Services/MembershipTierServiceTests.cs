@@ -1,12 +1,14 @@
 using System.Transactions;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Governance.Contracts;
 using Humans.Governance.Data;
 using Humans.Governance.Domain;
 using Humans.Governance.Services;
 using Humans.Users.Contracts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
@@ -25,19 +27,23 @@ public sealed class MembershipTierServiceTests : IDisposable
     private readonly IUserService _users = Substitute.For<IUserService>();
     private readonly GovernanceDbContext _db;
     private readonly MembershipTierService _sut;
+    private readonly CachingGovernanceService _cache;
 
     public MembershipTierServiceTests()
     {
         var factory = new TestDbContextFactory<GovernanceDbContext>(
-            new DbContextOptionsBuilder<GovernanceDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+            TestDbOptions.InMemory<GovernanceDbContext>());
         _db = factory.CreateDbContext();
+        var services = new ServiceCollection();
+        services.AddKeyedScoped<IGovernanceService>(CachingGovernanceService.InnerServiceKey, (_, _) => _sut!);
+        _cache = new CachingGovernanceService(
+            services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<CachingGovernanceService>.Instance);
         _sut = new MembershipTierService(
-            new ApplicationRepository(factory), new ApplicationRepository(factory), _users, _audit, _clock);
+            new ApplicationRepository(factory), new ApplicationRepository(factory), _users, _audit, _cache, _clock);
     }
 
     public void Dispose() => _db.Dispose();
-
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private Guid SeedUser(Guid? id = null)
     {
@@ -65,7 +71,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         app.Approve(Guid.NewGuid(), null, new FakeClock(approvedAt));
         app.TermExpiresAt = expires;
         _db.Applications.Add(app);
-        await _db.SaveChangesAsync(Ct);
+        await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
         return app;
     }
@@ -80,21 +86,21 @@ public sealed class MembershipTierServiceTests : IDisposable
             ExpiresAt = application?.TermExpiresAt,
             GrantedByApplicationId = application?.Id,
         });
-        await _db.SaveChangesAsync(Ct);
+        await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
     }
 
     private Task<MembershipTierRecord?> RowAsync(Guid userId) =>
-        _db.MembershipTiers.AsNoTracking().SingleOrDefaultAsync(r => r.UserId == userId, Ct);
+        _db.MembershipTiers.AsNoTracking().SingleOrDefaultAsync(r => r.UserId == userId);
 
     [HumansFact]
     public async Task Read_DefaultsToVolunteer_UntilATierIsGranted()
     {
         var id = SeedUser();
-        (await _sut.GetMembershipTierAsync(id, Ct)).Should().Be(MembershipTier.Volunteer);
+        (await _sut.GetMembershipTierAsync(id)).Should().Be(MembershipTier.Volunteer);
 
         await SeedRowAsync(id, MembershipTier.Asociado);
-        (await _sut.GetMembershipTierAsync(id, Ct)).Should().Be(MembershipTier.Asociado);
+        (await _sut.GetMembershipTierAsync(id)).Should().Be(MembershipTier.Asociado);
     }
 
     [HumansFact]
@@ -103,8 +109,8 @@ public sealed class MembershipTierServiceTests : IDisposable
         var id = SeedUser();
         await SeedRowAsync(id, MembershipTier.Volunteer);
 
-        (await _sut.GetMembershipTierAsync(id, Ct)).Should().Be(MembershipTier.Volunteer);
-        (await _sut.GetMembershipTiersAsync(Ct)).Should().NotContainKey(id);
+        (await _sut.GetMembershipTierAsync(id)).Should().Be(MembershipTier.Volunteer);
+        (await _sut.GetMembershipTiersAsync()).Should().NotContainKey(id);
     }
 
     [HumansFact]
@@ -116,11 +122,49 @@ public sealed class MembershipTierServiceTests : IDisposable
         await SeedRowAsync(rowed, MembershipTier.Asociado);
         SeedUser();
 
-        (await _sut.GetMembershipTiersAsync(Ct)).Should().BeEquivalentTo(new Dictionary<Guid, MembershipTier>
+        (await _sut.GetMembershipTiersAsync()).Should().BeEquivalentTo(new Dictionary<Guid, MembershipTier>
         {
             [colaborador] = MembershipTier.Colaborador,
             [rowed] = MembershipTier.Asociado,
         });
+    }
+
+    [HumansFact]
+    public async Task CachedRead_MergedAccount_ReadsTheSurvivorsTier()
+    {
+        var survivor = SeedUser();
+        await SeedRowAsync(survivor, MembershipTier.Asociado);
+        var survivorInfo = await _users.GetUserInfoAsync(survivor);
+        var merged = Guid.NewGuid();
+        _users.GetUserInfoAsync(merged, Arg.Any<CancellationToken>()).Returns(survivorInfo);
+
+        (await _cache.GetMembershipTierAsync(merged)).Should().Be(MembershipTier.Asociado);
+    }
+
+    [HumansFact]
+    public async Task Expire_Downgrade_ClearsTheCachedTier()
+    {
+        var lapsed = SeedUser();
+        await SeedRowAsync(lapsed, MembershipTier.Asociado);
+        await SeedApprovedAsync(lapsed, MembershipTier.Asociado, Today.PlusDays(-1));
+        (await _cache.GetMembershipTierAsync(lapsed)).Should().Be(MembershipTier.Asociado);
+
+        await _sut.ExpireAsync(MembershipTier.Asociado, Today);
+
+        (await _cache.GetMembershipTierAsync(lapsed)).Should().Be(MembershipTier.Volunteer);
+    }
+
+    [HumansFact]
+    public async Task Merge_MovedTier_ClearsTheCachedTier()
+    {
+        var source = SeedUser();
+        var target = SeedUser();
+        await SeedRowAsync(source, MembershipTier.Asociado);
+        (await _cache.GetMembershipTierAsync(target)).Should().Be(MembershipTier.Volunteer);
+
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
+
+        (await _cache.GetMembershipTierAsync(target)).Should().Be(MembershipTier.Asociado);
     }
 
     [HumansFact]
@@ -136,7 +180,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         await SeedRowAsync(fallsBack, MembershipTier.Asociado);
         var colaborador = await SeedApprovedAsync(fallsBack, MembershipTier.Colaborador, Today.PlusDays(400));
 
-        var downgrades = await _sut.ExpireAsync(MembershipTier.Asociado, Today, Ct);
+        var downgrades = await _sut.ExpireAsync(MembershipTier.Asociado, Today);
 
         downgrades.Should().BeEquivalentTo(new[]
         {
@@ -149,7 +193,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         fallback!.Tier.Should().Be(MembershipTier.Colaborador);
         fallback.GrantedByApplicationId.Should().Be(colaborador.Id);
         fallback.ExpiresAt.Should().Be(Today.PlusDays(400));
-        (await _sut.GetMembershipTierAsync(lapsed, Ct)).Should().Be(MembershipTier.Volunteer);
+        (await _sut.GetMembershipTierAsync(lapsed)).Should().Be(MembershipTier.Volunteer);
         foreach (var (id, tier) in downgrades)
             await _audit.Received(1).LogAsync(GovernanceAuditActions.TierDowngraded, "Profile", id,
                 $"Membership tier changed to {tier} for Ana due to Asociado term expiry",
@@ -166,7 +210,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         _users.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(Task.FromException<UserInfo?>(new InvalidOperationException("User lookup unavailable"))));
 
-        var act = () => _sut.ExpireAsync(MembershipTier.Asociado, Today, Ct);
+        var act = () => _sut.ExpireAsync(MembershipTier.Asociado, Today);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
         (await RowAsync(userId))!.Tier.Should().Be(MembershipTier.Asociado);
@@ -188,7 +232,7 @@ public sealed class MembershipTierServiceTests : IDisposable
                 tierWhenAudited = (await RowAsync(userId))!.Tier;
             });
 
-        var result = await _sut.ExpireAsync(MembershipTier.Asociado, Today, Ct);
+        var result = await _sut.ExpireAsync(MembershipTier.Asociado, Today);
 
         result.Should().ContainSingle().Which.Should().Be((userId, MembershipTier.Volunteer));
         tierWhenAudited.Should().Be(MembershipTier.Volunteer);
@@ -205,7 +249,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         await SeedApprovedAsync(userId, MembershipTier.Colaborador, new LocalDate(2025, 12, 31),
             Instant.FromUtc(2023, 6, 1, 0, 0));
 
-        var downgrades = await _sut.ExpireAsync(MembershipTier.Asociado, Today, Ct);
+        var downgrades = await _sut.ExpireAsync(MembershipTier.Asociado, Today);
 
         downgrades.Should().ContainSingle().Which.Should().Be((userId, MembershipTier.Colaborador));
         var row = await RowAsync(userId);
@@ -221,7 +265,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         var target = SeedUser();
         await SeedRowAsync(source, MembershipTier.Asociado);
 
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
 
         (await RowAsync(source)).Should().BeNull();
         (await RowAsync(target))!.Tier.Should().Be(MembershipTier.Asociado);
@@ -241,8 +285,8 @@ public sealed class MembershipTierServiceTests : IDisposable
         if (sourceDowngraded) await SeedRowAsync(source, MembershipTier.Volunteer);
         if (survivorDowngraded) await SeedRowAsync(target, MembershipTier.Volunteer);
 
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
 
         var row = await RowAsync(target);
         row.Should().NotBeNull();
@@ -265,7 +309,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         await SeedRowAsync(target, MembershipTier.Colaborador);
         await SeedRowAsync(source, MembershipTier.Asociado);
 
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
 
         (await RowAsync(source)).Should().BeNull();
         (await RowAsync(target))!.Tier.Should().Be(MembershipTier.Colaborador);
@@ -278,11 +322,11 @@ public sealed class MembershipTierServiceTests : IDisposable
         await SeedRowAsync(rowed, MembershipTier.Asociado);
         var volunteer = SeedUser();
 
-        var slice = (await _sut.ContributeForUserAsync(rowed, Ct)).Should().ContainSingle().Subject;
+        var slice = (await _sut.ContributeForUserAsync(rowed, CancellationToken.None)).Should().ContainSingle().Subject;
         slice.SectionName.Should().Be(MembershipTierService.MembershipTierSlice);
         slice.Data.Should().BeEquivalentTo(new { Tier = MembershipTier.Asociado, GrantedAt = "2026-10-21T12:00:00Z" },
             o => o.ExcludingMissingMembers());
-        (await _sut.ContributeForUserAsync(volunteer, Ct)).Single().Data.Should().BeNull();
+        (await _sut.ContributeForUserAsync(volunteer, CancellationToken.None)).Single().Data.Should().BeNull();
     }
 
     [HumansFact]
@@ -291,7 +335,7 @@ public sealed class MembershipTierServiceTests : IDisposable
         var id = SeedUser();
         await SeedRowAsync(id, MembershipTier.Asociado);
 
-        await _sut.EraseForUserAsync(id, Ct);
+        await _sut.EraseForUserAsync(id, CancellationToken.None);
 
         _sut.ErasureDeclaration[MembershipTierService.MembershipTierSlice].Should().StartWith("Retained");
         (await RowAsync(id))!.Tier.Should().Be(MembershipTier.Asociado);

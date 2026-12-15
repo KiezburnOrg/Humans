@@ -1,6 +1,6 @@
 using Humans.Google.Contracts;
 using Humans.Base.Extensions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Users.Contracts;
 using Humans.Surveys.Data;
@@ -21,13 +21,14 @@ internal sealed class SurveyService(
     ISurveyInvitations invitationDelivery,
     ISurveyInviteTokenProvider tokenProvider,
     IGoogleTranslationService translation,
-    IFileStorage fileStorage) : ISurveyService, IUserDataContributor, IUserMerge
+    IFileStorage fileStorage,
+    SurveysCaller caller) : ISurveyService, IUserDataContributor, IUserMerge
 {
     public Task<bool> HasSavedAnswersAsync(Guid surveyId, CancellationToken ct = default)
         => repo.HasSavedAnswersAsync(surveyId, ct);
 
     public async Task<int> PreFillTranslationsAsync(
-        Guid surveyId, IReadOnlyList<string> targetCultures, SurveyViewer viewer, CancellationToken ct = default)
+        Guid surveyId, IReadOnlyList<string> targetCultures, CancellationToken ct = default)
     {
         var detail = await GetForEditAsync(surveyId, ct)
             ?? throw new InvalidOperationException("Survey not found.");
@@ -39,22 +40,39 @@ internal sealed class SurveyService(
         var (input, filled) = await FillAsync(detail.Editable, targetCultures, ct);
         if (filled == 0) return 0;
 
-        (await UpdateAsync(surveyId, input, viewer, ct)).RequireSuccess();
+        (await UpdateAsync(surveyId, input, ct)).RequireSuccess();
         logger.LogInformation(
             "Survey {SurveyId}: pre-filled {Count} missing translations from {Source}",
             surveyId, filled, detail.Editable.DefaultCulture);
         return filled;
     }
 
-    /// <inheritdoc />
+    public async Task<SurveySaveResult> SaveTranslationsAsync(
+        Guid surveyId, string culture, IReadOnlyDictionary<string, string> texts, CancellationToken ct = default)
+    {
+        var detail = await GetForEditAsync(surveyId, ct);
+        if (detail is null) return new(Error: new("Surveys_PreviewNotFound", "Survey not found."));
+        if (string.Equals(culture, detail.Editable.DefaultCulture, StringComparison.OrdinalIgnoreCase))
+            return new(Error: new(null, "The default language is edited in the builder, not translated."));
+
+        var input = SurveyTexts.Map(detail.Editable, text =>
+        {
+            if (!texts.TryGetValue(text.Key, out var posted)) return text.Text;
+            var values = new Dictionary<string, string>(text.Text.Values, StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(posted)) values.Remove(culture);
+            else values[culture] = posted.Trim();
+            return new LocalizedText(values);
+        });
+        return await UpdateAsync(surveyId, input, ct, changeSource: $"Translations ({culture})");
+    }
 
     public async Task<SurveySaveResult> SetRankedAvailabilityAsync(
         Guid surveyId,
         Guid questionId,
         IReadOnlyList<string> unavailableValues,
-        SurveyViewer viewer,
         CancellationToken ct = default)
     {
+        await caller.RequireManagerAsync(ct);
         var detail = await GetForEditAsync(surveyId, ct);
         if (detail is null)
             return new(Error: new(null, "Survey not found."));
@@ -76,16 +94,9 @@ internal sealed class SurveyService(
         return await UpdateCoreAsync(
             surveyId,
             detail.Editable with { Questions = updatedQuestions },
-            viewer,
             allowRankedAvailabilityChanges: true,
             ct);
     }
-
-    /// <summary>
-    /// Only Identified responses carry a <c>UserId</c>; for CompletionTracked/Anonymous respondents and the merely
-    /// invited, the invitation slice is the record instead. Every slice is always emitted (empty, never null) so the
-    /// export keys stay stable.
-    /// </summary>
 
     private static readonly IReadOnlyDictionary<string, string?> Erasure =
         new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -125,35 +136,36 @@ internal sealed class SurveyService(
         Guid mergedFromUserId, Guid mergedToUserId, Guid actorUserId, Instant now, CancellationToken ct)
         => repo.ReassignAuthorshipAsync(mergedFromUserId, mergedToUserId, now, ct);
 
-    public async Task<SurveyReviewResult> OpenAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<SurveyReviewResult> OpenAsync(Guid surveyId, CancellationToken ct = default)
     {
-        var status = await repo.GetStatusAsync(surveyId, ct);
-        if (status is null)
+        var actorUserId = await caller.RequireManagerAsync(ct);
+        var survey = await repo.GetByIdAsync(surveyId, ct);
+        if (survey is null)
             return new(Refusal: "Survey not found.");
+        var now = clock.GetCurrentInstant();
+        var status = SurveyWizardFlow.EffectiveStatus(survey.Status, survey.ClosesAt, now);
         if (status == SurveyStatus.Open) return new();
         // A submission pending approval can only become Open via ApproveAsync — that is
         // the one step that also sends invitations and records the approval (Workgroups §11).
         if (status == SurveyStatus.PendingApproval)
             return new(Refusal: "A survey pending approval must be approved or rejected, not opened directly.");
-        if (status == SurveyStatus.Closed)
-        {
-            var survey = await repo.GetByIdAsync(surveyId, ct);
-            if (survey is null)
-                return new(Refusal: "Survey not found.");
-            if (survey.IsAsociadoVote == true)
-                return new(Refusal: "A closed Asociado vote cannot be reopened.");
-        }
+        if (status == SurveyStatus.Closed && survey.IsAsociadoVote == true)
+            return new(Refusal: "A closed Asociado vote cannot be reopened.");
 
-        await repo.SetStatusAsync(surveyId, SurveyStatus.Open, clock.GetCurrentInstant(), ct);
-        await auditLog.LogAsync(SurveysAuditActions.SurveyOpened, AuditEntityTypes.Survey, surveyId, "Opened survey", actorUserId);
+        // The end date is what closes a survey, so a reopened survey loses one that has passed.
+        var closesAt = survey.ClosesAt is { } until && now > until ? null : survey.ClosesAt;
+        await repo.SetStatusAsync(surveyId, SurveyStatus.Open, closesAt, now, ct);
+        await auditLog.LogAsync(SurveysAuditActions.SurveyOpened, SurveysAuditSubjectTypes.Survey, surveyId, "Opened survey", actorUserId);
         return new();
     }
 
-    public async Task<SurveyReviewResult> CloseAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<SurveyReviewResult> CloseAsync(Guid surveyId, CancellationToken ct = default)
     {
-        var status = await repo.GetStatusAsync(surveyId, ct);
-        if (status is null)
+        var actorUserId = await caller.RequireManagerAsync(ct);
+        var survey = await repo.GetByIdAsync(surveyId, ct);
+        if (survey is null)
             return new(Refusal: "Survey not found.");
+        var status = survey.Status;
         if (status == SurveyStatus.Closed) return new();
         // Closing a pending submission would walk it out of the approval gate: Closed reopens
         // through OpenAsync, so PendingApproval → Closed → Open would reach Open with no approval
@@ -161,32 +173,35 @@ internal sealed class SurveyService(
         if (status == SurveyStatus.PendingApproval)
             return new(Refusal: "A survey pending approval must be approved or rejected, not closed.");
 
-        await repo.SetStatusAsync(surveyId, SurveyStatus.Closed, clock.GetCurrentInstant(), ct);
-        await auditLog.LogAsync(SurveysAuditActions.SurveyClosed, AuditEntityTypes.Survey, surveyId, "Closed survey", actorUserId);
+        // Closing sets the end date to now; one that has already passed is when it closed, so it stays.
+        var now = clock.GetCurrentInstant();
+        var closesAt = survey.ClosesAt is { } until && now > until ? until : now;
+        await repo.SetStatusAsync(surveyId, SurveyStatus.Closed, closesAt, now, ct);
+        await auditLog.LogAsync(SurveysAuditActions.SurveyClosed, SurveysAuditSubjectTypes.Survey, surveyId, "Closed survey", actorUserId);
         return new();
     }
 
-    public async Task<SurveySubmitResult> SubmitForApprovalAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<SurveySubmitResult> SubmitForApprovalAsync(Guid surveyId, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireUserIdAsync(ct);
         var survey = await repo.GetByIdAsync(surveyId, ct);
         if (survey is null)
             return new SurveySubmitResult(false, "Surveys_PreviewNotFound");
-        if (survey.CreatedByUserId != actorUserId)
+        if (!await caller.RunsAsync(survey.CreatedByUserId, survey.OwnerId, ct))
             return new SurveySubmitResult(false, "Surveys_SubmitNotAuthor");
         if (survey.Status != SurveyStatus.Draft)
             return new SurveySubmitResult(false, "Surveys_SubmitNotDraft");
 
         var now = clock.GetCurrentInstant();
         await repo.SubmitForApprovalAsync(surveyId, now, ct);
-        await auditLog.LogAsync(SurveysAuditActions.SurveySubmittedForApproval, AuditEntityTypes.Survey, surveyId,
+        await auditLog.LogAsync(SurveysAuditActions.SurveySubmittedForApproval, SurveysAuditSubjectTypes.Survey, surveyId,
             $"Submitted survey '{survey.Title.Resolve(survey.DefaultCulture, survey.DefaultCulture)}' for approval", actorUserId);
         return new SurveySubmitResult(true);
     }
 
-    public async Task<SurveyReviewResult> ApproveAsync(Guid surveyId, SurveyViewer viewer, CancellationToken ct = default)
+    public async Task<SurveyReviewResult> ApproveAsync(Guid surveyId, CancellationToken ct = default)
     {
-        if (!viewer.ManagesEverySurvey)
-            return new(Refusal: "Only Surveys Admin or Admin may approve a survey.");
+        var actorUserId = await caller.RequireManagerAsync(ct);
         var survey = await repo.GetByIdAsync(surveyId, ct);
         if (survey is null)
             return new(Refusal: "Survey not found.");
@@ -211,20 +226,19 @@ internal sealed class SurveyService(
 
         var now = clock.GetCurrentInstant();
         await repo.ApproveAsync(surveyId, now, ct);
-        await auditLog.LogAsync(SurveysAuditActions.SurveyApproved, AuditEntityTypes.Survey, surveyId,
+        await auditLog.LogAsync(SurveysAuditActions.SurveyApproved, SurveysAuditSubjectTypes.Survey, surveyId,
             $"Approved survey '{survey.Title.Resolve(survey.DefaultCulture, survey.DefaultCulture)}'; sending invitations",
-            viewer.UserId, relatedEntityId: survey.CreatedByUserId, relatedEntityType: AuditSubjectTypes.User);
+            actorUserId, targetId: survey.CreatedByUserId, targetType: AuditSubjectTypes.User);
 
         // CancellationToken.None, not ct: approval is persisted, and a request-scoped token firing mid-send would
         // leave the survey Open with a partial invitation set.
-        var sent = await invitationDelivery.SendInvitesAsync(surveyId, viewer.UserId, CancellationToken.None);
+        var sent = await invitationDelivery.SendInvitesAsync(surveyId, CancellationToken.None);
         return new(Send: sent, Refusal: sent.Refusal);
     }
 
-    public async Task<SurveyReviewResult> RejectAsync(Guid surveyId, SurveyViewer viewer, string note, CancellationToken ct = default)
+    public async Task<SurveyReviewResult> RejectAsync(Guid surveyId, string note, CancellationToken ct = default)
     {
-        if (!viewer.ManagesEverySurvey)
-            return new(Refusal: "Only Surveys Admin or Admin may reject a survey.");
+        var actorUserId = await caller.RequireManagerAsync(ct);
         if (string.IsNullOrWhiteSpace(note))
             return new(Refusal: "A rejection note is required.");
         var survey = await repo.GetByIdAsync(surveyId, ct);
@@ -238,31 +252,65 @@ internal sealed class SurveyService(
         if (trimmedNote.Length > 4000)
             return new(Refusal: "A rejection note must be 4000 characters or fewer.");
         await repo.RejectAsync(surveyId, trimmedNote, now, ct);
-        await auditLog.LogAsync(SurveysAuditActions.SurveyRejected, AuditEntityTypes.Survey, surveyId,
+        await auditLog.LogAsync(SurveysAuditActions.SurveyRejected, SurveysAuditSubjectTypes.Survey, surveyId,
             $"Rejected survey '{survey.Title.Resolve(survey.DefaultCulture, survey.DefaultCulture)}': {trimmedNote}",
-            viewer.UserId, relatedEntityId: survey.CreatedByUserId, relatedEntityType: AuditSubjectTypes.User);
+            actorUserId, targetId: survey.CreatedByUserId, targetType: AuditSubjectTypes.User);
         return new();
     }
 
-    public async Task<IReadOnlyList<SurveyAdminSummary>> GetAdminSummariesAsync(SurveyViewer viewer, CancellationToken ct = default)
+    public async Task<IReadOnlyList<SurveyAdminSummary>> GetAdminSummariesAsync(CancellationToken ct = default)
     {
+        if (await caller.GetUserIdAsync(ct) is not { } userId) return [];
+        var seesEverySurvey = await caller.SeesEverySurveyAsync(ct);
         var surveys = await repo.GetAllSummariesAsync(ct);
-        var scoped = viewer.SeesEverySurvey
-            ? surveys
-            : surveys.Where(s => s.CreatedByUserId == viewer.UserId).ToList();
-        if (scoped.Count == 0) return [];
+        var now = clock.GetCurrentInstant();
+        var runs = await caller.GetGroupsAsync(SurveysPermissions.Run, ct);
+        var reads = await caller.GetGroupsAsync(SurveysPermissions.Results, ct);
+
+        var rows = surveys
+            .Select(s => (
+                Survey: s,
+                Status: SurveyWizardFlow.EffectiveStatus(s.Status, s.ClosesAt, now),
+                Runs: s.OwnerId is { } runGroup ? runs.Contains(runGroup) : s.CreatedByUserId == userId,
+                Reads: s.OwnerId is { } readGroup ? reads.Contains(readGroup) : s.CreatedByUserId == userId))
+            .Where(row => seesEverySurvey
+                || row.Runs
+                || row.Reads
+                || (row.Survey.ShareResults == true && row.Status == SurveyStatus.Closed))
+            .ToList();
+        if (rows.Count == 0) return [];
 
         var invited = await repo.GetInvitedCountsBySurveyAsync(ct);
         var responses = await repo.GetResponseCountsBySurveyAsync(ct);
+        var groupNames = await caller.GetNamesAsync(
+            rows.Select(row => row.Survey.OwnerId).OfType<Guid>().Distinct().ToList(), ct);
 
-        return scoped.Select(s => new SurveyAdminSummary(
-            s.Id,
-            s.Title.Resolve(s.DefaultCulture, s.DefaultCulture),
-            s.Status,
-            invited.GetValueOrDefault(s.Id),
-            responses.GetValueOrDefault(s.Id),
-            s.CreatedByUserId,
-            s.RejectionNote)).ToList();
+        return rows.Select(row => new SurveyAdminSummary(
+            row.Survey.Id,
+            row.Survey.Title.Resolve(row.Survey.DefaultCulture, row.Survey.DefaultCulture),
+            row.Status,
+            invited.GetValueOrDefault(row.Survey.Id),
+            responses.GetValueOrDefault(row.Survey.Id),
+            row.Survey.CreatedByUserId,
+            row.Survey.RejectionNote,
+            row.Survey.AllowAnonymous,
+            row.Survey.PublicSlug,
+            row.Survey.OwnerId is { } groupId ? groupNames.GetValueOrDefault(groupId) ?? groupId.ToString() : null,
+            row.Runs,
+            row.Reads,
+            row.Survey.ShareResults == true)).ToList();
+    }
+
+    public async Task<IReadOnlyList<SurveyMadeForChoice>> GetMadeForChoicesAsync(
+        Guid? current, CancellationToken ct = default)
+    {
+        var ids = (await caller.GetGroupsAsync(SurveysPermissions.Run, ct)).ToList();
+        if (current is { } currentId && !ids.Contains(currentId)) ids.Add(currentId);
+        var groupNames = await caller.GetNamesAsync(ids, ct);
+        return ids
+            .Select(id => new SurveyMadeForChoice(id, groupNames.GetValueOrDefault(id) ?? id.ToString()))
+            .OrderBy(choice => choice.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     public async Task<IReadOnlyList<SurveyPendingApprovalItem>> GetPendingApprovalQueueAsync(CancellationToken ct = default)
@@ -286,11 +334,40 @@ internal sealed class SurveyService(
         if (survey?.Status != SurveyStatus.Open) return null;
 
         var invitation = (await repo.GetInvitationsAsync(surveyId, ct))
-            .FirstOrDefault(candidate =>
-                candidate.UserId == userId
-                && candidate.SentAt is not null
-                && !candidate.Completed);
-        if (invitation is not null)
+            .FirstOrDefault(candidate => candidate.UserId == userId && !candidate.Completed);
+        return LinkFor(survey, invitation);
+    }
+
+    public async Task<IReadOnlyList<SurveyToAnswer>> GetUnansweredAsync(
+        Guid userId, string culture, CancellationToken ct = default)
+    {
+        var pending = (await repo.GetInvitationsForUserAsync(userId, ct))
+            .Where(invitation => !invitation.Completed)
+            .ToList();
+        if (pending.Count == 0) return [];
+
+        var now = clock.GetCurrentInstant();
+        var surveys = (await repo.GetAllSummariesAsync(ct)).ToDictionary(s => s.Id);
+        var result = new List<SurveyToAnswer>();
+        foreach (var invitation in pending)
+        {
+            if (!surveys.TryGetValue(invitation.SurveyId, out var survey)
+                || !SurveyWizardFlow.IsAnswerable(survey.Status, survey.OpensAt, survey.ClosesAt, now)
+                || LinkFor(survey, invitation) is not { } link)
+            {
+                continue;
+            }
+
+            result.Add(new SurveyToAnswer(survey.Id, survey.Title.Resolve(culture, survey.DefaultCulture), link));
+        }
+
+        return result;
+    }
+
+    /// <summary>The personal token for an emailed, incomplete invitation; otherwise the public slug, if any.</summary>
+    private SurveyOfficialLink? LinkFor(Survey survey, SurveyInvitation? invitation)
+    {
+        if (invitation is { SentAt: not null, Completed: false })
         {
             return new SurveyOfficialLink(tokenProvider.Create(invitation.Id), null);
         }
@@ -303,21 +380,28 @@ internal sealed class SurveyService(
     {
         var s = await repo.GetByIdAsync(surveyId, ct);
         if (s is null) return null;
-
-        var input = new SurveyEditInput(
-            s.Title, s.Intro, s.ThankYou, s.InvitationEmailSubject, s.InvitationEmailMessage,
-            s.DefaultCulture, s.AllowAnonymous, s.OpensAt, s.ClosesAt,
-            s.AudienceType, s.AudienceTeamId, s.AudienceLoggedInSince, s.PublicSlug,
-            SurveyQuestionMapping.ToQuestionInputs(s),
-            s.IsAsociadoVote == true);
-
-        return new SurveyDetail(s.Id, s.Status, input, s.CreatedByUserId, s.RejectionNote);
+        var status = SurveyWizardFlow.EffectiveStatus(s.Status, s.ClosesAt, clock.GetCurrentInstant());
+        return new SurveyDetail(s.Id, status, ToEditInput(s), s.CreatedByUserId, s.RejectionNote);
     }
+
+    private static SurveyEditInput ToEditInput(Survey s) => new(
+        s.Title, s.Intro, s.ThankYou, s.InvitationEmailSubject, s.InvitationEmailMessage,
+        s.DefaultCulture, s.AllowAnonymous, s.OpensAt, s.ClosesAt,
+        s.AudienceType, s.AudienceTeamId, s.AudienceLoggedInSince, s.PublicSlug,
+        SurveyQuestionMapping.ToQuestionInputs(s),
+        s.IsAsociadoVote == true,
+        s.OwnerId,
+        s.ShareResults == true);
 
     internal const string SurveyResponses = "SurveyResponses";
     internal const string AuthoredSurveys = "AuthoredSurveys";
     internal const string SurveyInvitations = "SurveyInvitations";
 
+    /// <summary>
+    /// Only Identified responses carry a <c>UserId</c>; for CompletionTracked/Anonymous respondents and the merely
+    /// invited, the invitation slice is the record instead. Every slice is always emitted (empty, never null) so the
+    /// export keys stay stable.
+    /// </summary>
     public async Task<IReadOnlyList<UserDataSlice>> ContributeForUserAsync(Guid userId, CancellationToken ct)
     {
         var user = await userService.GetUserInfoAsync(userId, ct);
@@ -421,8 +505,9 @@ internal sealed class SurveyService(
         ];
     }
 
-    public async Task<SurveySaveResult> CreateAsync(SurveyEditInput input, Guid actorUserId, CancellationToken ct = default)
+    public async Task<SurveySaveResult> CreateAsync(SurveyEditInput input, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireUserIdAsync(ct);
         var error = SurveyDefinitionValidation.AudienceConfigurationError(
             input.AudienceType, input.AudienceTeamId, input.AudienceLoggedInSince, requireAudience: false);
         if (error is not null) return new(Error: error);
@@ -430,6 +515,8 @@ internal sealed class SurveyService(
         var invitationEmailMessage = NormalizeLocalizedText(input.InvitationEmailMessage);
         error = SurveyDefinitionValidation.ValidateInvitationEmailCopy(invitationEmailSubject, invitationEmailMessage);
         if (error is not null) return new(Error: error);
+        if (input.MadeForId is { } groupId && !await caller.RunsAsync(actorUserId, groupId, ct))
+            return new(Error: MadeForNotMember);
         var now = clock.GetCurrentInstant();
         var surveyId = Guid.NewGuid();
         var (publicSlug, slugError) = SurveyDefinitionValidation.PreparePublicSlugForWrite(input.PublicSlug);
@@ -457,22 +544,23 @@ internal sealed class SurveyService(
             throw;
         }
         logger.LogInformation("Survey {SurveyId} created by {UserId}", surveyId, actorUserId);
-        await auditLog.LogAsync(SurveysAuditActions.SurveyCreated, AuditEntityTypes.Survey, surveyId,
+        await auditLog.LogAsync(SurveysAuditActions.SurveyCreated, SurveysAuditSubjectTypes.Survey, surveyId,
             $"Created survey '{survey.Title.Resolve(survey.DefaultCulture, survey.DefaultCulture)}'", actorUserId);
         return new(surveyId);
     }
 
-    public Task<SurveySaveResult> UpdateAsync(Guid surveyId, SurveyEditInput input, SurveyViewer viewer, CancellationToken ct = default)
-        => UpdateCoreAsync(surveyId, input, viewer, allowRankedAvailabilityChanges: false, ct);
+    public Task<SurveySaveResult> UpdateAsync(
+        Guid surveyId, SurveyEditInput input, CancellationToken ct = default, string? changeSource = null)
+        => UpdateCoreAsync(surveyId, input, allowRankedAvailabilityChanges: false, ct, changeSource);
 
     internal async Task<SurveySaveResult> UpdateCoreAsync(
         Guid surveyId,
         SurveyEditInput input,
-        SurveyViewer viewer,
         bool allowRankedAvailabilityChanges,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? changeSource = null)
     {
-        var actorUserId = viewer.UserId;
+        var actorUserId = await caller.RequireUserIdAsync(ct);
         var error = SurveyDefinitionValidation.AudienceConfigurationError(
             input.AudienceType, input.AudienceTeamId, input.AudienceLoggedInSince, requireAudience: false);
         if (error is not null) return new(Error: error);
@@ -483,10 +571,10 @@ internal sealed class SurveyService(
         var now = clock.GetCurrentInstant();
         var existing = await repo.GetByIdAsync(surveyId, ct);
         if (existing is null) return new(Error: new("Surveys_PreviewNotFound", "Survey not found."));
-        // The controller's resource handler says the same thing before rendering a button; this is
-        // the enforcing copy, so an edit refused there is refused here too whoever the caller is.
-        if (!viewer.ManagesEverySurvey && existing.CreatedByUserId != actorUserId)
-            return new(Error: new("Surveys_Validation_SaveNotAuthor", "Only the survey's author may edit it."));
+        var managesEverySurvey = await caller.ManagesEverySurveyAsync(ct);
+        if (!managesEverySurvey
+            && !(existing.Status == SurveyStatus.Draft && await caller.RunsAsync(existing.CreatedByUserId, existing.OwnerId, ct)))
+            return new(Error: new("Surveys_Validation_SaveNotAuthor", "Only the people running the survey may edit it."));
         if (existing.IsAsociadoVote == true
             && existing.Status != SurveyStatus.Draft
             && !allowRankedAvailabilityChanges)
@@ -500,6 +588,24 @@ internal sealed class SurveyService(
             return new(Error: new("Surveys_Validation_VoteModeFrozen",
                 "Asociado vote mode cannot change after the survey has opened."));
         }
+        if (input.MadeForId != existing.OwnerId)
+        {
+            if (input.MadeForId is { } groupId)
+            {
+                if (!await caller.RunsAsync(existing.CreatedByUserId, groupId, ct))
+                    return new(Error: MadeForNotMember);
+            }
+            // Out of the group, the survey would belong to whoever made it, who may be someone else.
+            else if (!managesEverySurvey)
+                return new(Error: new("Surveys_Validation_MadeForRemove",
+                    "Only a Surveys Admin may take a survey out of its work group."));
+        }
+        // People answered under the sharing they were shown, so it is fixed once the survey leaves Draft.
+        if (existing.Status != SurveyStatus.Draft)
+            input = input with { ShareResults = existing.ShareResults == true };
+        input = SurveyTexts.DropStaleTranslations(ToEditInput(existing), input);
+        invitationEmailSubject = NormalizeLocalizedText(input.InvitationEmailSubject);
+        invitationEmailMessage = NormalizeLocalizedText(input.InvitationEmailMessage);
         var (publicSlug, slugError) = SurveyDefinitionValidation.PreparePublicSlugForWrite(input.PublicSlug);
         if (slugError is not null) return new(Error: slugError);
         var (questions, newStoragePaths, questionError) = await PrepareQuestionsAsync(
@@ -511,6 +617,8 @@ internal sealed class SurveyService(
 
         // Diffed against the no-tracking snapshot so the audit trail names what changed.
         var changeSummary = SurveyChangeDescription.DescribeSurveyChanges(existing, survey);
+        if (changeSource is not null)
+            changeSummary = $"{changeSource}: {changeSummary}";
         try
         {
             await repo.UpdateAsync(survey, ct);
@@ -520,7 +628,7 @@ internal sealed class SurveyService(
             await CleanupFailedInformationImageUploadAsync(surveyId, newStoragePaths);
             throw;
         }
-        await auditLog.LogAsync(SurveysAuditActions.SurveyUpdated, AuditEntityTypes.Survey, surveyId, changeSummary, actorUserId);
+        await auditLog.LogAsync(SurveysAuditActions.SurveyUpdated, SurveysAuditSubjectTypes.Survey, surveyId, changeSummary, actorUserId);
         return new(surveyId);
     }
 
@@ -578,9 +686,15 @@ internal sealed class SurveyService(
         survey.AudienceTeamId = input.AudienceTeamId;
         survey.AudienceLoggedInSince = input.AudienceLoggedInSince;
         survey.PublicSlug = publicSlug;
+        survey.OwnerKind = input.MadeForId is null ? null : SurveysPermissions.WorkgroupKind;
+        survey.OwnerId = input.MadeForId;
+        survey.ShareResults = input.ShareResults;
         survey.UpdatedAt = now;
         survey.Questions = questions;
     }
+
+    private static readonly SurveyAuthoringError MadeForNotMember = new("Surveys_Validation_MadeForNotMember",
+        "Only a member of the work group may make a survey for it.");
 
     private static LocalizedText NormalizeLocalizedText(LocalizedText text)
         => new(text.Values.ToDictionary(
@@ -781,53 +895,16 @@ internal sealed class SurveyService(
         SurveyEditInput e, IReadOnlyList<string> targetCultures, CancellationToken ct)
     {
         var source = e.DefaultCulture;
-
-        // Mutable copies of every authored LocalizedText, kept alongside what they rebuild into.
-        var title = Copy(e.Title);
-        var intro = Copy(e.Intro);
-        var thankYou = Copy(e.ThankYou);
-        var invitationEmailSubject = Copy(e.InvitationEmailSubject);
-        var invitationEmailMessage = Copy(e.InvitationEmailMessage);
-        var questions = e.Questions.Select(q => new
-        {
-            Question = q,
-            Prompt = Copy(q.Prompt),
-            Help = Copy(q.HelpText),
-            MinLabel = Copy(q.RatingMinLabel),
-            MaxLabel = Copy(q.RatingMaxLabel),
-            CommentPrompt = Copy(q.Comment?.Prompt ?? LocalizedText.Empty),
-            Options = q.Options.Select(o => new { Option = o, Label = Copy(o.Label) }).ToList(),
-            GridRows = (q.GridRows ?? []).Select(row => new { Row = row, Label = Copy(row.Label) }).ToList(),
-            InformationImages = (q.InformationImages ?? []).Select(image => new
-            {
-                Image = image,
-                Label = Copy(image.Label),
-                AltText = Copy(image.AltText),
-            }).ToList(),
-        }).ToList();
-
-        var allTexts = new List<Dictionary<string, string>>
-        {
-            title,
-            intro,
-            thankYou,
-            invitationEmailSubject,
-            invitationEmailMessage,
-        };
-        foreach (var q in questions)
-        {
-            allTexts.AddRange([q.Prompt, q.Help, q.MinLabel, q.MaxLabel, q.CommentPrompt]);
-            allTexts.AddRange(q.Options.Select(o => o.Label));
-            allTexts.AddRange(q.GridRows.Select(row => row.Label));
-            allTexts.AddRange(q.InformationImages.Select(image => image.Label));
-            allTexts.AddRange(q.InformationImages.Select(image => image.AltText));
-        }
+        var texts = SurveyTexts.List(e).ToDictionary(
+            text => text.Key,
+            text => new Dictionary<string, string>(text.Text.Values, StringComparer.OrdinalIgnoreCase),
+            StringComparer.Ordinal);
 
         // One batched call per target culture; only fills blanks — never overwrites authored text.
         var filled = 0;
         foreach (var target in targetCultures.Where(t => !string.Equals(t, source, StringComparison.OrdinalIgnoreCase)))
         {
-            var pending = allTexts.Where(d => HasText(d, source) && !HasText(d, target)).ToList();
+            var pending = texts.Values.Where(d => HasText(d, source) && !HasText(d, target)).ToList();
             if (pending.Count == 0) continue;
 
             var translated = await translation.TranslateAsync(
@@ -840,36 +917,9 @@ internal sealed class SurveyService(
             filled += pending.Count;
         }
 
-        if (filled == 0) return (e, 0);
-
-        var input = new SurveyEditInput(
-            new LocalizedText(title), new LocalizedText(intro), new LocalizedText(thankYou),
-            new LocalizedText(invitationEmailSubject), new LocalizedText(invitationEmailMessage),
-            e.DefaultCulture, e.AllowAnonymous, e.OpensAt, e.ClosesAt,
-            e.AudienceType, e.AudienceTeamId, e.AudienceLoggedInSince, e.PublicSlug,
-            questions.Select(q => q.Question with
-            {
-                Prompt = new LocalizedText(q.Prompt),
-                HelpText = new LocalizedText(q.Help),
-                RatingMinLabel = new LocalizedText(q.MinLabel),
-                RatingMaxLabel = new LocalizedText(q.MaxLabel),
-                Comment = q.Question.Comment is { } comment
-                    ? new SurveyCommentSettings(new LocalizedText(q.CommentPrompt), comment.OptionValues)
-                    : null,
-                Options = q.Options.Select(o => o.Option with { Label = new LocalizedText(o.Label) }).ToList(),
-                GridRows = q.GridRows.Select(row => row.Row with { Label = new LocalizedText(row.Label) }).ToList(),
-                InformationImages = q.InformationImages.Select(image => image.Image with
-                {
-                    Label = new LocalizedText(image.Label),
-                    AltText = new LocalizedText(image.AltText),
-                }).ToList(),
-            }).ToList(),
-            e.IsAsociadoVote);
-
-        return (input, filled);
-
-        static Dictionary<string, string> Copy(LocalizedText text)
-            => new(text.Values, StringComparer.OrdinalIgnoreCase);
+        return filled == 0
+            ? (e, 0)
+            : (SurveyTexts.Map(e, text => new LocalizedText(texts[text.Key])), filled);
 
         static bool HasText(Dictionary<string, string> values, string culture)
             => values.TryGetValue(culture, out var v) && !string.IsNullOrWhiteSpace(v);

@@ -31,16 +31,22 @@ internal sealed class GuestAccountController(
     {
         try
         {
-            var (userId, tokenCategory, _) = await ResolveUserIdOrTokenAsync(utoken, HttpContext.RequestAborted);
+            var (userId, tokenCategory, _) = await ResolveUserIdOrTokenAsync(utoken);
             if (userId is null)
                 return Challenge();
 
-            var model = await BuildCommunicationPreferencesViewModelAsync(userId.Value, HttpContext.RequestAborted);
+            var prefs = await commPrefService.GetPreferencesReadOnlyAsync(userId.Value);
+            var locked = await CommunicationPreferenceService.GetLockedCategoriesAsync(locks, userId.Value);
+            var model = new CommunicationPreferencesViewModel
+            {
+                Categories = CategoryPreferenceItem.ForActiveCategories(prefs, locked),
+                TicketingYear = clock.GetCurrentInstant().InUtc().Year,
+            };
             model.UnsubscribeToken = utoken;
             model.HighlightCategory = tokenCategory;
             return View(model);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             logger.LogError(ex, "Failed to load communication preferences");
             SetError(localizer["Email_CommPrefs_LoadFailed"].Value);
@@ -57,7 +63,7 @@ internal sealed class GuestAccountController(
     {
         try
         {
-            var (userId, _, fromToken) = await ResolveUserIdOrTokenAsync(utoken, HttpContext.RequestAborted);
+            var (userId, _, fromToken) = await ResolveUserIdOrTokenAsync(utoken);
             if (userId is null)
                 return Unauthorized();
             if (!ModelState.IsValid)
@@ -66,54 +72,41 @@ internal sealed class GuestAccountController(
                 return BadRequest(ModelState);
             }
 
-            if (!CanUpdatePreference(category))
+            if (category.IsAlwaysOn())
                 return BadRequest(localizer["Email_CommPrefs_AlwaysOnCategoryCannotChange"].Value);
 
-            var outcome = await commPrefService.UpdatePreferenceAsync(
-                userId.Value, category, optedOut: !emailEnabled, inboxEnabled: alertEnabled, GetPreferenceUpdateSource(fromToken),
-                actorUserId: fromToken ? null : userId);
+            var outcome = fromToken
+                ? await commPrefService.UpdatePreferenceAsync(
+                    userId.Value, category, optedOut: !emailEnabled, inboxEnabled: alertEnabled, "MagicLink")
+                : await commPrefService.UpdateOwnPreferenceAsync(
+                    category, optedOut: !emailEnabled, inboxEnabled: alertEnabled, "Guest");
             if (outcome == PreferenceUpdateOutcome.UserUnavailable) return Unauthorized();
             if (outcome == PreferenceUpdateOutcome.Locked)
                 return BadRequest(localizer["Email_CommPrefs_TicketingLockedCannotChange"].Value);
 
             return Ok();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             logger.LogError(ex, "Failed to save communication preference for {Category}", category);
             return StatusCode(500);
         }
     }
 
-    private static bool CanUpdatePreference(MessageCategory category) => !category.IsAlwaysOn();
-
-    private static string GetPreferenceUpdateSource(bool fromToken) => fromToken ? "MagicLink" : "Guest";
-
     /// <summary>Resolves user from session, else unsubscribe token. FromToken=true → MagicLink source.</summary>
-    private async Task<(Guid? UserId, MessageCategory? TokenCategory, bool FromToken)> ResolveUserIdOrTokenAsync(string? utoken, CancellationToken ct = default)
+    private async Task<(Guid? UserId, MessageCategory? TokenCategory, bool FromToken)> ResolveUserIdOrTokenAsync(string? utoken)
     {
-        var user = await GetCurrentUserInfoAsync(ct);
+        var user = await GetCurrentUserInfoAsync();
         if (user is not null)
-            return user.IsTombstone ? (null, null, false) : (user.Id, null, false);
+            return (user.Id, null, false);
 
         if (string.IsNullOrEmpty(utoken))
             return (null, null, false);
 
-        var result = await unsubscribeService.ValidateTokenAsync(utoken, ct);
+        var result = await unsubscribeService.ValidateTokenAsync(utoken);
         return result.IsValid && !result.IsLegacy
             ? (result.UserId, result.Category, true)
             : (null, null, false);
     }
 
-    private async Task<CommunicationPreferencesViewModel> BuildCommunicationPreferencesViewModelAsync(Guid userId, CancellationToken ct)
-    {
-        var prefs = await commPrefService.GetPreferencesReadOnlyAsync(userId, ct);
-        var locked = await CommunicationPreferenceService.GetLockedCategoriesAsync(locks, userId, ct);
-
-        return new CommunicationPreferencesViewModel
-        {
-            Categories = CategoryPreferenceItem.ForActiveCategories(prefs, locked),
-            TicketingYear = clock.GetCurrentInstant().InUtc().Year,
-        };
-    }
 }

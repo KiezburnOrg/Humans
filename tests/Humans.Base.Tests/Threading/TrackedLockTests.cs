@@ -10,11 +10,11 @@ namespace Humans.Base.Tests.Threading;
 public class TrackedLockTests
 {
     [HumansFact]
-    public async Task AcquireAsync_uncontended_acquires_and_releases()
+    public async Task AcquireAsync_Uncontended_AcquiresReleases()
     {
         var sut = new TrackedLock("test");
 
-        using (await sut.AcquireAsync(NullLogger.Instance, TestContext.Current.CancellationToken))
+        using (await sut.AcquireAsync(NullLogger.Instance))
         {
             // Inside the lock — no exception means it was acquired.
         }
@@ -22,29 +22,28 @@ public class TrackedLockTests
         // After dispose the lock must be available again.
         var act = async () =>
         {
-            using var r = await sut.AcquireAsync(NullLogger.Instance,
-                TestContext.Current.CancellationToken);
+            using var r = await sut.AcquireAsync(NullLogger.Instance);
         };
         await act.Should().NotThrowAsync("lock should be available again after the first release");
     }
 
     [HumansFact]
-    public async Task Releaser_double_dispose_is_safe()
+    public async Task Releaser_DoubleDispose_IsSafe()
     {
         var sut = new TrackedLock("test");
 
-        var releaser = await sut.AcquireAsync(NullLogger.Instance, TestContext.Current.CancellationToken);
+        var releaser = await sut.AcquireAsync(NullLogger.Instance);
         releaser.Dispose();
 
         var act = () => { releaser.Dispose(); };
         act.Should().NotThrow("second dispose must be silently ignored");
 
         // Lock should be acquirable exactly once after a single release.
-        using var r2 = await sut.AcquireAsync(NullLogger.Instance, TestContext.Current.CancellationToken);
+        using var r2 = await sut.AcquireAsync(NullLogger.Instance);
     }
 
     [HumansFact]
-    public async Task AcquireAsync_serializes_concurrent_acquirers()
+    public async Task AcquireAsync_Concurrent_Serializes()
     {
         var sut = new TrackedLock("test");
         var insideLock = 0;
@@ -57,12 +56,12 @@ public class TrackedLockTests
         {
             for (var i = 0; i < 25; i++)
             {
-                using var r = await sut.AcquireAsync(NullLogger.Instance, TestContext.Current.CancellationToken);
+                using var r = await sut.AcquireAsync(NullLogger.Instance);
                 if (Interlocked.Increment(ref insideLock) > 1) violation = true;
                 await Task.Yield();
                 Interlocked.Decrement(ref insideLock);
             }
-        }, TestContext.Current.CancellationToken)).ToArray();
+        })).ToArray();
 
         await Task.WhenAll(tasks);
         violation.Should().BeFalse("two acquirers must never be inside the lock simultaneously");
@@ -77,7 +76,7 @@ public class TrackedLockTests
     [InlineData(14999, LogLevel.Information)]
     [InlineData(15000, LogLevel.Warning)]
     [InlineData(60000, LogLevel.Warning)]
-    public void WaitToLogLevel_returns_expected_level(int elapsedMs, LogLevel? expected)
+    public void WaitToLogLevel_Wait_ReturnsLevel(int elapsedMs, LogLevel? expected)
     {
         var debug = TimeSpan.FromSeconds(1);
         var info = TimeSpan.FromSeconds(5);
@@ -90,7 +89,7 @@ public class TrackedLockTests
     }
 
     [HumansFact]
-    public async Task AcquireAsync_contended_logs_when_wait_exceeds_debug_threshold()
+    public async Task AcquireAsync_LongContendedWait_Logs()
     {
         // Tiny thresholds so the test doesn't sleep for real seconds.
         var sut = new TrackedLock("contended-test",
@@ -102,18 +101,18 @@ public class TrackedLockTests
         var logger = Substitute.For<ILogger>();
 
         // Acquire first to force contention.
-        var first = await sut.AcquireAsync(NullLogger.Instance, TestContext.Current.CancellationToken);
+        var first = await sut.AcquireAsync(NullLogger.Instance);
 
         // Call (don't await) the second acquire on this thread: SemaphoreSlim.WaitAsync registers
         // its waiter synchronously before returning an incomplete task, so when this call returns
         // the waiter is deterministically blocked. Task.Run plus a blind delay flaked under CI load.
-        var pendingSecond = sut.AcquireAsync(logger, TestContext.Current.CancellationToken);
+        var pendingSecond = sut.AcquireAsync(logger);
 
         // The only remaining timing dependency: wait long enough ourselves
         // that the measured elapsed time crosses the 1ms debug threshold
         // before releasing — a lower bound we control, not a race against
         // another thread having started.
-        await Task.Delay(10, TestContext.Current.CancellationToken);
+        await Task.Delay(10);
         first.Dispose();
         using var second = await pendingSecond;
 
@@ -126,7 +125,7 @@ public class TrackedLockTests
     }
 
     [HumansFact]
-    public async Task AcquireAsync_throws_TimeoutException_when_lock_held_past_timeout()
+    public async Task AcquireAsync_HeldPastTimeout_ThrowsTimeout()
     {
         const string lockName = "timeout-test-lock";
         var sut = new TrackedLock(lockName,
@@ -135,9 +134,9 @@ public class TrackedLockTests
         var logger = NullLogger.Instance;
 
         // Hold the lock indefinitely.
-        var holder = await sut.AcquireAsync(logger, TestContext.Current.CancellationToken);
+        var holder = await sut.AcquireAsync(logger);
 
-        var act = async () => await sut.AcquireAsync(logger, TestContext.Current.CancellationToken);
+        var act = async () => await sut.AcquireAsync(logger);
 
         var ex = await act.Should().ThrowAsync<TimeoutException>();
         ex.WithMessage($"*{lockName}*");
@@ -146,13 +145,13 @@ public class TrackedLockTests
     }
 
     [HumansFact]
-    public async Task AcquireAsync_cancelled_token_throws_OperationCanceledException()
+    public async Task AcquireAsync_CancelledToken_ThrowsCanceled()
     {
         var sut = new TrackedLock("cancel-test",
             timeout: TimeSpan.FromSeconds(10));
 
         // Hold the lock so the second acquire has to wait.
-        var holder = await sut.AcquireAsync(NullLogger.Instance, TestContext.Current.CancellationToken);
+        var holder = await sut.AcquireAsync(NullLogger.Instance);
 
         using var cts = new CancellationTokenSource();
         cts.CancelAfter(TimeSpan.FromMilliseconds(50));

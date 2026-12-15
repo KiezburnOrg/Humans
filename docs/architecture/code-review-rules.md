@@ -28,15 +28,15 @@ Rules are ordered by historical frequency — the patterns that have caused the 
 
 ## Razor Boolean Attributes *(8+ historical fixes)*
 
-- **Never use `disabled="@boolValue"` or `readonly="@boolValue"`.** HTML boolean attributes are active when *present*, regardless of value. `disabled="False"` still disables the element. Use Razor conditionals: `@if (condition) { <input disabled /> }` or the tag helper `asp-for` with conditional attributes.
-- **Same applies to `checked`, `selected`, `multiple`, `required`, `hidden`, `open`.** Any HTML boolean attribute rendered with a C# expression will be present in the DOM even when the value is `false`.
+- **Give a boolean attribute a `bool`, never a string.** HTML boolean attributes are on when *present*, whatever the value. Razor knows this for a `bool`: `disabled="@isLocked"` renders nothing when false or null and `disabled="disabled"` when true. A string is written as it is, so `disabled="@isLocked.ToString()"` renders `disabled="False"` and `disabled="@(isLocked ? "disabled" : "")"` renders `disabled=""`: both disable the element. A string that is `null` when off (`: null`) is also fine.
+- **Same for `checked`, `selected`, `readonly`, `multiple`, `required`, `hidden`, `open`.** HUM0071 (screen rule R87) flags a ternary between two strings and a `bool` turned into text.
 
 ## Authorization Gaps *(8+ historical fixes)*
 
 - **Every controller action that modifies data must carry an explicit policy (`[Authorize(Policy = …)]`) or a resource-based check.** Every endpoint is authenticated by default (fallback policy; `HumansControllerBase` and `ApiControllerBase` carry `[Authorize]`), so a POST/PUT/DELETE action with no policy is open to every signed-in account — a security hole unless that is the stated intent. `[AllowAnonymous]` on a mutating action is a reject without a stated reason. Don't rely on a controller-level policy alone if individual actions need different requirements.
-- **Every POST action must have `[ValidateAntiForgeryToken]`.** No exceptions.
+- **Browser form POSTs require antiforgery validation.** For an external callback document the caller, independent request authentication, narrow exception and replay handling. Test invalid signatures and duplicate delivery. See `BoxOfficeStripeWebhookController` and its payment service. An anonymous attribute alone proves nothing.
 - **Admin actions must check admin roles, not just `[Authorize]`.** Bare `[Authorize]` only checks authentication, not authorization. Actions in Admin/TeamAdmin/ShiftAdmin/CampAdmin controllers need role-based authorization.
-- **Manual role checks in method bodies should be attributes — policy attributes.** Replace `if (!User.IsInRole("Admin"))` with `[Authorize(Policy = PolicyNames.AdminOnly)]` on the action. **Never `[Authorize(Roles = "...")]`**: raw role strings are forbidden by `design-rules.md`, *Authorization* and there are zero of them in `src/` — flagging a reviewer toward one would reintroduce the pattern. For a check that depends on the *resource* (this team, this camp, this expense report), the attribute is not enough: use the section's resource-based handler via `IAuthorizationService.AuthorizeAsync(User, resource, requirement)`.
+- **Manual role checks in method bodies should be attributes — policy attributes.** Replace `if (!User.IsInRole("Admin"))` with `[Authorize(Policy = PolicyNames.AdminOnly)]` on the action. **Never `[Authorize(Roles = "...")]`**: raw role strings are forbidden by `design-rules.md`, *Authorization* and there are zero of them in `src/` — flagging a reviewer toward one would reintroduce the pattern. For a check that depends on the *resource* (this team, this camp, this expense report), the attribute is not enough: the service's `Require…` holds the check (`design-rules.md`, *Authorization*). Unmigrated code still calls the section's handler via `IAuthorizationService.AuthorizeAsync`; that is debt, not a pattern to copy.
 
 ## Missing .Include() *(6+ historical fixes)*
 
@@ -49,7 +49,7 @@ Rules are ordered by historical frequency — the patterns that have caused the 
 
 - **Every `catch` block must log the exception.** Use `_logger.LogError(ex, "Failed to {action} for {context}")` with structured logging. A catch block with no logging, no re-throw, and no explanatory comment is a reject.
 - **`catch (Exception)` without the variable is always a reject.** If you're catching, you must log — and you can't log without the exception variable.
-- **External service calls (Google API, email, HTTP) must be wrapped in try-catch with logging.** Unhandled exceptions from external services crash the request.
+- **Admin and operator actions don't catch unexpected failures.** A `catch (Exception)` that only logs, sets an error banner and redirects is a reject there: the global exception handler already logs the error and shows the error page. Catch only an exception the service throws on purpose for the admin to read. Member- and guest-facing actions keep their catch blocks.
 
 ## Joined Error Messages
 
@@ -57,15 +57,15 @@ Rules are ordered by historical frequency — the patterns that have caused the 
 
 ## Orphaned Pages *(5+ historical fixes)*
 
-- **Every controller action must be reachable from UI.** No dead endpoints — if an action exists, there must be a form, link, or JS call that invokes it. Unreachable actions are dead code that misleads and rots.
-- **Every new page must have a nav link** (per CLAUDE.md). No orphan pages.
+- Trace ordinary page actions to a form, link or JS call. For a callback or API, trace its external caller and test the protocol.
+- Link new user pages from navigation. For a deliberately unlisted tool such as a Development guide, verify the documented direct route and access rules. Hiding a link never enforces access.
 
 ## Cache Invalidation *(5+ historical fixes)*
 
 - **Every mutation (create/update/delete) must evict affected cache entries.** If a service caches a list or entity and another method modifies the underlying data, the cache key must be evicted in the same method. Stale cache = users see old data.
 - **Cache eviction goes in the same service method as the mutation**, not in the controller or a separate call. The service owns the cache, so it owns the invalidation.
 - **When adding a new cache key, grep for all mutations of the cached data** and add eviction to each one.
-- **For a section with a `Caching<Section>Service` decorator**, the invalidation belongs on the decorator's write path — `Replace(key, value)` or `ReplaceAsync(key, ct)` after delegating to the inner service, not a bare `Invalidate(key)` on a warmed cache. Two carve-outs, both per `design-rules.md`, *Section caching pattern* — do **not** reject either: bare `Invalidate(key)` is correct on a **lazy-per-key cache** (`warmOnStartup: false`, e.g. `CachingConsentService.InvalidateUser` — dropping the key is safe because the next read lazy-loads it), and it is correct for **tombstoning a row whose source has been confirmed deleted**, where `Replace` has no value to write. The rule bites only on a *warmed* cache, where removing without replacing breaks the all-rows invariant. Cross-section writes that stale another section's projection go through that section's service so its decorator evicts, never by touching the dict; a new `I<Section>InfoInvalidator` is a HUM0028 build error, and the existing ones are grandfathered debt. See `design-rules.md`, *Section caching pattern*.
+- **For a section with a `Caching<Section>Service` decorator**, the invalidation belongs on the decorator's write path — `Replace(key, value)` or `ReplaceAsync(key, ct)` after delegating to the inner service, not a bare `Invalidate(key)` on a warmed cache. Carve-outs, both per `design-rules.md`, *Section caching pattern* — do **not** reject either: bare `Invalidate(key)` is correct on a **lazy-per-key cache** (`warmOnStartup: false`, e.g. `CachingConsentService` — dropping the key is safe because the next read lazy-loads it), and it is correct for **tombstoning a row whose source has been confirmed deleted**, where `Replace` has no value to write. The rule bites only on a *warmed* cache, where removing without replacing breaks the all-rows invariant. Cross-section writes that stale another section's projection go through that section's service so its decorator evicts, never by touching the dict; a new `I<Section>InfoInvalidator` is a HUM0028 build error, and the family is at zero. See `design-rules.md`, *Section caching pattern*.
 
 ## Form Field Preservation *(4+ historical fixes)*
 
@@ -79,8 +79,8 @@ Rules are ordered by historical frequency — the patterns that have caused the 
 
 ## Migration Integrity *(4+ historical fixes)*
 
-- **No hand-edited migrations.** Migration files must be exactly as `dotnet ef migrations add` generated them. Any `migrationBuilder.Sql()` call, manual column tweak, or inserted comment that wasn't scaffolded is a reject. Data cleanup goes in separate scripts or application code, never in migrations.
-- **No deleted or renamed migration files** that have already been committed. Generate a new migration for corrections.
+- **Generated schema changes only.** Reject hand edits, manual SQL and ad hoc data fixes. Follow [database changes](database-changes.md) for a reviewed copy.
+- Freeze on merge to `main`. Check the [whole-section exception](../../memory/architecture/removed-section-migrations.md) separately. For unmerged branch work remove only a branch tip. Use [`/ef-regen`](../../.claude/skills/ef-regen/SKILL.md) if main interleaved. Check the generated pair, snapshot and pre-commit migration review.
 
 ## EF Core Bool Sentinel *(3+ historical fixes)*
 
@@ -101,6 +101,10 @@ Rules are ordered by historical frequency — the patterns that have caused the 
 
 - **No lossy casts in display logic.** `(int)duration.TotalHours` silently drops fractional hours. Use `PlusMinutes((int)duration.TotalMinutes)` or equivalent. Applies to any numeric conversion where precision matters for display.
 - **JS array indices for model binding must be contiguous.** ASP.NET MVC model binding breaks on gaps (e.g., `[0], [2]` after removing `[1]`). When removing dynamic form rows, reindex remaining elements.
+
+## One-Off Styling in Views
+
+- **No hand-picked styling in `.cshtml`, and no page-local class to hide it.** Reject `style=` that sets a real property (`style="--custom-prop: …"` is fine), `display-*` on a non-heading, `fa-2x`+/`fa-lg`, `fs-*`, `text-white`, `bg-white`/`bg-dark`/`bg-light`, `*-subtle`, `text-bg-*`. Also reject a new `site.css` class used by one view. The fix is a shared component or a standard utility — see `memory/code/no-one-off-styling-in-views.md`.
 
 ## Content Security Policy
 

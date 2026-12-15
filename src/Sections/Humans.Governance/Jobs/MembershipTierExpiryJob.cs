@@ -1,4 +1,3 @@
-using Hangfire;
 using NodaTime;
 using Humans.Base.Interfaces;
 using Humans.Governance.Contracts;
@@ -10,10 +9,8 @@ namespace Humans.Governance.Jobs;
 /// System-team membership does not wait on this job: Teams' sync reads the date-filtered active
 /// approvals, so a lapsed term leaves the team on the first sync after the date turns.
 /// </summary>
-[DisableConcurrentExecution(timeoutInSeconds: 300)]
 internal sealed class MembershipTierExpiryJob(
     MembershipTierService governance,
-    IHumansMetrics metrics,
     ILogger<MembershipTierExpiryJob> logger,
     IClock clock) : IRecurringJob
 {
@@ -31,7 +28,6 @@ internal sealed class MembershipTierExpiryJob(
                 total += (await governance.ExpireAsync(tier, today, cancellationToken)).Count;
             }
 
-            metrics.RecordJobRun("membership_tier_expiry", "success");
             logger.LogInformation("Membership tier expiry finished; downgraded {Count} member(s)", total);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -41,7 +37,6 @@ internal sealed class MembershipTierExpiryJob(
         }
         catch (Exception ex)
         {
-            metrics.RecordJobRun("membership_tier_expiry", "failure");
             logger.LogError(ex, "Error during membership tier expiry");
             throw;
         }

@@ -1,3 +1,4 @@
+using Humans.Teams.Tests.Infrastructure;
 using Humans.Base.Constants;
 using AwesomeAssertions;
 using Humans.Auth.Contracts;
@@ -16,6 +17,7 @@ namespace Humans.Teams.Tests.Services;
 /// </summary>
 public sealed class TeamDirectoryBuilderTests
 {
+    private readonly FakeCurrentUserContext _caller = new();
     private static readonly Instant Now = Instant.FromUtc(2026, 9, 5, 12, 0);
     private readonly ISystemRoleService _roles = Substitute.For<ISystemRoleService>();
 
@@ -39,7 +41,7 @@ public sealed class TeamDirectoryBuilderTests
             IsPromotedToDirectory: isPromoted,
             CreatedAt: Now,
             Members: memberIds
-                .Select(id => new TeamMemberInfo(Guid.NewGuid(), id, "m", null, null, TeamMemberRole.Member, Now))
+                .Select(id => new TeamMemberInfo(Guid.NewGuid(), id, "m", null, TeamMemberRole.Member, Now))
                 .ToList(),
             ParentTeamId: parentId);
 
@@ -47,12 +49,14 @@ public sealed class TeamDirectoryBuilderTests
         teams.ToDictionary(t => t.Id);
 
     private async Task<TeamDirectoryResult> GetDirectoryAsync(
-        IReadOnlyDictionary<Guid, TeamInfo> graph, Guid? userId, CancellationToken ct)
+        IReadOnlyDictionary<Guid, TeamInfo> graph, Guid? userId)
     {
         var teams = Substitute.For<ITeamManagementService>();
-        teams.GetTeamsAsync(ct).Returns(graph);
-        var pages = new TeamPageService(teams, Substitute.For<ITeamResourceService>(), _roles);
-        return await pages.GetTeamDirectoryAsync(userId, ct);
+        teams.GetTeamsAsync(CancellationToken.None).Returns(graph);
+        var pages = new TeamPageService(teams, Substitute.For<ITeamResourceService>(), _roles,
+            TestTeamPermissions.Create(_roles, () => teams, _caller), TestViewers.WithProfiles(), _caller,
+            Infrastructure.TestRoles.With());
+        return await pages.As(_caller, userId).GetTeamDirectoryAsync(CancellationToken.None);
     }
 
     [HumansTheory]
@@ -71,7 +75,7 @@ public sealed class TeamDirectoryBuilderTests
         var child = Team("Visible", parentId: parent.Id, isPromoted: true);
 
         var result = await GetDirectoryAsync(Graph(parent, child),
-            string.Equals(role, "anonymous", StringComparison.Ordinal) ? null : viewer, Xunit.TestContext.Current.CancellationToken);
+            string.Equals(role, "anonymous", StringComparison.Ordinal) ? null : viewer);
 
         var row = result.Departments.Should().ContainSingle().Subject;
         var privileged = role is RoleNames.Admin or RoleNames.Board or TeamsRoles.TeamsAdmin;
@@ -92,7 +96,7 @@ public sealed class TeamDirectoryBuilderTests
 
         var result = await GetDirectoryAsync(
             Graph(publicDept, privateDept, hiddenPublic, inactivePublic, promotedChild, plainChild, system),
-            userId: null, Xunit.TestContext.Current.CancellationToken);
+            userId: null);
 
         result.IsAuthenticated.Should().BeFalse();
         result.Departments.Select(t => t.Name).Should().BeEquivalentTo("Build", "Logo");
@@ -114,7 +118,7 @@ public sealed class TeamDirectoryBuilderTests
 
         var result = await GetDirectoryAsync(
             Graph(dept, hidden, otherDept, plainChild, system),
-            user, Xunit.TestContext.Current.CancellationToken);
+            user);
 
         result.CanCreateTeam.Should().BeFalse();
         result.MyTeams.Select(t => t.Name).Should().BeEquivalentTo("Build");
@@ -132,7 +136,7 @@ public sealed class TeamDirectoryBuilderTests
         var hidden = Team("Secret", isHidden: true);
 
         var result = await GetDirectoryAsync(
-            Graph(dept, hidden), admin, Xunit.TestContext.Current.CancellationToken);
+            Graph(dept, hidden), admin);
 
         result.CanCreateTeam.Should().BeTrue();
         result.Departments.Select(t => t.Name).Should().BeEquivalentTo("Build");
@@ -147,7 +151,7 @@ public sealed class TeamDirectoryBuilderTests
         var hidden = Team("Secret", isHidden: true);
 
         var result = await GetDirectoryAsync(
-            Graph(hidden), board, Xunit.TestContext.Current.CancellationToken);
+            Graph(hidden), board);
 
         result.CanCreateTeam.Should().BeFalse();
         result.HiddenTeams.Select(t => t.Name).Should().BeEquivalentTo("Secret");

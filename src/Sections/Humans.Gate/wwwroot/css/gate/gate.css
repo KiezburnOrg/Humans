@@ -13,7 +13,6 @@ body.gate-kiosk { margin: 0; min-height: 100vh; background: var(--h-gate-bg); }
     display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
     font-size: 1rem; color: var(--h-gate-text-muted); margin-bottom: .75rem;
 }
-.gate-topbar-link { margin-left: auto; font-weight: 600; }
 /* Reddens once the terminal's been open a while. */
 .gate-asof { color: var(--h-gate-slate); font-weight: 600; }
 .gate-asof-stale { color: var(--h-gate-stop); }
@@ -103,43 +102,6 @@ body.gate-kiosk { margin: 0; min-height: 100vh; background: var(--h-gate-bg); }
 .gate-key-muted { font-size: 1.4rem; background: var(--h-gate-slate-muted); }
 .gate-key-muted:active { background: var(--h-gate-slate-light); }
 
-/* ── Full-screen claim keypad (Pin.cshtml) ──────────────────────────────────*/
-.gate-pin-screen {
-    max-width: 480px; margin: 0 auto;
-    /* Fill the viewport and centre the keypad vertically (no top-heavy gap in portrait); the
-       min-height is a floor, so on a short screen the box just grows and the page scrolls — no clip. */
-    min-height: calc(100vh - 3rem);
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center;
-}
-/* The form is a flex child; without a definite width it shrinks to content and collapses the
-   keypad's width:100% to min-content (tall, thin keys). Make it span the column. */
-.gate-pin-screen form { width: 100%; }
-.gate-pin-head { margin-bottom: 1.25rem; }
-.gate-pin-name { font-size: 2.1rem; font-weight: 700; color: var(--h-gate-ink); line-height: 1.1; }
-.gate-pin-prompt { font-size: 1.4rem; color: var(--h-gate-slate); margin-top: .35rem; }
-/* Re-enter (confirm) step of a first-time set — stands out from the neutral "set" prompt so the
-   volunteer notices the keypad is asking a second time, not repeating itself. */
-.gate-pin-prompt-confirm { color: var(--h-gate-admit); font-weight: 700; }
-.gate-pin-sub { font-size: 1.05rem; color: var(--h-gate-text-muted); margin-top: .25rem; }
-.gate-pin-error {
-    margin-top: .9rem; padding: .6rem 1rem; border-radius: 10px;
-    background: var(--h-gate-stop); color: var(--h-text-on-dark); font-size: 1.15rem; font-weight: 600;
-}
-.gate-pin-back {
-    display: inline-block; margin-top: 1.5rem; font-size: 1.1rem; font-weight: 600; color: var(--h-gate-text-muted);
-}
-/* "Is this you?" confirm before a first-time PIN set — big, unmissable, glove-friendly. */
-.gate-pin-confirm { max-width: 440px; margin: 0 auto; }
-.gate-pin-confirm-q { font-size: 1.6rem; font-weight: 700; color: var(--h-gate-ink); }
-.gate-pin-confirm-note { font-size: 1.2rem; color: var(--h-gate-slate); line-height: 1.45; margin: .5rem 0 1.5rem; }
-.gate-pin-confirm-note strong { color: var(--h-gate-ink); }
-.gate-pin-confirm-yes {
-    width: 100%; font-size: 1.6rem; font-weight: 700; color: var(--h-text-on-dark); background: var(--h-gate-admit);
-    border: none; border-radius: 14px; padding: 1.1rem; min-height: 78px; cursor: pointer;
-}
-.gate-pin-confirm-yes:active { background: var(--h-gate-admit-pressed); }
-
 /* ── Supervisor-override panel (Index.cshtml) ───────────────────────────────
    Full-viewport scrim so the supervisor's name + PIN entry is the only focus. */
 .gate-override {
@@ -211,20 +173,6 @@ body.gate-kiosk { margin: 0; min-height: 100vh; background: var(--h-gate-bg); }
 .gate-help-list li { margin-bottom: .5rem; }
 .gate-help-dot { display: inline-block; width: 18px; height: 18px; border-radius: 50%; vertical-align: middle; margin-right: .5rem; }
 .gate-help-tip { font-size: 1.05rem; color: var(--h-gate-slate); margin: .25rem 0 0; }
-
-/* Roster quick-pick on the claim screen — big FILLED tap targets (outline buttons
-   wash out in direct sun) for gloved use. Capped height so a large roster scrolls
-   instead of burying the search box below the fold. */
-.gate-roster {
-    display: flex; flex-wrap: wrap; gap: .6rem; max-width: 720px;
-    max-height: 46vh; overflow-y: auto;
-}
-.gate-roster-pick {
-    flex: 1 1 auto; min-width: 180px; font-size: 1.35rem; font-weight: 700;
-    padding: 1.1rem 1.25rem; border: none; border-radius: 12px; cursor: pointer;
-    background: var(--h-gate-slate); color: var(--h-text-on-dark);
-}
-.gate-roster-pick:hover, .gate-roster-pick:focus { background: var(--h-gate-ink); color: var(--h-text-on-dark); }
 
 /* Undo on an ADMIT card: solid dark so it reads on the green, and clearly not the next-ticket button. */
 .gate-undo-btn { display: block; width: 100%; margin-top: 1rem; background: var(--h-gate-slate-light); font-size: 1.15rem; }

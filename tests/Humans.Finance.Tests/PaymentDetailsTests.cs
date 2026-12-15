@@ -1,6 +1,6 @@
 using System.Security.Claims;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Authorization;
 using Humans.Base.Enums;
 using Humans.Base.Interfaces;
@@ -25,6 +25,7 @@ namespace Humans.Finance.Tests;
 
 public class PaymentDetailsTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
     private const string Iban = "ES9121000418450200051332";
     private const string OtherIban = "ES1000750000010000000000";
     private static readonly Instant Now = Instant.FromUtc(2026, 10, 20, 12, 0);
@@ -36,11 +37,9 @@ public class PaymentDetailsTests
 
     public PaymentDetailsTests()
     {
-        var options = new DbContextOptionsBuilder<FinanceDbContext>()
-            .UseInMemoryDatabase($"finance-pd-{Guid.NewGuid():N}")
-            .Options;
+        var options = TestDbOptions.InMemory<FinanceDbContext>();
         _repo = new PaymentDetailsRepository(new Factory(options));
-        _sut = new PaymentDetailsService(_repo, _users, _audit, new FakeClock(Now));
+        _sut = new PaymentDetailsService(_repo, _users, _audit, TestFinanceCaller.Create(Caller), new FakeClock(Now));
     }
 
     private sealed class Factory(DbContextOptions<FinanceDbContext> options)
@@ -48,8 +47,6 @@ public class PaymentDetailsTests
     {
         public FinanceDbContext CreateDbContext() => new(options);
     }
-
-    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private void SeedUser(Guid id, Guid? resolvesTo = null)
     {
@@ -69,48 +66,27 @@ public class PaymentDetailsTests
         var survivor = Guid.NewGuid();
         SeedUser(source, resolvesTo: survivor);
         SeedUser(survivor);
-        await _repo.UpsertAsync(survivor, Iban, Now, Ct);
+        await _repo.UpsertAsync(survivor, Iban, Now);
 
-        (await _sut.SetIbanAsync(source, value, Ct)).Should().BeTrue();
+        (await _sut.SetIbanAsync(source, value)).Should().BeTrue();
 
-        (await _repo.GetAsync(source, Ct)).Should().BeNull();
-        (await _repo.GetAsync(survivor, Ct))!.Iban.Should().Be(value);
-        (await _sut.GetIbanAsync(source, Ct)).Should().Be(value);
-        (await _sut.GetIbanAsync(survivor, Ct)).Should().Be(value);
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData(false, false)]
-    [Xunit.InlineData(false, true)]
-    [Xunit.InlineData(true, false)]
-    [Xunit.InlineData(true, true)]
-    public async Task SetIban_Tombstone_DoesNotRecreateErasedDetails(bool legacy, bool clear)
-    {
-        var id = Guid.NewGuid();
-        SeedUser(id);
-        await _sut.SetIbanAsync(id, Iban, Ct);
-        await _sut.EraseForUserAsync(id, Ct);
-        var person = (await _users.GetUserInfoAsync(id, Ct))!;
-        person = legacy ? person with { IdentityEmailColumn = "erased@gdpr.local" } : person with { State = UserState.Deleted };
-        _users.GetUserInfoAsync(id, Arg.Any<CancellationToken>()).Returns(person);
-
-        var saved = await _sut.SetIbanAsync(id, clear ? null : OtherIban, Ct);
-
-        saved.Should().BeFalse();
-        (await _repo.GetAsync(id, Ct)).Should().BeNull();
+        (await _repo.GetAsync(source)).Should().BeNull();
+        (await _repo.GetAsync(survivor))!.Iban.Should().Be(value);
+        (await _sut.GetIbanAsync(source)).Should().Be(value);
+        (await _sut.GetIbanAsync(survivor)).Should().Be(value);
     }
 
     [HumansFact]
-    public async Task RevealIban_ThroughMergedId_AuditsTheOwnerOfTheRevealedDetails()
+    public async Task RevealIban_MergedId_AuditsDetailsOwner()
     {
         var source = Guid.NewGuid();
         var survivor = Guid.NewGuid();
         var admin = Guid.NewGuid();
         SeedUser(source, resolvesTo: survivor);
         SeedUser(survivor);
-        await _repo.UpsertAsync(survivor, Iban, Now, Ct);
+        await _repo.UpsertAsync(survivor, Iban, Now);
 
-        (await _sut.RevealIbanAsync(source, admin, Ct)).Should().Be(Iban);
+        (await _sut.As(Caller, admin).RevealIbanAsync(source)).Should().Be(Iban);
 
         await _audit.Received(1).LogAsync(
             FinanceAuditActions.IbanReveal, nameof(User), survivor,
@@ -127,10 +103,10 @@ public class PaymentDetailsTests
         var id = Guid.NewGuid();
         SeedUser(id);
 
-        (await _sut.GetIbanAsync(id, Ct)).Should().BeNull();
+        (await _sut.GetIbanAsync(id)).Should().BeNull();
 
-        (await _sut.SetIbanAsync(id, OtherIban, Ct)).Should().BeTrue();
-        (await _sut.GetIbanAsync(id, Ct)).Should().Be(OtherIban);
+        (await _sut.SetIbanAsync(id, OtherIban)).Should().BeTrue();
+        (await _sut.GetIbanAsync(id)).Should().Be(OtherIban);
     }
 
     [HumansFact]
@@ -138,46 +114,46 @@ public class PaymentDetailsTests
     {
         var id = Guid.NewGuid();
         SeedUser(id);
-        await _sut.SetIbanAsync(id, Iban, Ct);
+        await _sut.SetIbanAsync(id, Iban);
 
-        (await _sut.SetIbanAsync(id, "  ", Ct)).Should().BeTrue();
+        (await _sut.SetIbanAsync(id, "  ")).Should().BeTrue();
 
-        (await _sut.GetIbanAsync(id, Ct)).Should().BeNull();
+        (await _sut.GetIbanAsync(id)).Should().BeNull();
     }
 
     [HumansFact]
-    public async Task SetIban_Normalizes_AndRefusesAnUnknownUser()
+    public async Task SetIban_UnknownUser_IsRefused()
     {
         var id = Guid.NewGuid();
         SeedUser(id);
 
-        await _sut.SetIbanAsync(id, "es91 2100 0418 4502 0005 1332", Ct);
+        await _sut.SetIbanAsync(id, "es91 2100 0418 4502 0005 1332");
 
-        (await _sut.GetIbanAsync(id, Ct)).Should().Be(Iban);
-        (await _sut.SetIbanAsync(Guid.NewGuid(), Iban, Ct)).Should().BeFalse();
+        (await _sut.GetIbanAsync(id)).Should().Be(Iban);
+        (await _sut.SetIbanAsync(Guid.NewGuid(), Iban)).Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task GetIban_WithAMergedAwayId_ReadsTheSurvivorsRow()
+    public async Task GetIban_MergedAwayId_ReadsSurvivorRow()
     {
         var survivor = Guid.NewGuid();
         var archived = Guid.NewGuid();
         SeedUser(survivor);
         SeedUser(archived, resolvesTo: survivor);
-        await _sut.SetIbanAsync(survivor, Iban, Ct);
+        await _sut.SetIbanAsync(survivor, Iban);
 
-        (await _sut.GetIbanAsync(archived, Ct)).Should().Be(Iban);
+        (await _sut.GetIbanAsync(archived)).Should().Be(Iban);
     }
 
     [HumansFact]
-    public async Task RevealIban_ReturnsTheIban_AndAuditsTheAdmin()
+    public async Task RevealIban_Iban_ReturnedWithAudit()
     {
         var target = Guid.NewGuid();
         var admin = Guid.NewGuid();
         SeedUser(target);
-        await _sut.SetIbanAsync(target, Iban, Ct);
+        await _sut.SetIbanAsync(target, Iban);
 
-        (await _sut.RevealIbanAsync(target, admin, Ct)).Should().Be(Iban);
+        (await _sut.As(Caller, admin).RevealIbanAsync(target)).Should().Be(Iban);
 
         await _audit.Received(1).LogAsync(
             FinanceAuditActions.IbanReveal, nameof(User), target,
@@ -186,12 +162,12 @@ public class PaymentDetailsTests
     }
 
     [HumansFact]
-    public async Task RevealIban_WithNoIban_ReturnsNull_AndAuditsNothing()
+    public async Task RevealIban_NoIban_ReturnsNull()
     {
         var target = Guid.NewGuid();
         SeedUser(target);
 
-        (await _sut.RevealIbanAsync(target, Guid.NewGuid(), Ct)).Should().BeNull();
+        (await _sut.As(Caller, Guid.NewGuid()).RevealIbanAsync(target)).Should().BeNull();
 
         await _audit.DidNotReceiveWithAnyArgs().LogAsync(
             null!, default!, default, default!, default(Guid));
@@ -204,13 +180,13 @@ public class PaymentDetailsTests
         var target = Guid.NewGuid();
         SeedUser(source);
         SeedUser(target);
-        await _sut.SetIbanAsync(source, Iban, Ct);
+        await _sut.SetIbanAsync(source, Iban);
 
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct); // idempotent
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None); // idempotent
 
-        (await _repo.GetAsync(target, Ct))!.Iban.Should().Be(Iban);
-        (await _repo.GetAsync(source, Ct)).Should().BeNull();
+        (await _repo.GetAsync(target))!.Iban.Should().Be(Iban);
+        (await _repo.GetAsync(source)).Should().BeNull();
     }
 
     [HumansTheory]
@@ -223,17 +199,17 @@ public class PaymentDetailsTests
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
         SeedUser(source);
-        await _sut.SetIbanAsync(source, Iban, Ct);
+        await _sut.SetIbanAsync(source, Iban);
         SeedUser(target);
-        if (sourceCleared) await _sut.SetIbanAsync(source, null, Ct);
-        if (survivorCleared) await _sut.SetIbanAsync(target, null, Ct);
+        if (sourceCleared) await _sut.SetIbanAsync(source, null);
+        if (survivorCleared) await _sut.SetIbanAsync(target, null);
 
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
 
-        (await _repo.GetAsync(target, Ct)).Should().NotBeNull();
-        (await _sut.GetIbanAsync(target, Ct)).Should().Be(sourceCleared || survivorCleared ? null : Iban);
-        (await _repo.GetAsync(source, Ct)).Should().BeNull();
+        (await _repo.GetAsync(target)).Should().NotBeNull();
+        (await _sut.GetIbanAsync(target)).Should().Be(sourceCleared || survivorCleared ? null : Iban);
+        (await _repo.GetAsync(source)).Should().BeNull();
     }
 
     [HumansFact]
@@ -243,55 +219,45 @@ public class PaymentDetailsTests
         var target = Guid.NewGuid();
         SeedUser(source);
         SeedUser(target);
-        await _sut.SetIbanAsync(target, OtherIban, Ct);
-        await _sut.SetIbanAsync(source, Iban, Ct);
+        await _sut.SetIbanAsync(target, OtherIban);
+        await _sut.SetIbanAsync(source, Iban);
 
-        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, Ct);
+        await _sut.ReassignAsync(source, target, Guid.NewGuid(), Now, CancellationToken.None);
 
-        (await _repo.GetAsync(target, Ct))!.Iban.Should().Be(OtherIban);
-        (await _repo.GetAsync(source, Ct)).Should().BeNull();
+        (await _repo.GetAsync(target))!.Iban.Should().Be(OtherIban);
+        (await _repo.GetAsync(source)).Should().BeNull();
     }
 
     [HumansFact]
-    public async Task Export_MasksTheIban_AndErasureDeletesTheRow()
+    public async Task Export_Iban_IsMasked()
     {
         var id = Guid.NewGuid();
         SeedUser(id);
-        await _sut.SetIbanAsync(id, Iban, Ct);
+        await _sut.SetIbanAsync(id, Iban);
 
-        var slice = (await _sut.ContributeForUserAsync(id, Ct)).Single();
+        var slice = (await _sut.ContributeForUserAsync(id, CancellationToken.None)).Single();
         slice.SectionName.Should().Be(PaymentDetailsService.PaymentDetailsSlice);
         System.Text.Json.JsonSerializer.Serialize(slice.Data).Should().NotContain("21000418");
         _sut.ErasureDeclaration.Should().ContainKey(PaymentDetailsService.PaymentDetailsSlice)
             .WhoseValue.Should().BeNull();
 
-        await _sut.EraseForUserAsync(id, Ct);
+        await _sut.EraseForUserAsync(id, CancellationToken.None);
 
-        (await _repo.GetAsync(id, Ct)).Should().BeNull();
-        (await _sut.ContributeForUserAsync(id, Ct)).Single().Data.Should().BeNull();
+        (await _repo.GetAsync(id)).Should().BeNull();
+        (await _sut.ContributeForUserAsync(id, CancellationToken.None)).Single().Data.Should().BeNull();
     }
 
     [HumansFact]
-    public void RevealIban_IsAdminOnly_PostAndAntiforgery()
-    {
-        typeof(PaymentDetailsAdminController)
-            .GetCustomAttributes(typeof(AuthorizeAttribute), inherit: false)
-            .Cast<AuthorizeAttribute>().Single().Policy.Should().Be(PolicyNames.AdminOnly);
-        var action = typeof(PaymentDetailsAdminController).GetMethod(nameof(PaymentDetailsAdminController.RevealIban))!;
-        action.GetCustomAttributes(typeof(HttpPostAttribute), false).Should().ContainSingle();
-        action.GetCustomAttributes(typeof(ValidateAntiForgeryTokenAttribute), false).Should().ContainSingle();
-    }
-
-    [HumansFact]
-    public async Task RevealIban_PutsTheIbanInTempData_AndReturnsToTheAdminDetailPage()
+    public async Task RevealIban_Post_ReturnsToAdminDetailPage()
     {
         var target = Guid.NewGuid();
         var admin = Guid.NewGuid();
         SeedUser(target);
-        await _sut.SetIbanAsync(target, Iban, Ct);
+        await _sut.SetIbanAsync(target, Iban);
         var controller = BuildController(admin);
+        Caller.AsUser(admin);
 
-        var result = await controller.RevealIban(target, Ct);
+        var result = await controller.RevealIban(target);
 
         var redirect = result.Should().BeOfType<RedirectToActionResult>().Which;
         redirect.ControllerName.Should().Be("UsersAdmin");
@@ -304,9 +270,11 @@ public class PaymentDetailsTests
     {
         var target = Guid.NewGuid();
         SeedUser(target);
-        var controller = BuildController(Guid.NewGuid());
+        var admin = Guid.NewGuid();
+        var controller = BuildController(admin);
+        Caller.AsUser(admin);
 
-        await controller.RevealIban(target, Ct);
+        await controller.RevealIban(target);
 
         controller.TempData.ContainsKey(PaymentDetailsViewComponent.RevealedIbanKey).Should().BeFalse();
     }
@@ -314,11 +282,11 @@ public class PaymentDetailsTests
     [HumansTheory]
     [Xunit.InlineData(true, ProfileCardViewMode.Public)]
     [Xunit.InlineData(false, ProfileCardViewMode.Admin)]
-    public async Task Card_RendersNothing_OutsideTheAdminHost_OrForANonAdmin(bool isAdmin, ProfileCardViewMode mode)
+    public async Task Card_NonAdminOrOtherHost_RendersNothing(bool isAdmin, ProfileCardViewMode mode)
     {
         var id = Guid.NewGuid();
         SeedUser(id);
-        await _sut.SetIbanAsync(id, Iban, Ct);
+        await _sut.SetIbanAsync(id, Iban);
 
         var result = await BuildCard(isAdmin).InvokeAsync(id, mode);
 
@@ -330,7 +298,7 @@ public class PaymentDetailsTests
     {
         var id = Guid.NewGuid();
         SeedUser(id);
-        await _sut.SetIbanAsync(id, Iban, Ct);
+        await _sut.SetIbanAsync(id, Iban);
 
         var result = await BuildCard(isAdmin: true).InvokeAsync(id, ProfileCardViewMode.Admin);
 

@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Helpers;
 using Humans.Finance.Contracts;
 using Humans.Finance.Data;
@@ -12,6 +12,7 @@ internal sealed class PaymentDetailsService(
     IPaymentDetailsRepository repo,
     IUserService users,
     IAuditLogService audit,
+    FinanceCaller financeCaller,
     IClock clock) : IPaymentDetailsManagement, IUserDataContributor, IUserMerge
 {
     internal const string PaymentDetailsSlice = "PaymentDetails";
@@ -31,14 +32,15 @@ internal sealed class PaymentDetailsService(
     public async Task<bool> SetIbanAsync(Guid userId, string? iban, CancellationToken ct = default)
     {
         var info = await users.GetUserInfoAsync(userId, ct);
-        if (info is null || info.IsTombstone) return false;
+        if (info is null) return false;
         var normalized = string.IsNullOrWhiteSpace(iban) ? null : IbanValidator.Normalize(iban);
         await repo.UpsertAsync(info.Id, normalized, clock.GetCurrentInstant(), ct);
         return true;
     }
 
-    public async Task<string?> RevealIbanAsync(Guid userId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<string?> RevealIbanAsync(Guid userId, CancellationToken ct = default)
     {
+        var actorUserId = await financeCaller.RequireAdminAsync(ct);
         var info = await users.GetUserInfoAsync(userId, ct);
         userId = info?.Id ?? userId;
         var iban = await ReadIbanAsync(userId, ct);

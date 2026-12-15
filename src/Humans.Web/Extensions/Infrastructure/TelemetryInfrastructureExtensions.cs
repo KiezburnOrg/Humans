@@ -14,11 +14,6 @@ internal static class TelemetryInfrastructureExtensions
     {
         services.Configure<GitHubSettings>(configuration.GetSection(GitHubSettings.SectionName));
 
-        services.AddSingleton<IHumansMetrics, HumansMetricsService>();
-        // Hosted so the gauge-refresh timer is armed in StartAsync, after DatabaseMigrationHostedService has applied
-        // pending migrations; arming it earlier raced the schema on deploy.
-        services.AddHostedService(sp => (HumansMetricsService)sp.GetRequiredService<IHumansMetrics>());
-
         // Process-local "who's online" registry — singleton so the dict survives across requests.
         services.AddSingleton<IUserActivityTracker, UserActivityTracker>();
 
@@ -26,7 +21,7 @@ internal static class TelemetryInfrastructureExtensions
         // AddMeter subscription.
         services.AddSingleton<IMeters, MetersService>();
 
-        // Coarse client demographics (OS/browser/device + screen resolution) for /Admin/ClientStats.
+        // Share process-local page-view and resolution tallies for /Debug/ClientStats and the /Debug/HttpErrors buffer.
         services.AddSingleton<IClientStatsTracker, ClientStatsTracker>();
 
         // HTTP status-code tally via a MeterListener over the ASP.NET Core hosting meter.

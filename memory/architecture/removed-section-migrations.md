@@ -13,6 +13,7 @@ context owns nothing and there is nothing to break.
 
 **How to apply:** Ship the drop migration with the section's removal, wait for production to apply it, then
 delete the project in a follow-up. Before deleting, move any stored names the stability tests still require
-(audit actions to AuditLog's `RetiredAuditActions`, notification sources to Notifications'
+(audit actions to Audit's `RetiredAuditActions`, notification sources to Notifications'
 `RetiredNotificationSources`). Remove the section's `NoDestructiveMigrationOps` baseline lines with it.
+A section that a registered handover still reads or writes (its SQL, `After`, `Before`) is not deleted before the next checkpoint: another deployment may not have run the handover yet ([database-changes.md](../../docs/architecture/database-changes.md)).
 Migrations of a living section stay immutable: [[no-hand-edited-migrations]].

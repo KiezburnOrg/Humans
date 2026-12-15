@@ -20,17 +20,16 @@ public class CantinaPageRenderTests(HumansTestDatabase database) : IntegrationTe
     ];
 
     [HumansFact(Timeout = 120000)]
-    public async Task Every_cantina_page_renders_its_own_copy_with_tag_helpers_applied()
+    public async Task CantinaPages_Render_ApplyTagHelpers()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         foreach (var (url, copy) in Pages)
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render");
 
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
             html.Should().Contain(copy, $"GET {url} must render its own resolved copy");
 
             // ReSharper can rewrite <vc:name> to <name-view-component>, which also renders inert.
@@ -41,14 +40,13 @@ public class CantinaPageRenderTests(HumansTestDatabase database) : IntegrationTe
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_weekly_roster_renders_its_aggregate_cards_and_per_day_table()
+    public async Task WeeklyRoster_Renders_CardsWithDayTable()
     {
         // The per-day table is the section's only <partial>; _Table resolves by name across parts and a miss renders
         // nothing.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var html = await (await Client.GetAsync("/Cantina/Roster", ct)).Content.ReadAsStringAsync(ct);
+        var html = await (await Client.GetAsync("/Cantina/Roster")).Content.ReadAsStringAsync();
 
         html.Should().Contain("unique humans on site this week");  // Cantina_Roster_TotalOnSite
         html.Should().Contain("Dietary breakdown");                // Cantina_Roster_DietaryBreakdown
@@ -59,30 +57,28 @@ public class CantinaPageRenderTests(HumansTestDatabase database) : IntegrationTe
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Both_csv_exports_stream_from_the_sections_own_writers()
+    public async Task CsvExports_Stream_FromOwnWriters()
     {
         // No view links the CSV writers, so nothing else would notice their routes breaking.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         foreach (var url in new[] { "/Cantina/Roster/Csv", "/Cantina/Roster/Day/Csv" })
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must export");
             response.Content.Headers.ContentType?.MediaType.Should().Be("text/csv");
         }
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task A_volunteer_cannot_reach_the_roster_or_the_export()
+    public async Task Roster_Volunteer_IsDenied()
     {
         // Cookie auth redirects an authenticated-but-unauthorized request to AccessDeniedPath: a 302, not a 403.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
         foreach (var url in new[] { "/Cantina/Roster", "/Cantina/Roster/Day", "/Cantina/Roster/Csv" })
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.Found, $"GET {url} must be gated");
             response.Headers.Location?.AbsolutePath.Should().Be("/Account/AccessDenied",
                 because: $"GET {url} must be denied, not sent to sign in");
@@ -90,28 +86,27 @@ public class CantinaPageRenderTests(HumansTestDatabase database) : IntegrationTe
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Cantina_pages_render_in_spanish_from_the_sections_satellite_assemblies()
+    public async Task CantinaPages_Spanish_UseSatelliteAssemblies()
     {
         // Only Spanish proves the satellites shipped. HtmlEncoder escapes non-ASCII ("únicas" becomes "&#xFA;nicas"),
         // so the checks stay on ASCII runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         // Accept-Language doesn't reach a signed-in user: the PreferredLanguage provider short-circuits the chain. Switch
         // the way the UI does.
-        var switcherPage = await (await Client.GetAsync("/Cantina/Roster", ct)).Content.ReadAsStringAsync(ct);
+        var switcherPage = await (await Client.GetAsync("/Cantina/Roster")).Content.ReadAsStringAsync();
         var token = ExtractAntiForgeryToken(switcherPage);
         token.Should().NotBeNullOrEmpty();
         await Client.PostAsync("/Language/SetLanguage", new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("__RequestVerificationToken", token),
                 new KeyValuePair<string, string>("culture", "es"),
-            ]), ct);
+            ]));
 
-        var response = await Client.GetAsync("/Cantina/Roster", ct);
+        var response = await Client.GetAsync("/Cantina/Roster");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         html.Should().Contain("Roster semanal de cantina");  // Cantina_Roster_PageTitle
         html.Should().Contain("Desglose alimentario");       // Cantina_Roster_DietaryBreakdown

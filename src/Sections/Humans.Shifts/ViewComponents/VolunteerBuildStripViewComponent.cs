@@ -13,13 +13,12 @@ internal sealed class VolunteerBuildStripViewComponent(
 {
     public async Task<IViewComponentResult> InvokeAsync(Guid userId)
     {
-        var ct = HttpContext.RequestAborted;
         try
         {
-            var strip = await tracking.GetUserBuildStripAsync(userId, ct);
+            var strip = await tracking.GetUserBuildStripAsync(userId);
             if (strip is null) return Content(string.Empty);
 
-            var info = await userService.GetUserInfoAsync(userId, ct);
+            var info = await userService.GetUserInfoAsync(userId);
             var names = new Dictionary<Guid, string> { [userId] = info?.BurnerName ?? string.Empty };
 
             var model = new HeatmapPartialModel(
@@ -30,10 +29,6 @@ internal sealed class VolunteerBuildStripViewComponent(
                 ShowAvailabilityControls: true);
 
             return View("~/Views/VolunteerTracking/_VolunteerHeatmap.cshtml", model);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception ex)
         {

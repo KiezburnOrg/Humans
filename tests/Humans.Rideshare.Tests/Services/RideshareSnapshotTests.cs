@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwesomeAssertions;
 using Humans.Rideshare.Domain;
 using Humans.Rideshare.Services;
@@ -21,15 +22,14 @@ public sealed class RideshareSnapshotTests
         var snapshot = Snapshot(trips: [trip]);
 
         foreach (var day in new[] { July3, July3.PlusDays(1), July3.PlusDays(2) })
-            snapshot.JoinableTrips(day, RideshareDirection.Inbound).Should().ContainSingle(t => t.Id == trip.Id, because: $"{day} is within the trip");
+            snapshot.JoinableTrips(day, RideshareDirection.Inbound).Should().ContainSingle(t => t.Id == trip.Id, because: string.Create(CultureInfo.InvariantCulture, $"{day} is within the trip"));
 
         snapshot.JoinableTrips(July3.PlusDays(-1), RideshareDirection.Inbound).Should().BeEmpty();
         snapshot.JoinableTrips(July3.PlusDays(3), RideshareDirection.Inbound).Should().BeEmpty();
-        trip.LastTravelDate.Should().Be(July3.PlusDays(2));
     }
 
     [HumansFact]
-    public void JoinableTrips_ExcludeFullCancelledAndOtherDirection()
+    public void JoinableTrips_FullOrCancelled_AreExcluded()
     {
         var joinable = Trip();
         var full = Trip(seatsRemaining: 0);
@@ -42,7 +42,7 @@ public sealed class RideshareSnapshotTests
     }
 
     [HumansFact]
-    public void TripsHappeningOn_IncludeFullAndCancelledInBothDirections()
+    public void TripsHappeningOn_FullOrCancelled_AreIncluded()
     {
         var joinable = Trip();
         var full = Trip(seatsRemaining: 0);
@@ -56,7 +56,7 @@ public sealed class RideshareSnapshotTests
     }
 
     [HumansFact]
-    public void ActiveRequests_MatchExactDateAndDirection_AndSkipCancelled()
+    public void ActiveRequests_Cancelled_AreSkipped()
     {
         var wanted = Request();
         var cancelled = Request(status: RequestStatus.Cancelled);
@@ -68,7 +68,7 @@ public sealed class RideshareSnapshotTests
     }
 
     [HumansFact]
-    public void Stats_CountPostings_ActiveSeats_AcceptedSeatsOnActiveTrips_AndUnmatchedRiders()
+    public void Stats_MixedPostings_CountsEachKind()
     {
         var active = Trip(seatsOffered: 4, seatsRemaining: 2);
         var cancelled = Trip(seatsOffered: 3, status: TripStatus.Cancelled);

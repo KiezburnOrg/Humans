@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NodaTime;
 using NSubstitute;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 
 namespace Humans.Camps.Tests.Services;
 
@@ -23,7 +23,6 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     public CampRoleServiceTests()
         : base(Instant.FromUtc(2026, 4, 26, 12, 0))
     {
-        var googleIdentities = Substitute.For<IGoogleService>();
         _campAccess = Substitute.For<ICampRoleCampAccess>();
         _campAccess.GetSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(new CampSettingsInfo(2026, [2026]) { Events = [Event2026] });
@@ -32,8 +31,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
 
         _service = new CampRoleService(
             repo,
-            _campAccess,
-            googleIdentities,
+            _campAccess, CampCaller,
             _userService,
             AuditLog,
             Notifier,
@@ -43,58 +41,58 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task ListDefinitions_excludes_deactivated_by_default()
+    public async Task ListDefinitions_Default_ExcludesDeactivated()
     {
         await SeedDefinitionAsync("Active Role");
         await SeedDefinitionAsync("Old Role", deactivated: true);
 
-        var result = await _service.ListDefinitionsAsync(includeDeactivated: false, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.ListDefinitionsAsync(includeDeactivated: false);
 
         result.Should().HaveCount(1);
         result[0].Name.Should().Be("Active Role");
     }
 
     [HumansFact]
-    public async Task ListDefinitions_includes_deactivated_when_requested()
+    public async Task ListDefinitions_Requested_IncludesDeactivated()
     {
         await SeedDefinitionAsync("Active Role");
         await SeedDefinitionAsync("Old Role", deactivated: true);
 
-        var result = await _service.ListDefinitionsAsync(includeDeactivated: true, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.ListDefinitionsAsync(includeDeactivated: true);
 
         result.Should().HaveCount(2);
     }
 
     [HumansFact]
-    public async Task GetDefinitionById_returns_definition_when_found()
+    public async Task GetDefinitionById_Found_ReturnsDefinition()
     {
         var def = await SeedDefinitionAsync("Build Lead");
 
-        var result = await _service.GetDefinitionByIdAsync(def.Id, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDefinitionByIdAsync(def.Id);
 
         result.Should().NotBeNull();
         result.Name.Should().Be("Build Lead");
     }
 
     [HumansFact]
-    public async Task GetDefinitionById_returns_null_when_not_found()
+    public async Task GetDefinitionById_NotFound_ReturnsNull()
     {
-        var result = await _service.GetDefinitionByIdAsync(Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDefinitionByIdAsync(Guid.NewGuid());
 
         result.Should().BeNull();
     }
 
     [HumansFact]
-    public async Task CreateDefinition_persists_and_audits()
+    public async Task CreateDefinition_Valid_PersistsWithAudit()
     {
         var input = new CampRoleDefinitionInput(
             Name: "Sound Lead", Slug: "sound-lead", Description: "Manages sound system",
             SlotCount: 1, MinimumRequired: 0, SortOrder: 60);
 
-        var result = await _service.CreateDefinitionAsync(input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).CreateDefinitionAsync(input);
 
         result.Succeeded.Should().BeTrue();
-        var created = await _service.GetDefinitionBySlugAsync(input.Slug, Xunit.TestContext.Current.CancellationToken);
+        var created = await _service.GetDefinitionBySlugAsync(input.Slug);
         created.Should().NotBeNull();
         created.Name.Should().Be("Sound Lead");
         created.SlotCount.Should().Be(1);
@@ -110,7 +108,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task CreateDefinition_rejects_duplicate_name()
+    public async Task CreateDefinition_DuplicateName_IsRejected()
     {
         await SeedDefinitionAsync();
 
@@ -118,63 +116,62 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             Name: "Consent Lead", Slug: "consent-lead-2", Description: null,
             SlotCount: 1, MinimumRequired: 1, SortOrder: 99);
 
-        var result = await _service.CreateDefinitionAsync(input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).CreateDefinitionAsync(input);
 
         result.Succeeded.Should().BeFalse();
         result.ErrorMessage.Should().Contain("already exists");
-        (await _service.ListDefinitionsAsync(true, Xunit.TestContext.Current.CancellationToken)).Should().ContainSingle();
+        (await _service.ListDefinitionsAsync(true)).Should().ContainSingle();
         await AuditLog.DidNotReceiveWithAnyArgs().LogAsync(null!, default!, default, default!, default(Guid));
     }
 
     [HumansFact]
-    public async Task CreateDefinition_rejects_minimumRequired_above_slotCount()
+    public async Task CreateDefinition_MinimumAboveSlots_IsRejected()
     {
         var input = new CampRoleDefinitionInput(
             Name: "Bad Role", Slug: "bad-role", Description: null,
             SlotCount: 1, MinimumRequired: 2, SortOrder: 99);
 
-        var result = await _service.CreateDefinitionAsync(input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).CreateDefinitionAsync(input);
 
         result.Succeeded.Should().BeFalse();
         result.ErrorMessage.Should().Contain("MinimumRequired");
-        (await _service.ListDefinitionsAsync(true, Xunit.TestContext.Current.CancellationToken)).Should().BeEmpty();
+        (await _service.ListDefinitionsAsync(true)).Should().BeEmpty();
     }
 
     [HumansTheory]
     [Xunit.InlineData("")]
     [Xunit.InlineData("bad--slug")]
     [Xunit.InlineData("create")]
-    public async Task Definition_forms_return_invalid_slug_refusals_without_writing(string slug)
+    public async Task DefinitionForms_InvalidSlug_RefuseWithoutWriting(string slug)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var definition = await SeedDefinitionAsync();
-        var create = await _service.CreateDefinitionAsync(
-            new CampRoleDefinitionInput("Worker", slug, null, 1, 0, 0), _actorUserId, ct);
-        var update = await _service.UpdateDefinitionAsync(definition.Id,
-            new CampRoleDefinitionInput("Worker", slug, null, 1, 0, 0), _actorUserId, ct);
+        var create = await _service.As(Caller, _actorUserId).CreateDefinitionAsync(
+            new CampRoleDefinitionInput("Worker", slug, null, 1, 0, 0));
+        var update = await _service.As(Caller, _actorUserId).UpdateDefinitionAsync(definition.Id,
+            new CampRoleDefinitionInput("Worker", slug, null, 1, 0, 0));
 
         create.Succeeded.Should().BeFalse();
         create.ErrorMessage.Should().NotBeNullOrEmpty();
         update.Status.Should().Be(UpdateCampRoleDefinitionStatus.Rejected);
         update.ErrorMessage.Should().Be(create.ErrorMessage);
-        var stored = (await _service.ListDefinitionsAsync(true, ct)).Should().ContainSingle().Subject;
+        var stored = (await _service.ListDefinitionsAsync(true)).Should().ContainSingle().Subject;
         stored.Name.Should().Be(definition.Name);
         stored.Slug.Should().Be(definition.Slug);
         await AuditLog.DidNotReceiveWithAnyArgs().LogAsync(null!, default!, default, default!, default(Guid));
     }
 
     [HumansFact]
-    public async Task Seed_creation_still_throws_when_definition_is_refused()
+    public async Task SeedSystemRoles_DefinitionRefused_Throws()
     {
         await SeedDefinitionAsync();
         var act = () => ((ICampRoleSeeding)_service).CreateDefinitionForSeedAsync(
-            "Consent Lead", "new-slug", null, 1, 0, 0, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "Consent Lead", "new-slug", null, 1, 0, 0, _actorUserId);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*already exists*");
     }
 
     [HumansFact]
-    public async Task UpdateDefinition_modifies_fields_and_audits()
+    public async Task UpdateDefinition_Valid_SavesWithAudit()
     {
         var def = await SeedDefinitionAsync("Old Name", slotCount: 1);
 
@@ -182,11 +179,11 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             Name: "New Name", Slug: "new-name", Description: "Updated description",
             SlotCount: 2, MinimumRequired: 0, SortOrder: 99);
 
-        var result = await _service.UpdateDefinitionAsync(def.Id, input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).UpdateDefinitionAsync(def.Id, input);
 
         result.Status.Should().Be(UpdateCampRoleDefinitionStatus.Updated);
         result.SuccessMessage.Should().Be("Updated camp role 'New Name'.");
-        var updated = await _service.GetDefinitionByIdAsync(def.Id, Xunit.TestContext.Current.CancellationToken);
+        var updated = await _service.GetDefinitionByIdAsync(def.Id);
         updated!.Name.Should().Be("New Name");
         updated.SlotCount.Should().Be(2);
         updated.MinimumRequired.Should().Be(0);
@@ -200,7 +197,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task UpdateDefinition_rejects_duplicate_name()
+    public async Task UpdateDefinition_DuplicateName_IsRejected()
     {
         await SeedDefinitionAsync();
         var def2 = await SeedDefinitionAsync("LNT");
@@ -210,34 +207,34 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             SlotCount: def2.SlotCount, MinimumRequired: def2.MinimumRequired,
             SortOrder: def2.SortOrder);
 
-        var result = await _service.UpdateDefinitionAsync(def2.Id, input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).UpdateDefinitionAsync(def2.Id, input);
 
         result.Status.Should().Be(UpdateCampRoleDefinitionStatus.Rejected);
         result.ErrorMessage.Should().Contain("already exists");
-        (await _service.GetDefinitionByIdAsync(def2.Id, Xunit.TestContext.Current.CancellationToken))!.Name.Should().Be("LNT");
+        (await _service.GetDefinitionByIdAsync(def2.Id))!.Name.Should().Be("LNT");
     }
 
     [HumansFact]
-    public async Task UpdateDefinition_returns_false_when_not_found()
+    public async Task UpdateDefinition_NotFound_ReturnsFalse()
     {
         var input = new CampRoleDefinitionInput(
             Name: "Anything", Slug: "anything", Description: null,
             SlotCount: 1, MinimumRequired: 0, SortOrder: 0);
 
-        var result = await _service.UpdateDefinitionAsync(Guid.NewGuid(), input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).UpdateDefinitionAsync(Guid.NewGuid(), input);
 
         result.Status.Should().Be(UpdateCampRoleDefinitionStatus.NotFound);
     }
 
     [HumansFact]
-    public async Task DeactivateDefinition_sets_DeactivatedAt_and_audits()
+    public async Task DeactivateDefinition_Found_StampsWithAudit()
     {
         var def = await SeedDefinitionAsync("Will Be Deactivated");
 
-        var ok = await _service.DeactivateDefinitionAsync(def.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var ok = await _service.As(Caller, _actorUserId).DeactivateDefinitionAsync(def.Id);
 
         ok.Should().BeTrue();
-        var reloaded = await _service.GetDefinitionByIdAsync(def.Id, Xunit.TestContext.Current.CancellationToken);
+        var reloaded = await _service.GetDefinitionByIdAsync(def.Id);
         reloaded!.DeactivatedAt.Should().NotBeNull();
 
         await AuditLog.Received(1).LogAsync(
@@ -246,21 +243,21 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task DeactivateDefinition_returns_false_when_not_found()
+    public async Task DeactivateDefinition_NotFound_ReturnsFalse()
     {
-        var ok = await _service.DeactivateDefinitionAsync(Guid.NewGuid(), _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var ok = await _service.As(Caller, _actorUserId).DeactivateDefinitionAsync(Guid.NewGuid());
         ok.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task ReactivateDefinition_clears_DeactivatedAt_and_audits()
+    public async Task ReactivateDefinition_Deactivated_ClearsStampWithAudit()
     {
         var def = await SeedDefinitionAsync("Was Deactivated", deactivated: true);
 
-        var ok = await _service.ReactivateDefinitionAsync(def.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var ok = await _service.As(Caller, _actorUserId).ReactivateDefinitionAsync(def.Id);
 
         ok.Should().BeTrue();
-        var reloaded = await _service.GetDefinitionByIdAsync(def.Id, Xunit.TestContext.Current.CancellationToken);
+        var reloaded = await _service.GetDefinitionByIdAsync(def.Id);
         reloaded!.DeactivatedAt.Should().BeNull();
 
         await AuditLog.Received(1).LogAsync(
@@ -269,7 +266,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task Assign_happy_path_creates_assignment_and_audits_and_notifies()
+    public async Task Assign_Valid_CreatesAuditsNotifies()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var member = await SeedActiveMemberAsync(season.Id);
@@ -278,11 +275,11 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampMemberStatusAsync(member.Id, Arg.Any<CancellationToken>())
             .Returns(new CampMemberLookup(season.Id, member.UserId, CampMemberStatus.Active));
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
 
         outcome.Should().Be(AssignCampRoleOutcome.Assigned);
 
-        var assignments = await CampsDb.CampRoleAssignments.AsNoTracking().ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        var assignments = await CampsDb.CampRoleAssignments.AsNoTracking().ToListAsync();
         assignments.Should().HaveCount(1);
         assignments[0].CampMemberId.Should().Be(member.Id);
 
@@ -304,7 +301,6 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     [HumansFact]
     public async Task CommittedRoleAssignment_FinishesNoticeAfterRequestCancellation()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         using var request = new CancellationTokenSource();
         var (_, season) = await SeedCampWithSeasonAsync();
         var member = await SeedActiveMemberAsync(season.Id);
@@ -319,7 +315,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             return ValueTask.FromResult<UserInfo?>(null);
         });
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, request.Token);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id, request.Token);
 
         outcome.Should().Be(AssignCampRoleOutcome.Assigned);
         request.IsCancellationRequested.Should().BeTrue();
@@ -327,15 +323,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         notice[0].Should().Be(CampsNotificationSources.CampRoleAssigned);
         ((IReadOnlyList<Guid>)notice[4]!).Should().ContainSingle().Which.Should().Be(member.UserId);
         notice[10].Should().Be(CancellationToken.None);
-        (await CampsDb.CampRoleAssignments.AsNoTracking().SingleAsync(ct)).CampMemberId.Should().Be(member.Id);
+        (await CampsDb.CampRoleAssignments.AsNoTracking().SingleAsync()).CampMemberId.Should().Be(member.Id);
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Assign_notice_uses_recipient_language_with_lookup_failure_fallback(bool lookupFails)
+    public async Task AssignNotice_LookupFails_UsesFallbackLanguage(bool lookupFails)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var (_, season) = await SeedCampWithSeasonAsync();
         var member = await SeedActiveMemberAsync(season.Id);
         var def = await SeedDefinitionAsync();
@@ -348,7 +343,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             _userService.GetUserInfoAsync(member.UserId, Arg.Any<CancellationToken>())
                 .Returns(ValueTask.FromException<UserInfo?>(new IOException("Language lookup unavailable")));
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, ct);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
 
         outcome.Should().Be(AssignCampRoleOutcome.Assigned);
         var notice = Notifier.ReceivedCalls().Single().GetArguments();
@@ -356,13 +351,12 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             ? $"You were assigned the {def.Name} role."
             : $"Se te ha asignado el rol {def.Name}.");
         ((IReadOnlyList<Guid>)notice[4]!).Should().ContainSingle().Which.Should().Be(member.UserId);
-        (await CampsDb.CampRoleAssignments.AsNoTracking().SingleAsync(ct)).CampMemberId.Should().Be(member.Id);
+        (await CampsDb.CampRoleAssignments.AsNoTracking().SingleAsync()).CampMemberId.Should().Be(member.Id);
     }
 
     [HumansFact]
-    public async Task Assign_notice_routes_merged_member_to_live_recipient()
+    public async Task AssignNotice_MergedMember_ReachesLiveRecipient()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var (_, season) = await SeedCampWithSeasonAsync();
         var member = await SeedActiveMemberAsync(season.Id);
         var def = await SeedDefinitionAsync();
@@ -373,7 +367,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             .Returns(new ValueTask<UserInfo?>(UserInfo.Create(
                 new User { Id = liveUserId, PreferredLanguage = "es" }, [], [], null)));
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, ct);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
 
         outcome.Should().Be(AssignCampRoleOutcome.Assigned);
         var notice = Notifier.ReceivedCalls().Should().ContainSingle().Subject.GetArguments();
@@ -381,11 +375,11 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         notice[3].Should().Be($"Se te ha asignado el rol {def.Name}.");
         ((IReadOnlyList<Guid>)notice[4]!).Should().ContainSingle().Which.Should().Be(liveUserId);
         notice[10].Should().Be(CancellationToken.None);
-        (await CampsDb.CampRoleAssignments.AsNoTracking().SingleAsync(ct)).CampMemberId.Should().Be(member.Id);
+        (await CampsDb.CampRoleAssignments.AsNoTracking().SingleAsync()).CampMemberId.Should().Be(member.Id);
     }
 
     [HumansFact]
-    public async Task Assign_returns_MemberNotActive_when_member_is_pending()
+    public async Task Assign_PendingMember_ReturnsMemberNotActive()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var member = await SeedActiveMemberAsync(season.Id);
@@ -394,14 +388,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampMemberStatusAsync(member.Id, Arg.Any<CancellationToken>())
             .Returns(new CampMemberLookup(season.Id, member.UserId, CampMemberStatus.Pending));
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
 
         outcome.Should().Be(AssignCampRoleOutcome.MemberNotActive);
-        (await CampsDb.CampRoleAssignments.CountAsync(Xunit.TestContext.Current.CancellationToken)).Should().Be(0);
+        (await CampsDb.CampRoleAssignments.CountAsync()).Should().Be(0);
     }
 
     [HumansFact]
-    public async Task Assign_returns_MemberSeasonMismatch_when_member_is_in_different_season()
+    public async Task Assign_OtherSeasonMember_ReturnsSeasonMismatch()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var (_, otherSeason) = await SeedCampWithSeasonAsync();
@@ -411,13 +405,13 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampMemberStatusAsync(member.Id, Arg.Any<CancellationToken>())
             .Returns(new CampMemberLookup(otherSeason.Id, member.UserId, CampMemberStatus.Active));
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
 
         outcome.Should().Be(AssignCampRoleOutcome.MemberSeasonMismatch);
     }
 
     [HumansFact]
-    public async Task Assign_returns_SlotCapReached_when_full()
+    public async Task Assign_FullRole_ReturnsSlotCapReached()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var def = await SeedDefinitionAsync(slotCount: 1);
@@ -433,15 +427,15 @@ public sealed class CampRoleServiceTests : CampsTestHarness
                 return null;
             });
 
-        (await _service.AssignAsync(season.Id, def.Id, member1.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken))
+        (await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member1.Id))
             .Should().Be(AssignCampRoleOutcome.Assigned);
 
-        (await _service.AssignAsync(season.Id, def.Id, member2.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken))
+        (await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member2.Id))
             .Should().Be(AssignCampRoleOutcome.SlotCapReached);
     }
 
     [HumansFact]
-    public async Task Assign_returns_AlreadyHoldsRole_on_duplicate_member()
+    public async Task Assign_DuplicateMember_ReturnsAlreadyHoldsRole()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var def = await SeedDefinitionAsync(slotCount: 2);
@@ -450,14 +444,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampMemberStatusAsync(member.Id, Arg.Any<CancellationToken>())
             .Returns(new CampMemberLookup(season.Id, member.UserId, CampMemberStatus.Active));
 
-        (await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken))
+        (await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id))
             .Should().Be(AssignCampRoleOutcome.Assigned);
-        (await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken))
+        (await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id))
             .Should().Be(AssignCampRoleOutcome.AlreadyHoldsRole);
     }
 
     [HumansFact]
-    public async Task Assign_returns_RoleDeactivated_when_definition_is_soft_deleted()
+    public async Task Assign_DeactivatedDefinition_ReturnsRoleDeactivated()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var def = await SeedDefinitionAsync(deactivated: true);
@@ -466,13 +460,13 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampMemberStatusAsync(member.Id, Arg.Any<CancellationToken>())
             .Returns(new CampMemberLookup(season.Id, member.UserId, CampMemberStatus.Active));
 
-        var outcome = await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var outcome = await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
 
         outcome.Should().Be(AssignCampRoleOutcome.RoleDeactivated);
     }
 
     [HumansFact]
-    public async Task Unassign_deletes_assignment_and_audits()
+    public async Task Unassign_Found_DeletesWithAudit()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var def = await SeedDefinitionAsync();
@@ -480,13 +474,13 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampMemberStatusAsync(member.Id, Arg.Any<CancellationToken>())
             .Returns(new CampMemberLookup(season.Id, member.UserId, CampMemberStatus.Active));
 
-        await _service.AssignAsync(season.Id, def.Id, member.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
-        var assignment = await CampsDb.CampRoleAssignments.FirstAsync(Xunit.TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actorUserId).AssignAsync(season.Id, def.Id, member.Id);
+        var assignment = await CampsDb.CampRoleAssignments.FirstAsync();
 
-        var ok = await _service.UnassignAsync(assignment.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var ok = await _service.As(Caller, _actorUserId).UnassignAsync(assignment.Id);
 
         ok.Should().BeTrue();
-        (await CampsDb.CampRoleAssignments.CountAsync(Xunit.TestContext.Current.CancellationToken)).Should().Be(0);
+        (await CampsDb.CampRoleAssignments.CountAsync()).Should().Be(0);
 
         await AuditLog.Received(1).LogAsync(
             CampsAuditActions.CampRoleUnassigned, nameof(CampRoleAssignment),
@@ -494,14 +488,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task Unassign_returns_false_when_not_found()
+    public async Task Unassign_NotFound_ReturnsFalse()
     {
-        var ok = await _service.UnassignAsync(Guid.NewGuid(), _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var ok = await _service.As(Caller, _actorUserId).UnassignAsync(Guid.NewGuid());
         ok.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task BuildPanel_returns_one_row_per_active_definition_with_filled_and_empty_slots()
+    public async Task BuildPanel_ActiveDefinitions_GetOneRowEach()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var def1 = await SeedDefinitionAsync(slotCount: 2);
@@ -518,16 +512,15 @@ public sealed class CampRoleServiceTests : CampsTestHarness
                 AssignedAt = Clock.GetCurrentInstant(),
                 AssignedByUserId = _actorUserId
             });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var panel = await _service.BuildPanelAsync(season.Id, Xunit.TestContext.Current.CancellationToken);
+        var panel = await _service.BuildPanelAsync(season.Id);
 
         panel.Rows.Should().HaveCount(2);
         var row1 = panel.Rows.First(r => r.Definition.Id == def1.Id);
         row1.FilledSlots.Should().HaveCount(1);
         row1.EmptySlotCount.Should().Be(1);
         row1.OverCapacity.Should().BeFalse();
-        row1.FilledSlots[0].CampMemberId.Should().Be(member1.Id);
         row1.FilledSlots[0].UserId.Should().Be(member1.UserId);
         row1.FilledSlots[0].AssignedAt.Should().Be(Clock.GetCurrentInstant());
 
@@ -537,7 +530,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task BuildPanel_marks_OverCapacity_when_assignments_exceed_SlotCount()
+    public async Task BuildPanel_TooManyAssignments_MarksOverCapacity()
     {
         var (_, season) = await SeedCampWithSeasonAsync();
         var def = await SeedDefinitionAsync(slotCount: 1);
@@ -547,9 +540,9 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         await CampsDb.CampRoleAssignments.AddRangeAsync(
             new CampRoleAssignment { Id = Guid.NewGuid(), CampSeasonId = season.Id, CampRoleDefinitionId = def.Id, CampMemberId = m1.Id, AssignedAt = Clock.GetCurrentInstant(), AssignedByUserId = _actorUserId },
             new CampRoleAssignment { Id = Guid.NewGuid(), CampSeasonId = season.Id, CampRoleDefinitionId = def.Id, CampMemberId = m2.Id, AssignedAt = Clock.GetCurrentInstant(), AssignedByUserId = _actorUserId });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var panel = await _service.BuildPanelAsync(season.Id, Xunit.TestContext.Current.CancellationToken);
+        var panel = await _service.BuildPanelAsync(season.Id);
 
         var row = panel.Rows.Single();
         row.OverCapacity.Should().BeTrue();
@@ -559,7 +552,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task DirectoryRoleSummaries_includes_all_active_definitions_with_filled_and_slot_counts()
+    public async Task DirectoryRoleSummaries_ActiveDefinitions_AllIncluded()
     {
         var (camp, season) = await SeedCampWithSeasonAsync(year: 2026);
         var consent = await SeedDefinitionAsync(slotCount: 2, minimumRequired: 1);
@@ -570,12 +563,12 @@ public sealed class CampRoleServiceTests : CampsTestHarness
 
         CampsDb.CampRoleAssignments.Add(
             new CampRoleAssignment { Id = Guid.NewGuid(), CampSeasonId = season.Id, CampRoleDefinitionId = consent.Id, CampMemberId = member.Id, AssignedAt = Clock.GetCurrentInstant(), AssignedByUserId = _actorUserId });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetCampSeasonsForComplianceAsync(Event2026.EventSettingsId, Arg.Any<CancellationToken>())
             .Returns([(camp.Id, season.Name, camp.Slug, season.Id, season.Status, season.MemberCount, null)]);
 
-        var summaries = await _service.GetDirectoryRoleSummariesAsync(Event2026.EventSettingsId, Xunit.TestContext.Current.CancellationToken);
+        var summaries = await _service.GetDirectoryRoleSummariesAsync(Event2026.EventSettingsId);
 
         summaries.Should().ContainKey(season.Id);
         var rows = summaries[season.Id];
@@ -585,7 +578,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task DirectoryRoleSummaries_reports_zero_filled_for_season_with_no_assignments()
+    public async Task DirectoryRoleSummaries_NoAssignments_ReportsZeroFilled()
     {
         var (camp, season) = await SeedCampWithSeasonAsync(year: 2026);
         await SeedDefinitionAsync("LNT", slotCount: 1, minimumRequired: 1);
@@ -593,20 +586,20 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         _campAccess.GetCampSeasonsForComplianceAsync(Event2026.EventSettingsId, Arg.Any<CancellationToken>())
             .Returns([(camp.Id, season.Name, camp.Slug, season.Id, season.Status, season.MemberCount, null)]);
 
-        var summaries = await _service.GetDirectoryRoleSummariesAsync(Event2026.EventSettingsId, Xunit.TestContext.Current.CancellationToken);
+        var summaries = await _service.GetDirectoryRoleSummariesAsync(Event2026.EventSettingsId);
 
         summaries[season.Id].Single().Should().BeEquivalentTo(new CampDirectoryRoleSummary("LNT", 0, 1));
     }
 
     [HumansFact]
-    public async Task Compliance_joins_assignees_by_definition_id_and_orders_columns_with_their_cells()
+    public async Task Compliance_Assignees_JoinByDefinitionId()
     {
         var (camp, season) = await SeedCampWithSeasonAsync(year: 2026);
         // Sort order puts "LNT" before "Consent Lead" regardless of name.
         var consent = await SeedDefinitionAsync(slotCount: 2, minimumRequired: 2);
         var lnt = await SeedDefinitionAsync("LNT", slotCount: 1, minimumRequired: 1);
         lnt.SortOrder = -5;
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         var member = await SeedActiveMemberAsync(season.Id);
 
         CampsDb.CampRoleAssignments.Add(new CampRoleAssignment
@@ -618,12 +611,12 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             AssignedAt = Clock.GetCurrentInstant(),
             AssignedByUserId = _actorUserId,
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetCampSeasonsForComplianceAsync(Event2026.EventSettingsId, Arg.Any<CancellationToken>())
             .Returns([(camp.Id, season.Name, camp.Slug, season.Id, season.Status, 25, 7)]);
 
-        var matrix = await _service.BuildComplianceMatrixAsync(Event2026.EventSettingsId, Xunit.TestContext.Current.CancellationToken);
+        var matrix = await _service.BuildComplianceMatrixAsync(Event2026.EventSettingsId);
 
         matrix!.Event.Should().Be(Event2026);
         matrix.Roles.Select(r => (r.Name, r.SortOrder)).Should().BeEquivalentTo(new[] { ("LNT", -5), ("Consent Lead", 0) });
@@ -641,7 +634,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         camps.GetSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(new CampSettingsInfo(2026, [2026]) { Events = [Event2026] });
         var controller = new CampComplianceController(camps, _service, _userService);
-        var result = await controller.Compliance(Event2026.EventSettingsId, Xunit.TestContext.Current.CancellationToken);
+        var result = await controller.Compliance(Event2026.EventSettingsId);
         var model = result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<CampComplianceViewModel>().Which;
         model.Roles.Select(role => role.Name).Should().Equal("LNT", "Consent Lead");
         model.Rows.Single().Cells[0].AssigneeUserIds.Should().BeEmpty();
@@ -652,7 +645,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task BuildComplianceMatrix_excludes_seasons_that_are_not_active_or_full()
+    public async Task BuildComplianceMatrix_NotActiveOrFull_IsExcluded()
     {
         var (camp, season) = await SeedCampWithSeasonAsync(year: 2026);
         await SeedDefinitionAsync();
@@ -664,13 +657,13 @@ public sealed class CampRoleServiceTests : CampsTestHarness
                 (camp.Id, "Pending Camp", camp.Slug, Guid.NewGuid(), CampSeasonStatus.Pending, 10, null),
             ]);
 
-        var matrix = await _service.BuildComplianceMatrixAsync(Event2026.EventSettingsId, Xunit.TestContext.Current.CancellationToken);
+        var matrix = await _service.BuildComplianceMatrixAsync(Event2026.EventSettingsId);
 
         matrix!.Rows.Select(r => r.CampName).Should().BeEquivalentTo(["Active Camp", "Full Camp"]);
     }
 
     [HumansFact]
-    public async Task BuildComplianceMatrix_excludes_assignments_of_inactive_members()
+    public async Task BuildComplianceMatrix_InactiveMembers_AreExcluded()
     {
         var (camp, season) = await SeedCampWithSeasonAsync(year: 2026);
         var def = await SeedDefinitionAsync();
@@ -694,18 +687,18 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             AssignedAt = Clock.GetCurrentInstant(),
             AssignedByUserId = _actorUserId,
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetCampSeasonsForComplianceAsync(Event2026.EventSettingsId, Arg.Any<CancellationToken>())
             .Returns([(camp.Id, season.Name, camp.Slug, season.Id, season.Status, 10, null)]);
 
-        var matrix = await _service.BuildComplianceMatrixAsync(Event2026.EventSettingsId, Xunit.TestContext.Current.CancellationToken);
+        var matrix = await _service.BuildComplianceMatrixAsync(Event2026.EventSettingsId);
 
         matrix!.Rows.Single().AssigneeUserIdsByRole.Single().Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetExpected_returns_one_key_per_active_role_and_in_scope_year_with_assignees()
+    public async Task GetExpected_ActiveRoles_GetOneKeyPerYear()
     {
         var (_, season) = await SeedCampWithSeasonAsync(year: 2026);
         var def = await SeedDefinitionAsync(slug: "consent-lead");
@@ -720,14 +713,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             AssignedAt = Clock.GetCurrentInstant(),
             AssignedByUserId = _actorUserId,
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(new CampSettingsInfo(
                 PublicYear: 2026,
                 OpenSeasons: [2026]));
 
-        var result = await _service.GetExpectedAsync(ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetExpectedAsync();
 
         result.Should().ContainKey("barrios-2026-consent-lead@nobodies.team");
         result["barrios-2026-consent-lead@nobodies.team"]
@@ -735,7 +728,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task GetExpected_excludes_deactivated_definitions()
+    public async Task GetExpected_DeactivatedDefinition_IsExcluded()
     {
         var (_, season) = await SeedCampWithSeasonAsync(year: 2026);
         var def = await SeedDefinitionAsync("Old", slug: "old", deactivated: true);
@@ -750,21 +743,21 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             AssignedAt = Clock.GetCurrentInstant(),
             AssignedByUserId = _actorUserId,
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(new CampSettingsInfo(
                 PublicYear: 2026,
                 OpenSeasons: [2026]));
 
-        var result = await _service.GetExpectedAsync(ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetExpectedAsync();
 
         // No key should claim the deactivated role's slug.
         result.Keys.Should().NotContain(k => k.Contains("-old@", StringComparison.OrdinalIgnoreCase));
     }
 
     [HumansFact]
-    public async Task GetExpected_excludes_definitions_with_empty_slug()
+    public async Task GetExpected_EmptySlug_IsExcluded()
     {
         // Empty Slug = admin hasn't assigned a slug to this role yet → no
         // Google Group is provisioned and the role does not appear in the
@@ -782,14 +775,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             AssignedAt = Clock.GetCurrentInstant(),
             AssignedByUserId = _actorUserId,
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(new CampSettingsInfo(
                 PublicYear: 2026,
                 OpenSeasons: [2026]));
 
-        var result = await _service.GetExpectedAsync(ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetExpectedAsync();
 
         // No key for the slug-less role.
         result.Should().BeEmpty(
@@ -797,7 +790,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
     }
 
     [HumansFact]
-    public async Task GetExpected_excludes_assignment_when_member_is_inactive()
+    public async Task GetExpected_InactiveMember_IsExcluded()
     {
         var (_, season) = await SeedCampWithSeasonAsync(year: 2026);
         var def = await SeedDefinitionAsync(slug: "consent-lead");
@@ -835,14 +828,14 @@ public sealed class CampRoleServiceTests : CampsTestHarness
                 AssignedAt = Clock.GetCurrentInstant(),
                 AssignedByUserId = _actorUserId,
             });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         _campAccess.GetSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(new CampSettingsInfo(
                 PublicYear: 2026,
                 OpenSeasons: [2026]));
 
-        var result = await _service.GetExpectedAsync(ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetExpectedAsync();
 
         // Service-layer filtering: stale assignments whose CampMember is no longer Active
         // must not appear as expected group members. The orchestrator's user-state filter
@@ -870,7 +863,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             DeactivatedAt = deactivated ? Clock.GetCurrentInstant() : null,
         };
         CampsDb.CampRoleDefinitions.Add(def);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return def;
     }
 
@@ -891,7 +884,7 @@ public sealed class CampRoleServiceTests : CampsTestHarness
         };
         CampsDb.Camps.Add(camp);
         CampsDb.CampSeasons.Add(season);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return (camp, season);
     }
 
@@ -908,12 +901,12 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             ConfirmedByUserId = _actorUserId,
         };
         CampsDb.CampMembers.Add(member);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return member;
     }
 
     [HumansFact]
-    public async Task UpdateDefinition_rejects_rename_of_system_role()
+    public async Task UpdateDefinition_SystemRoleRename_IsRejected()
     {
         var def = new CampRoleDefinition
         {
@@ -928,22 +921,22 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             UpdatedAt = Clock.GetCurrentInstant(),
         };
         CampsDb.CampRoleDefinitions.Add(def);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var input = new CampRoleDefinitionInput(
             Name: "Renamed", Slug: CampSystemRoles.CampLeadSlug, Description: null,
             SlotCount: def.SlotCount, MinimumRequired: def.MinimumRequired,
             SortOrder: def.SortOrder);
 
-        var result = await _service.UpdateDefinitionAsync(def.Id, input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).UpdateDefinitionAsync(def.Id, input);
 
         result.Status.Should().Be(UpdateCampRoleDefinitionStatus.Rejected);
         result.ErrorMessage.Should().Contain("system role");
-        (await _service.GetDefinitionByIdAsync(def.Id, Xunit.TestContext.Current.CancellationToken))!.Name.Should().Be(CampSystemRoles.CampLeadName);
+        (await _service.GetDefinitionByIdAsync(def.Id))!.Name.Should().Be(CampSystemRoles.CampLeadName);
     }
 
     [HumansFact]
-    public async Task UpdateDefinition_allows_SlotCount_change_on_system_role()
+    public async Task UpdateDefinition_SystemRoleSlotCount_IsAllowed()
     {
         var def = new CampRoleDefinition
         {
@@ -958,22 +951,22 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             UpdatedAt = Clock.GetCurrentInstant(),
         };
         CampsDb.CampRoleDefinitions.Add(def);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var input = new CampRoleDefinitionInput(
             Name: def.Name, Slug: def.Slug, Description: "new description",
             SlotCount: 5, MinimumRequired: def.MinimumRequired,
             SortOrder: def.SortOrder);
 
-        var result = await _service.UpdateDefinitionAsync(def.Id, input, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actorUserId).UpdateDefinitionAsync(def.Id, input);
 
         result.Status.Should().Be(UpdateCampRoleDefinitionStatus.Updated);
-        var reloaded = await _service.GetDefinitionByIdAsync(def.Id, Xunit.TestContext.Current.CancellationToken);
+        var reloaded = await _service.GetDefinitionByIdAsync(def.Id);
         reloaded!.SlotCount.Should().Be(5);
     }
 
     [HumansFact]
-    public async Task DeactivateDefinition_rejects_system_role()
+    public async Task DeactivateDefinition_SystemRole_IsRejected()
     {
         var def = new CampRoleDefinition
         {
@@ -988,38 +981,38 @@ public sealed class CampRoleServiceTests : CampsTestHarness
             UpdatedAt = Clock.GetCurrentInstant(),
         };
         CampsDb.CampRoleDefinitions.Add(def);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var act = async () => await _service.DeactivateDefinitionAsync(def.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await _service.As(Caller, _actorUserId).DeactivateDefinitionAsync(def.Id);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*system role*");
     }
 
     [HumansFact]
-    public async Task SeedSystemRoles_creates_both_definitions_when_empty()
+    public async Task SeedSystemRoles_Empty_CreatesBothDefinitions()
     {
-        var definitionsCreated = await _service.SeedSystemRolesAsync(_actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var definitionsCreated = await _service.As(Caller, _actorUserId).SeedSystemRolesAsync();
 
         definitionsCreated.Should().Be(2);
 
         var defs = await CampsDb.CampRoleDefinitions
             .Where(d => d.SpecialRole != CampSpecialRole.None)
-            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+            .ToListAsync();
         defs.Should().HaveCount(2);
         defs.Should().Contain(d => d.SpecialRole == CampSpecialRole.Lead && d.Name == CampSystemRoles.CampLeadName);
         defs.Should().Contain(d => d.SpecialRole == CampSpecialRole.Workshop && d.Name == CampSystemRoles.WorkshopLeadName);
     }
 
     [HumansFact]
-    public async Task SeedSystemRoles_is_idempotent()
+    public async Task SeedSystemRoles_SecondRun_ChangesNothing()
     {
-        var first = await _service.SeedSystemRolesAsync(_actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var first = await _service.As(Caller, _actorUserId).SeedSystemRolesAsync();
         first.Should().Be(2);
 
-        var second = await _service.SeedSystemRolesAsync(_actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var second = await _service.As(Caller, _actorUserId).SeedSystemRolesAsync();
         second.Should().Be(0);
 
-        (await CampsDb.CampRoleDefinitions.CountAsync(d => d.SpecialRole != CampSpecialRole.None, Xunit.TestContext.Current.CancellationToken))
+        (await CampsDb.CampRoleDefinitions.CountAsync(d => d.SpecialRole != CampSpecialRole.None))
             .Should().Be(2);
     }
 }

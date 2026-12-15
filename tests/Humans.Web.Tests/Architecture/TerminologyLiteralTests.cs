@@ -56,6 +56,8 @@ public class TerminologyLiteralTests
             "the literal shape of a Google group address"),
         ("Consent/Views/Shared/_LegalDocumentFormFields.cshtml", "Volunteer/",
             "an example folder path in the legal-documents repository"),
+        ("Containers/Views/Inventory/Edit.cshtml", "camp:{",
+            "the owner option's form value"),
         ("Events/Views/EventsDashboard/Index.cshtml", "No event settings configured.",
             "the festival's settings, not a guide entry"),
         ("Events/Views/Shared/_GuideSettingsForm.cshtml", "Select event edition",
@@ -68,7 +70,7 @@ public class TerminologyLiteralTests
     private static readonly (Regex Line, string Why)[] SectionLiteralHomes =
     [
         (Rx(@"\bOf\(|\bRoles\s*=\s*\[|\bSectionName\s*="), "access matrix: AccessMatrix/Default.cshtml applies the terminology"),
-        (Rx(@"^\s*\[?new\("""), "admin nav group or item, or member nav item: applied where the nav renders"),
+        (Rx(@"^\s*\[?new\(""|\bAdminLink<|\boverride string DisplayName\b"), "admin nav group or item, or member nav item: applied where the nav renders"),
         (Rx(@"\bnew AdminTile\("), "dashboard tile: AdminSummaryViewComponent applies the terminology"),
         (Rx(@"^\s*new\(\w+Roles\.\w+,"), "a role's title: role names stay as the access pill and the audit log spell them"),
         (Rx(@"^\s*new\(\w+Key,\s*(SectionName|""\w+""),\s*$"), "a data migration's section name: a section's name, not a word"),
@@ -82,13 +84,14 @@ public class TerminologyLiteralTests
         ("src/Humans.Web/ViewComponents/AdminNavItems.cs", "context.Terms(item.Label)"),
         ("src/Humans.Web/ViewComponents/AdminNavItems.cs", "group.DisplayLabel("),
         ("src/Humans.Web/Views/Shared/Components/AdminSidebar/Default.cshtml", "@group.DisplayLabel"),
-        ("src/Humans.Base/ViewComponents/AdminBreadcrumbViewComponent.cs", "HttpContext.Terms(location.Item.Label)"),
         ("src/Humans.Web/ViewComponents/AdminSummaryViewComponent.cs", "HttpContext.Terms(tile.Label)"),
         ("src/Humans.Base/ViewComponents/TempDataAlertsViewComponent.cs", "HttpContext.Terms(success)"),
         ("src/Humans.Base/Views/Shared/Components/AccessMatrix/Default.cshtml", "@Html.Terms(feature.Name)"),
         ("src/Humans.Base/Views/Shared/Components/AccessMatrix/Default.cshtml", "@Html.Terms(role)"),
         ("src/Humans.Base/Views/Shared/Components/SectionNav/Default.cshtml", "Html.Terms(text.Value)"),
-        ("src/Humans.Web/Views/About/Staff.cshtml", "@Html.Terms(roleSection.Blurb)"),
+        ("src/Humans.Web/Views/About/Staff.cshtml", "@Localizer[\"About_Staff_Blurb_\""),
+        ("src/Sections/Humans.Cron/Views/Cron/Index.cshtml", "Html.Terms(item.Description)"),
+        ("src/Sections/Humans.Cron/Views/Cron/Job.cshtml", "Html.Terms(job.Description)"),
         ("src/Sections/Humans.Auth/Views/SystemRoles/AddRole.cshtml", "@Html.Terms(role.Blurb)"),
         ("src/Sections/Humans.Debug/Views/DataMigrations/Index.cshtml", "@Html.Terms(migration.Title)"),
         ("src/Sections/Humans.Debug/Views/DataMigrations/Index.cshtml", "@Html.Terms(migration.Retires)"),
@@ -215,6 +218,10 @@ public class TerminologyLiteralTests
                 // A data migration's title and retires lines follow its key; Debug's DataMigrations page applies the terminology.
                 isBlurb |= line.TrimStart().StartsWith('"')
                     && Enumerable.Range(1, 2).Any(back => i >= back && migrationStart.IsMatch(lines[i - back]));
+                // A scheduled job's description follows its registration; the Cron pages apply the terminology.
+                isBlurb |= line.TrimStart().StartsWith('"')
+                    && Enumerable.Range(1, 2).Any(back => i >= back
+                        && lines[i - back].Contains("new RecurringJobDescriptor(", StringComparison.Ordinal));
                 if (!isBlurb && !SectionLiteralHomes.Any(home => home.Line.IsMatch(line)))
                     failures.Add($"{Relative(root, path)}:{i + 1}: {line.Trim()}");
             }

@@ -5,7 +5,6 @@ using Humans.Base.Constants;
 using Humans.Base.Enums;
 using Humans.Consent.Data;
 using Humans.Consent.Services;
-using Humans.Base.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Humans.Teams.Contracts;
@@ -45,7 +44,7 @@ public sealed class ConsentComplianceTests
         _sut = new ConsentService(
             Substitute.For<IConsentRepository>(), cache, _legalDocuments, Substitute.For<IHumanLifecycleService>(),
             Substitute.For<IUserService>(), _teams, _roleAssignments, Substitute.For<IServiceProvider>(),
-            Substitute.For<IHumansMetrics>(), new FakeClock(Now), NullLogger<ConsentService>.Instance);
+            new FakeClock(Now), NullLogger<ConsentService>.Instance);
     }
 
     private IReadOnlySet<Guid> SignedBy(Guid userId) => _signed.GetValueOrDefault(userId) ?? new HashSet<Guid>();
@@ -53,7 +52,7 @@ public sealed class ConsentComplianceTests
     private Guid Require(Guid teamId, Instant? effectiveFrom = null, int graceDays = 7)
     {
         var version = new RequiredDocumentVersionSnapshot(
-            Guid.NewGuid(), "Doc", graceDays, effectiveFrom ?? Now);
+            Guid.NewGuid(), graceDays, effectiveFrom ?? Now);
         _legalDocuments.GetRequiredDocumentVersionsForTeamAsync(teamId, Arg.Any<CancellationToken>())
             .Returns([version]);
         return version.Id;
@@ -62,20 +61,19 @@ public sealed class ConsentComplianceTests
     private static TeamInfo Team(Guid id, SystemTeamType type, Guid memberId, TeamMemberRole role) => new(
         id, "Team", null, "team", IsActive: true, IsSystemTeam: type != SystemTeamType.None, type,
         RequiresApproval: false, IsPublicPage: false, IsHidden: false, IsPromotedToDirectory: false, Now,
-        [new TeamMemberInfo(Guid.NewGuid(), memberId, "Member", null, null, role, Now)]);
+        [new TeamMemberInfo(Guid.NewGuid(), memberId, "Member", null, role, Now)]);
 
     [HumansFact]
     public async Task BatchCheck_ReturnsOnlyUsersWhoSignedEveryRequiredVersion()
     {
-        var ct = TestContext.Current.CancellationToken;
         var teamId = Guid.NewGuid();
         var signer = Guid.NewGuid();
         var other = Guid.NewGuid();
         _signed[signer] = new HashSet<Guid> { Require(teamId) };
 
-        (await _sut.GetConsentedUsersForTeamAsync([signer, other], teamId, ct))
+        (await _sut.GetConsentedUsersForTeamAsync([signer, other], teamId))
             .Should().BeEquivalentTo([signer]);
-        (await _sut.GetConsentedUsersForTeamAsync([signer, other], Guid.NewGuid(), ct))
+        (await _sut.GetConsentedUsersForTeamAsync([signer, other], Guid.NewGuid()))
             .Should().BeEquivalentTo([signer, other], "a team with no required documents admits everyone");
     }
 
@@ -83,7 +81,7 @@ public sealed class ConsentComplianceTests
     [InlineData(10, 0, true)]
     [InlineData(5, 0, false)]
     [InlineData(5, 3, true)]
-    public async Task PastDeadline_AppliesTheGracePeriodAndTheReminderHorizon(
+    public async Task PastDeadline_GracePeriod_IsApplied(
         int daysSinceEffective, int horizonDays, bool expected)
     {
         var unsigned = Guid.NewGuid();
@@ -96,13 +94,13 @@ public sealed class ConsentComplianceTests
         };
 
         var result = await _sut.GetUsersPastConsentDeadlineAsync(
-            Duration.FromDays(horizonDays), TestContext.Current.CancellationToken);
+            Duration.FromDays(horizonDays));
 
         result.Should().BeEquivalentTo(expected ? new[] { unsigned } : []);
     }
 
     [HumansFact]
-    public async Task Progress_CountsVolunteersOwnTeamsAndCoordinatorsDocuments()
+    public async Task Progress_OwnTeamDocuments_AreCounted()
     {
         var userId = Guid.NewGuid();
         var teamId = Guid.NewGuid();
@@ -115,7 +113,7 @@ public sealed class ConsentComplianceTests
         var own = Require(teamId);
         _signed[userId] = new HashSet<Guid> { volunteers };
 
-        var progress = await _sut.GetConsentProgressAsync(userId, TestContext.Current.CancellationToken);
+        var progress = await _sut.GetConsentProgressAsync(userId);
 
         progress.RequiredCount.Should().Be(3);
         progress.MissingVersionIds.Should().BeEquivalentTo([coordinators, own]);

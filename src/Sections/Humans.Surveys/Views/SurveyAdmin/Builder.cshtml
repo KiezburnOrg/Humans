@@ -32,17 +32,25 @@
             @* No role gate: the builder only renders for a survey you may edit, so rehearsing
                it is yours too (SurveyOperation.Preview). *@
             <partial name="_SurveyPreviewMenu" model="@Model.Id!.Value" />
+            @if (!Model.IsDefinitionLocked)
+            {
+                <a asp-controller="SurveyAdmin" asp-action="Translate" asp-route-id="@Model.Id" class="btn btn-outline-secondary btn-sm">
+                    <i class="fa-solid fa-language me-1" aria-hidden="true"></i>@Localizer["Surveys_Translate_Title"]
+                </a>
+            }
             <span class="badge @(Model.Status == SurveyStatus.Open ? "bg-success" : Model.Status == SurveyStatus.Closed ? "bg-secondary" : Model.Status == SurveyStatus.PendingApproval ? "bg-info text-dark" : "bg-warning text-dark")">@Localizer.EnumDisplay(Model.Status)</span>
             @if (Model.CanSubmit)
             {
-                <form asp-controller="SurveyAdmin" asp-action="Submit" asp-route-id="@Model.Id" method="post" class="d-inline">
-                    @Html.AntiForgeryToken()
-                    <button type="submit" class="btn btn-outline-success btn-sm">@Localizer["Surveys_Admin_Index_SubmitForApproval"]</button>
-                </form>
+                @* Saves first, then the wording check page holds the real Submit. *@
+                <button type="submit" form="survey-builder-form" name="submitAction" value="save-check"
+                        class="btn btn-outline-success btn-sm">@Localizer["Surveys_Admin_Index_SubmitForApproval"]</button>
             }
-            @if (Model.ManagesEverySurvey
-                && Model.Status != SurveyStatus.Open && Model.Status != SurveyStatus.PendingApproval
-                && !(Model.Status == SurveyStatus.Closed && Model.IsAsociadoVote))
+            @if (Model.ManagesEverySurvey && Model.Status == SurveyStatus.Draft)
+            {
+                <button type="submit" form="survey-builder-form" name="submitAction" value="save-check"
+                        class="btn btn-success btn-sm">@Localizer["Surveys_Admin_Builder_Open"]</button>
+            }
+            else if (Model.ManagesEverySurvey && Model.Status == SurveyStatus.Closed && !Model.IsAsociadoVote)
             {
                 <form asp-controller="SurveyAdmin" asp-action="Open" asp-route-id="@Model.Id" method="post" class="d-inline">
                     @Html.AntiForgeryToken()
@@ -94,19 +102,6 @@
     <input type="hidden" asp-for="Status" />
     <fieldset class="border-0 p-0 m-0 w-100" disabled="@(Model.IsDefinitionLocked ? "disabled" : null)">
 
-    @* One culture is edited at a time; the badge counts fields still missing vs the default language. *@
-    <div class="d-flex flex-wrap align-items-center gap-1 mb-2" id="culture-tabs">
-        <span class="small text-muted me-1">@Localizer["Surveys_Admin_Builder_EditingLanguage"]</span>
-        @foreach (var c in CultureCatalog.SupportedCultureCodes)
-        {
-            <button type="button" data-culture="@c"
-                    class="btn btn-sm culture-tab @(c == Model.DefaultCulture ? "btn-primary" : "btn-outline-secondary")">
-                @c.ToDisplayLanguageName()
-                <span class="badge text-bg-warning missing-badge" style="display:none"></span>
-            </button>
-        }
-    </div>
-
     <div class="card mb-3">
         <div class="card-header py-2"><strong>@Localizer["Surveys_Admin_Builder_SurveySectionHeader"]</strong></div>
         <div class="card-body">
@@ -116,7 +111,7 @@
 
             <div class="row g-3 mt-1">
                 <div class="col-md-3">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_DefaultLanguage"]</label>
+                    <label asp-for="DefaultCulture" class="form-label small">@Localizer["Surveys_Admin_Builder_DefaultLanguage"]</label>
                     <select asp-for="DefaultCulture" class="form-select form-select-sm">
                         @* asp-for selects the matching option — no manual selected attribute. *@
                         @foreach (var c in CultureCatalog.SupportedCultureCodes)
@@ -126,12 +121,12 @@
                     </select>
                 </div>
                 <div class="col-md-3">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_OpensAt"]</label>
-                    <input type="datetime-local" name="OpensAt" value="@Model.OpensAtInput" class="form-control form-control-sm" />
+                    <label for="surveybuilder-opens-at" class="form-label small">@Localizer["Surveys_Admin_Builder_OpensAt"]</label>
+                    <input id="surveybuilder-opens-at" type="datetime-local" name="OpensAt" value="@Model.OpensAtInput" class="form-control form-control-sm" />
                 </div>
                 <div class="col-md-3">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_ClosesAt"]</label>
-                    <input type="datetime-local" name="ClosesAt" value="@Model.ClosesAtInput" class="form-control form-control-sm" />
+                    <label for="surveybuilder-closes-at" class="form-label small">@Localizer["Surveys_Admin_Builder_ClosesAt"]</label>
+                    <input id="surveybuilder-closes-at" type="datetime-local" name="ClosesAt" value="@Model.ClosesAtInput" class="form-control form-control-sm" />
                 </div>
                 <div class="col-md-3 align-self-end">
                     <div class="form-check">
@@ -139,6 +134,32 @@
                         <label class="form-check-label small" for="allowAnon">@Localizer["Surveys_Admin_Builder_AllowAnonymous"]</label>
                         <span asp-validation-for="AllowAnonymous" class="text-danger small"></span>
                     </div>
+                </div>
+            </div>
+
+            <div class="row g-3 mt-1">
+                <div class="col-md-6">
+                    <label for="surveybuilder-made-for" class="form-label small">@Localizer["Surveys_Admin_Builder_MadeFor"]</label>
+                    <select id="surveybuilder-made-for" name="MadeForId" class="form-select form-select-sm">
+                        @if (Model.OffersNoGroup)
+                        {
+                            <option value="" selected="@(Model.MadeForId is null ? "selected" : null)">@Localizer["Surveys_Admin_Builder_MadeForNone"]</option>
+                        }
+                        @foreach (var group in Model.MadeForChoices)
+                        {
+                            <option value="@group.Id" selected="@(Model.MadeForId == group.Id ? "selected" : null)">@group.Name</option>
+                        }
+                    </select>
+                    <div class="form-text">@Localizer["Surveys_Admin_Builder_MadeForHelp"]</div>
+                </div>
+                <div class="col-md-6 align-self-center">
+                    <div class="form-check">
+                        <input type="checkbox" class="form-check-input" id="shareResults" name="ShareResults" value="true"
+                               checked="@(Model.ShareResults ? "checked" : null)"
+                               disabled="@(Model.Status == SurveyStatus.Draft ? null : "disabled")" />
+                        <label class="form-check-label small" for="shareResults">@Localizer["Surveys_Admin_Builder_ShareResults"]</label>
+                    </div>
+                    <div class="form-text">@Localizer["Surveys_Admin_Builder_ShareResultsHelp"]</div>
                 </div>
             </div>
 
@@ -169,7 +190,7 @@
 
             <div class="row g-3 mt-1">
                 <div class="col-md-3">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_AudienceLabel"]</label>
+                    <label asp-for="AudienceType" class="form-label small">@Localizer["Surveys_Admin_Builder_AudienceLabel"]</label>
                     <select asp-for="AudienceType" class="form-select form-select-sm">
                         <option value="">@Localizer["Surveys_Admin_Builder_NoAudienceSelected"]</option>
                         @foreach (var a in Enum.GetValues<SurveyAudienceType>())
@@ -180,7 +201,7 @@
                     <div class="form-text">@Localizer["Surveys_Admin_Builder_AudienceHelp"]</div>
                 </div>
                 <div class="col-md-3" id="audience-team-field" style="@(Model.AudienceType == SurveyAudienceType.Team ? "" : "display:none")">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_TeamLabel"]</label>
+                    <label asp-for="AudienceTeamId" class="form-label small">@Localizer["Surveys_Admin_Builder_TeamLabel"]</label>
                     <select asp-for="AudienceTeamId" class="form-select form-select-sm">
                         <option value="">@Localizer["Surveys_Admin_Builder_ChooseTeam"]</option>
                         @foreach (var t in Model.Teams)
@@ -191,12 +212,12 @@
                     <span asp-validation-for="AudienceTeamId" class="text-danger small"></span>
                 </div>
                 <div class="col-md-2" id="logged-in-since-field" style="@(Model.AudienceType == SurveyAudienceType.LoggedInSince ? "" : "display:none")">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_LoggedInSinceLabel"]</label>
-                    <input type="date" name="AudienceLoggedInSince" value="@Model.AudienceLoggedInSinceInput" class="form-control form-control-sm" />
+                    <label for="surveybuilder-audience-logged-in-since" class="form-label small">@Localizer["Surveys_Admin_Builder_LoggedInSinceLabel"]</label>
+                    <input id="surveybuilder-audience-logged-in-since" type="date" name="AudienceLoggedInSince" value="@Model.AudienceLoggedInSinceInput" class="form-control form-control-sm" />
                     <span asp-validation-for="AudienceLoggedInSince" class="text-danger small"></span>
                 </div>
                 <div class="col-md-4">
-                    <label class="form-label small">@Localizer["Surveys_Admin_Builder_SlugLabel"]</label>
+                    <label asp-for="PublicSlug" class="form-label small">@Localizer["Surveys_Admin_Builder_SlugLabel"]</label>
                     <input type="text" asp-for="PublicSlug" class="form-control form-control-sm" placeholder="@Localizer["Surveys_Admin_Builder_SlugPlaceholder"]" />
                     <div class="form-text">
                         @Localizer["Surveys_Admin_Builder_SlugHelp"]
@@ -218,7 +239,7 @@
                 var invitationActiveCulture = ViewData["SurveyActiveCulture"] as string ?? CultureCatalog.DefaultCultureCode;
             }
             <div class="mb-2 survey-localized-field">
-                <label class="form-label small fw-semibold mb-1">@Localizer["Surveys_Admin_Builder_Field_EmailMessage"]</label>
+                <div class="form-label small fw-semibold mb-1">@Localizer["Surveys_Admin_Builder_Field_EmailMessage"]</div>
                 @foreach (var culture in CultureCatalog.SupportedCultureCodes)
                 {
                     Model.InvitationEmailMessage.TryGetValue(culture, out var invitationMessageValue);
@@ -268,10 +289,6 @@
     <div class="d-flex flex-column flex-md-row justify-content-between gap-3 mt-3">
         <button type="button" class="btn btn-outline-secondary btn-sm" id="add-question">@Localizer["Surveys_Admin_Builder_AddQuestion"]</button>
         <div class="d-flex flex-column flex-sm-row flex-wrap gap-2">
-            <button type="submit" name="submitAction" value="save-translate" class="btn btn-outline-primary"
-                    title="@Localizer["Surveys_Admin_Builder_SaveTranslateTitle"]">
-                @Localizer["Surveys_Admin_Builder_SaveTranslate"]
-            </button>
             @if (Model.ManagesEverySurvey)
             {
                 <button type="submit" name="submitAction" value="save-review" class="btn btn-outline-primary">
@@ -322,34 +339,12 @@
                                            '.survey-culture-field[data-culture="' + culture + '"] textarea');
             }
 
-            function updateMissingBadges() {
-                const src = defaultCulture.value;
-                const groups = Array.from(document.querySelectorAll('.survey-localized-field'));
-                document.querySelectorAll('.culture-tab').forEach(tab => {
-                    const badge = tab.querySelector('.missing-badge');
-                    const culture = tab.dataset.culture;
-                    if (culture === src) { badge.style.display = 'none'; return; }
-                    let missing = 0;
-                    groups.forEach(g => {
-                        const s = cultureInput(g, src);
-                        const t = cultureInput(g, culture);
-                        if (s && t && s.value.trim() && !t.value.trim()) missing++;
-                    });
-                    badge.textContent = missing;
-                    badge.style.display = missing ? '' : 'none';
-                });
-            }
-
-            document.querySelectorAll('.culture-tab').forEach(tab => tab.addEventListener('click', () => {
-                activeCulture = tab.dataset.culture;
-                document.querySelectorAll('.culture-tab').forEach(t => {
-                    t.classList.toggle('btn-primary', t === tab);
-                    t.classList.toggle('btn-outline-secondary', t !== tab);
-                });
+            // Authors write in the default language only; the other languages are filled on the Translate page.
+            defaultCulture.addEventListener('change', () => {
+                activeCulture = defaultCulture.value;
                 applyCulture();
                 refreshVisibleMarkdownEditors();
-                updateMissingBadges();
-            }));
+            });
 
             const audienceType = document.querySelector('select[name="AudienceType"]');
             const audienceTeamField = document.getElementById('audience-team-field');
@@ -738,18 +733,9 @@
                 else if (e.target.classList.contains('comment-options')) fillOptionSelect(e.target, e.target.closest('.question-card'));
             });
 
-            defaultCulture.addEventListener('change', updateMissingBadges);
-
-            let badgeTimer = null;
-            document.getElementById('survey-builder-form').addEventListener('input', function () {
-                clearTimeout(badgeTimer);
-                badgeTimer = setTimeout(updateMissingBadges, 500);
-            });
-
             questionCards().forEach(initCard);
             updateQuestionControls();
             applyCulture();
-            updateMissingBadges();
         })();
     </script>
 }

@@ -12,15 +12,14 @@ namespace Humans.Integration.Tests.Controllers;
 public class FinancePageRenderTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact(Timeout = 120000)]
-    public async Task The_finance_index_renders_and_links_to_every_finance_screen()
+    public async Task FinanceIndex_Renders_LinksEveryScreen()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Finance", ct);
+        var response = await Client.GetAsync("/Finance");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK, "GET /Finance must render");
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         foreach (var href in new[]
                  {
                      "/Finance/CashFlow",
@@ -36,15 +35,14 @@ public class FinancePageRenderTests(HumansTestDatabase database) : IntegrationTe
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_purchase_mirror_renders_unsynced_and_links_to_finance_attribution()
+    public async Task PurchaseMirror_Unsynced_LinksAttribution()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Holded/Purchases", ct);
+        var response = await Client.GetAsync("/Holded/Purchases");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK, "GET /Holded/Purchases must render");
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().Contain("No documents mirrored yet");
         html.Should().Contain("href=\"/Finance/HoldedUnmatched\"");
     }

@@ -12,7 +12,6 @@ public record UserTicketOrderSummary(
 public record UserTicketHoldings(
     int OrderCount,
     IReadOnlyList<UserTicketHoldingRow> Tickets,
-    bool HasCurrentEventTicket = false,
     int TicketCount = 0,
     Instant? PostEventHoldDate = null)
 {
@@ -25,10 +24,7 @@ public record UserTicketHoldings(
     public bool HasTicketAttendeeMatch => OrderCount > 0 || Tickets.Count > 0;
 }
 
-/// <summary>A gate scan keeps <paramref name="Status"/> at Valid; <paramref name="CheckedInAt"/> is what blocks sending a used ticket.</summary>
 public record UserTicketHoldingRow(
-    Guid AttendeeId,
     string AttendeeName,
     string? AttendeeEmail,
-    TicketAttendeeStatus Status,
-    Instant? CheckedInAt = null);
+    TicketAttendeeStatus Status);

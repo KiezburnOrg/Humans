@@ -17,7 +17,7 @@ The block below is generated. Do not edit it by hand; run
 ```mermaid
 graph LR
     Agent
-    AuditLog
+    Audit
     Auth
     Backdoor
     BoxOffice
@@ -29,8 +29,10 @@ graph LR
     CityPlanning
     Consent
     Containers
+    Cron
     Debug
     Development
+    Didit
     EarlyEntry
     Email
     Events
@@ -45,8 +47,10 @@ graph LR
     HiEvents
     Holded
     Issues
+    LLMs
     LowIncome
     MailerLite
+    MailingList
     Monitor
     Notifications
     Onboarding
@@ -54,6 +58,7 @@ graph LR
     Pleo
     Preapprovals
     Pretix
+    Problems
     Rideshare
     Roles
     Scanner
@@ -70,17 +75,19 @@ graph LR
     Tour
     Users
     Workgroups
-    Agent --> AuditLog
+    YoungAdult
+    Agent --> Audit
     Agent --> Auth
     Agent --> Consent
+    Agent --> Governance
     Agent --> Issues
+    Agent --> LLMs
     Agent --> Settings
     Agent --> Shifts
-    Agent -.-> Governance
     Agent -.-> Teams
     Agent -.-> Tickets
-    Auth -.-> Email
-    Auth -.-> Notifications
+    Auth --> Email
+    Auth --> Notifications
     Auth -.-> Teams
     Auth -.-> Users
     Backdoor --> Agent
@@ -89,254 +96,263 @@ graph LR
     Backdoor --> Expenses
     Backdoor --> Holded
     Backdoor --> Issues
-    Backdoor --> Permissions
+    Backdoor --> Notifications
     Backdoor --> Store
     Backdoor --> Surveys
     Backdoor --> Tasks
     Backdoor -.-> Finance
-    Backdoor -.-> Notifications
     Backdoor -.-> Teams
+    BoxOffice --> Stripe
     BoxOffice -.-> Tickets
-    Budget --> Issues
-    Budget --> Permissions
+    Budget --> Audit
+    Budget --> Auth
+    Budget --> Settings
     Budget -.-> Camps
     Budget -.-> Finance
     Budget -.-> Teams
     Budget -.-> Tickets
-    Calendar --> AuditLog
+    Calendar --> Audit
     Calendar -.-> Teams
-    Campaigns -.-> Email
-    Campaigns -.-> Notifications
+    Campaigns --> Auth
+    Campaigns --> Email
+    Campaigns --> Notifications
     Campaigns -.-> Teams
     Campaigns -.-> Tickets
     Campaigns -.-> Users
+    Camps --> Auth
     Camps --> EarlyEntry
+    Camps --> Email
     Camps --> Google
-    Camps --> Issues
+    Camps --> Notifications
     Camps --> Settings
     Camps --> Shifts
     Camps -.-> CityPlanning
-    Camps -.-> Email
-    Camps -.-> Notifications
     Camps -.-> Teams
     Camps -.-> Tickets
     Cantina --> Settings
     Cantina --> Shifts
+    CityPlanning --> Auth
     CityPlanning --> Containers
-    CityPlanning --> Issues
     CityPlanning --> Settings
     CityPlanning -.-> Camps
     CityPlanning -.-> Teams
     Consent --> Auth
-    Consent --> Issues
-    Consent -.-> Email
-    Consent -.-> Governance
-    Consent -.-> Notifications
+    Consent --> Email
+    Consent --> Notifications
     Consent -.-> Onboarding
     Consent -.-> Teams
     Consent -.-> Users
+    Containers --> Auth
     Containers --> Settings
     Containers -.-> Camps
     Containers -.-> CityPlanning
+    Containers -.-> Teams
+    Cron --> Auth
     Debug --> Consent
+    Debug --> Email
+    Debug --> Governance
     Debug --> Settings
     Debug --> Shifts
-    Debug -.-> Email
+    Debug -.-> Camps
+    Debug -.-> Teams
     Debug -.-> Tickets
     Development --> Auth
     Development --> Budget
     Development --> Consent
+    Development --> Email
+    Development --> Roles
     Development -.-> Camps
     Development -.-> CityPlanning
     Development -.-> Teams
+    Development -.-> Tickets
     Development -.-> Users
     Email --> Settings
     Email -.-> Users
+    Events --> Auth
     Events --> Calendar
     Events --> Camps
+    Events --> Email
     Events --> Settings
-    Events -.-> Email
-    Expenses --> AuditLog
+    Expenses --> Audit
     Expenses --> Auth
     Expenses --> Budget
+    Expenses --> Email
     Expenses --> Holded
-    Expenses --> Permissions
+    Expenses --> Notifications
     Expenses --> Preapprovals
-    Expenses -.-> Email
     Expenses -.-> Finance
     Expenses -.-> Teams
     Finance --> Budget
+    Finance --> Email
     Finance --> Expenses
     Finance --> Holded
     Finance --> Pleo
     Finance --> Settings
     Finance --> Stripe
-    Finance -.-> Email
     Finance -.-> Tickets
     Gate --> Auth
     Gate --> EarlyEntry
     Gate --> Settings
-    Gate --> Shifts
     Gate -.-> Tickets
     Gdpr -.-> Users
-    Google --> AuditLog
     Google --> Auth
-    Google --> Permissions
+    Google --> Email
+    Google --> Notifications
     Google --> Settings
-    Google -.-> Email
-    Google -.-> Notifications
     Google -.-> Teams
     Google -.-> Users
     Governance --> Auth
+    Governance --> Calendar
     Governance --> Consent
+    Governance --> Email
     Governance --> Google
-    Governance --> Issues
-    Governance --> Onboarding
-    Governance -.-> Email
-    Governance -.-> Notifications
+    Governance --> Notifications
     Governance -.-> Teams
+    Grants --> Auth
+    Grants --> Email
+    Grants --> Notifications
     Grants --> Settings
-    Grants -.-> Email
-    Grants -.-> Notifications
     Grants -.-> Users
     Guide --> Auth
     Guide -.-> Camps
     Guide -.-> Teams
     HiEvents --> Stripe
     HiEvents -.-> Tickets
+    Holded --> Audit
     Holded -.-> Finance
-    Issues --> AuditLog
+    Issues --> Audit
     Issues --> Auth
-    Issues -.-> Email
-    Issues -.-> Notifications
+    Issues --> Email
+    Issues --> Notifications
+    LLMs --> Auth
+    LLMs --> Settings
+    LowIncome --> Auth
     LowIncome --> Grants
-    MailerLite --> Shifts
-    MailerLite -.-> Email
-    MailerLite -.-> Tickets
+    MailerLite --> Auth
+    MailerLite --> Email
+    MailerLite --> MailingList
     MailerLite -.-> Users
+    MailingList --> Email
+    MailingList --> Shifts
+    MailingList -.-> Tickets
     Monitor --> Google
     Monitor --> Settings
-    Notifications --> Auth
-    Notifications -.-> Email
+    Notifications --> Email
+    Onboarding --> Auth
     Onboarding --> Consent
-    Onboarding --> Issues
+    Onboarding --> Email
+    Onboarding --> Governance
+    Onboarding --> Notifications
     Onboarding --> Settings
     Onboarding --> Shifts
-    Onboarding -.-> Email
-    Onboarding -.-> Governance
-    Onboarding -.-> Notifications
     Onboarding -.-> Teams
     Onboarding -.-> Users
     Permissions --> Auth
     Pleo -.-> Finance
-    Preapprovals -.-> Email
+    Preapprovals --> Auth
+    Preapprovals --> Email
+    Preapprovals --> Notifications
     Preapprovals -.-> Finance
-    Preapprovals -.-> Notifications
     Pretix --> Stripe
     Pretix -.-> Tickets
+    Rideshare --> Auth
+    Rideshare --> Notifications
     Rideshare --> Settings
-    Rideshare -.-> Notifications
     Roles --> Auth
-    Roles --> Permissions
-    Roles -.-> Teams
     Scanner --> Calendar
     Scanner --> Consent
     Scanner --> EarlyEntry
     Scanner --> Events
-    Scanner --> Issues
     Scanner --> Settings
     Scanner --> Tickets
     Shifts --> Auth
     Shifts --> Calendar
     Shifts --> Consent
     Shifts --> EarlyEntry
-    Shifts --> Issues
-    Shifts --> Permissions
+    Shifts --> Email
+    Shifts --> Google
+    Shifts --> Notifications
+    Shifts --> Roles
     Shifts --> Settings
     Shifts --> Teams
     Shifts -.-> Camps
-    Shifts -.-> Email
-    Shifts -.-> Notifications
     Shifts -.-> Onboarding
     Shifts -.-> Tickets
-    Store --> AuditLog
+    Store --> Audit
+    Store --> Auth
     Store --> Budget
     Store --> Holded
-    Store --> Permissions
     Store --> Settings
     Store --> Stripe
     Store -.-> Camps
     Store -.-> Finance
     Store -.-> Teams
     Stripe -.-> Finance
+    Surveys --> Auth
+    Surveys --> Email
     Surveys --> Google
+    Surveys --> Governance
+    Surveys --> LLMs
     Surveys --> Shifts
-    Surveys -.-> Email
-    Surveys -.-> Governance
     Surveys -.-> Teams
     Surveys -.-> Tickets
-    Tasks --> Permissions
+    Tasks --> Auth
+    Tasks --> Email
+    Tasks --> Notifications
     Tasks --> Settings
-    Tasks -.-> Email
     Tasks -.-> Teams
-    Teams --> AuditLog
+    Teams --> Audit
     Teams --> Auth
     Teams --> Consent
     Teams --> EarlyEntry
+    Teams --> Email
     Teams --> Google
-    Teams --> Issues
-    Teams --> Permissions
+    Teams --> Notifications
     Teams --> Roles
     Teams --> Settings
     Teams -.-> Camps
-    Teams -.-> Email
-    Teams -.-> Governance
-    Teams -.-> Notifications
     Teams -.-> Tickets
     TicketTailor --> Tickets
-    Tickets --> AuditLog
+    Tickets --> Audit
     Tickets --> Auth
-    Tickets --> Budget
     Tickets --> Campaigns
     Tickets --> EarlyEntry
+    Tickets --> Email
     Tickets --> Gate
+    Tickets --> Governance
     Tickets --> Grants
-    Tickets --> Issues
     Tickets --> Settings
-    Tickets --> Stripe
     Tickets -.-> Camps
-    Tickets -.-> Email
     Tickets -.-> Finance
-    Tickets -.-> Governance
-    Tickets -.-> Notifications
     Tickets -.-> Teams
     Tickets -.-> Users
-    Users --> AuditLog
+    Users --> Audit
     Users --> Auth
     Users --> Cantina
     Users --> Consent
+    Users --> Email
     Users --> Gdpr
     Users --> Google
-    Users --> Issues
+    Users --> Notifications
     Users --> Shifts
     Users -.-> Camps
-    Users -.-> Email
-    Users -.-> Governance
-    Users -.-> Notifications
     Users -.-> Onboarding
     Users -.-> Teams
     Users -.-> Tickets
     Workgroups --> Auth
     Workgroups --> Calendar
+    Workgroups --> Email
     Workgroups --> Google
     Workgroups --> Holded
+    Workgroups --> Notifications
+    Workgroups --> Problems
     Workgroups --> Settings
     Workgroups --> Surveys
-    Workgroups -.-> Email
     Workgroups -.-> Finance
-    Workgroups -.-> Governance
-    Workgroups -.-> Notifications
-    Workgroups -.-> Teams
+    YoungAdult --> Didit
+    YoungAdult --> Grants
+    YoungAdult --> Settings
+    YoungAdult -.-> Tickets
 ```
 
 <!-- END GENERATED -->

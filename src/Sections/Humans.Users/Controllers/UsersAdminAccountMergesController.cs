@@ -1,5 +1,5 @@
 using Humans.Users.Models;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Controllers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -29,12 +29,12 @@ internal sealed class UsersAdminAccountMergesController(
 
     /// <summary><paramref name="a"/> and <paramref name="b"/> put a pair picked by hand at the top.</summary>
     [HttpGet("")]
-    public async Task<IActionResult> Index(Guid? a, Guid? b, CancellationToken ct)
+    public async Task<IActionResult> Index(Guid? a, Guid? b)
     {
-        var groups = await duplicateService.DetectDuplicatesAsync(ct);
+        var groups = await duplicateService.DetectDuplicatesAsync();
 
         // Raw: the already-merged test reads a tombstone's own MergedToUserId, which the resolving read hides.
-        var infos = (await _userService.GetAllRawUserInfosAsync(ct)).ToDictionary(u => u.Id);
+        var infos = (await _userService.GetAllRawUserInfosAsync()).ToDictionary(u => u.Id);
 
         // Only when this pair merged into each other, not into an unrelated account.
         bool MergedIntoEachOther(Guid x, Guid y) =>
@@ -70,22 +70,22 @@ internal sealed class UsersAdminAccountMergesController(
         }
 
         var merges = await auditViewer.GetFilteredAsync(
-            AuditSubjectTypes.User, entityId: null, userId: null,
+            AuditSubjectTypes.User, subjectId: null, userId: null,
             actions: [UsersAuditActions.AccountMergeAccepted.Name, UsersAuditActions.AccountMergeFailed.Name],
-            limit: RecentMergeCount, ct: ct);
+            limit: RecentMergeCount);
 
         return View(new AccountMergeQueueViewModel
         {
             Rows = rows,
             Recent = merges
-                .Where(e => e.RelatedEntityId.HasValue)
+                .Where(e => e.TargetId.HasValue)
                 .OrderByDescending(e => e.OccurredAt)
                 .Select(e => new RecentMergeRow(
                     e.OccurredAt,
-                    KeptUserId: e.RelatedEntityId!.Value,
-                    MergedAwayUserId: e.EntityId,
+                    KeptUserId: e.TargetId!.Value,
+                    MergedAwayUserId: e.SubjectId,
                     // The account holder is one of the two accounts.
-                    By: e.ActorUserId == e.EntityId || e.ActorUserId == e.RelatedEntityId ? null : e.ActorUserId,
+                    By: e.ActorUserId == e.SubjectId || e.ActorUserId == e.TargetId ? null : e.ActorUserId,
                     Failed: string.Equals(e.Action.Name, UsersAuditActions.AccountMergeFailed.Name, StringComparison.Ordinal),
                     e.Description))
                 .ToList()
@@ -94,15 +94,12 @@ internal sealed class UsersAdminAccountMergesController(
 
     [HttpPost("Merge")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Merge(Guid survivorUserId, Guid archivedUserId, string? notes, CancellationToken ct)
+    public async Task<IActionResult> Merge(Guid survivorUserId, Guid archivedUserId, string? notes)
     {
-        var (error, admin) = await RequireCurrentUserAsync(ct);
-        if (error is not null) return error;
-
-        var result = await mergeService.MergeAsync(survivorUserId, archivedUserId, admin.Id, notes, null, ct);
+        var result = await mergeService.AdminMergeAsync(survivorUserId, archivedUserId, notes);
         if (result.Refusal is { } refusal)
         {
-            logger.LogWarning("Merge refused for {Survivor} <- {Archived} by {AdminId}: {Reason}", survivorUserId, archivedUserId, admin.Id, refusal);
+            logger.LogWarning("Merge refused for {Survivor} <- {Archived} by {AdminId}: {Reason}", survivorUserId, archivedUserId, GetCurrentUserId(), refusal);
             SetError($"Merge failed: {refusal}");
         }
         else
@@ -117,8 +114,8 @@ internal sealed class UsersAdminAccountMergesController(
         Email = user.Email,
         PreferredLanguage = user.PreferredLanguage,
         MembershipStatus = user.IsSuspended ? "Suspended" : user.State == UserState.Active ? "Active" : "Pending",
-        LastSignIn = user.LastSignInAt?.ToDateTimeUtc(),
-        MemberSince = user.CreatedAt.ToDateTimeUtc(),
+        LastSignIn = user.LastSignInAt,
+        MemberSince = user.CreatedAt,
         HasProfile = user.Profile is not null
     };
 
@@ -126,7 +123,6 @@ internal sealed class UsersAdminAccountMergesController(
     {
         UserId = account.UserId,
         Email = account.Email,
-        MembershipTier = account.MembershipTier,
         MembershipStatus = account.MembershipStatus,
         LastSignIn = account.LastSignIn,
         MemberSince = account.CreatedAt,

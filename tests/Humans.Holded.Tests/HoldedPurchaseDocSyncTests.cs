@@ -2,7 +2,6 @@ using AwesomeAssertions;
 using Humans.Holded.Contracts;
 using Humans.Holded.Data;
 using Humans.Holded.Services;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NodaTime;
@@ -25,9 +24,7 @@ public sealed class HoldedPurchaseDocSyncTests
 
     public HoldedPurchaseDocSyncTests()
     {
-        var options = new DbContextOptionsBuilder<HoldedDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<HoldedDbContext>();
         var callLog = Substitute.For<IHoldedCallLog>();
         callLog.DrainAll().Returns([]);
         _service = new Service(new Repository(new TestDbContextFactory<HoldedDbContext>(options)), _client, callLog,
@@ -35,8 +32,6 @@ public sealed class HoldedPurchaseDocSyncTests
         _client.GetPurchaseDocumentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(ci => Full($"notes {ci.Arg<string>()}"));
     }
-
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static HoldedPurchaseDocListItemDto Listed(string id, int day = 1, bool? draft = false) => new()
     {
@@ -60,7 +55,7 @@ public sealed class HoldedPurchaseDocSyncTests
         _client.ListPurchaseDocumentsAsync(Arg.Any<CancellationToken>()).Returns(docs);
 
     [HumansFact]
-    public async Task Sync_StoresTheDocsRaw_AndAnAbsentDraftFlagIsNotApproved()
+    public async Task Sync_AbsentDraftFlag_IsNotApproved()
     {
         StubList(
             Listed("a") with
@@ -71,9 +66,9 @@ public sealed class HoldedPurchaseDocSyncTests
             },
             Listed("b", draft: null) with { Description = "   " });
 
-        (await _service.SyncPurchaseDocumentsAsync(Ct)).Should().BeTrue();
+        (await _service.SyncPurchaseDocumentsAsync()).Should().BeTrue();
 
-        var mirror = await _service.GetPurchaseDocumentsAsync(Ct);
+        var mirror = await _service.GetPurchaseDocumentsAsync();
         mirror.LastSyncAt.Should().Be(FixedNow);
         mirror.LastCount.Should().Be(2);
         var a = mirror.Docs.Single(d => string.Equals(d.Id, "a", StringComparison.Ordinal));
@@ -81,6 +76,7 @@ public sealed class HoldedPurchaseDocSyncTests
         a.Description.Should().Be("ER: Train");
         a.Tags.Should().Equal("comms", "ops");
         a.BookedAccountId.Should().Be("acc-1");
+        a.Total.Should().Be(121m);
         a.PaymentsPending.Should().Be(121m);
         a.Date.Should().Be(new LocalDate(2026, 4, 1));
         a.HoldedUrl.Should().Be("https://app.holded.com/expenses/list#open:purchase-a");
@@ -91,17 +87,17 @@ public sealed class HoldedPurchaseDocSyncTests
     }
 
     [HumansFact]
-    public async Task Sync_FetchesNotesOnce_AndAResyncKeepsThem_WhileADroppedDocLeaves()
+    public async Task Sync_Resync_KeepsFetchedNotes()
     {
         StubList(Listed("a"), Listed("gone"));
-        await _service.SyncPurchaseDocumentsAsync(Ct);
+        await _service.SyncPurchaseDocumentsAsync();
         StubList(Listed("a"));
         _client.ClearReceivedCalls();
 
-        await _service.SyncPurchaseDocumentsAsync(Ct);
+        await _service.SyncPurchaseDocumentsAsync();
 
         await _client.DidNotReceive().GetPurchaseDocumentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        var mirror = await _service.GetPurchaseDocumentsAsync(Ct);
+        var mirror = await _service.GetPurchaseDocumentsAsync();
         mirror.Docs.Should().ContainSingle().Which.Notes.Should().Be("notes a");
     }
 
@@ -112,38 +108,38 @@ public sealed class HoldedPurchaseDocSyncTests
             .Concat(Enumerable.Range(1, 28).Select(day => Listed($"e{day}", day)))
             .ToArray());
 
-        await _service.SyncPurchaseDocumentsAsync(Ct);
+        await _service.SyncPurchaseDocumentsAsync();
 
         await _client.Received(50).GetPurchaseDocumentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        var unfetched = (await _service.GetPurchaseDocumentsAsync(Ct)).Docs.Where(d => d.Notes is null).ToList();
+        var unfetched = (await _service.GetPurchaseDocumentsAsync()).Docs.Where(d => d.Notes is null).ToList();
         unfetched.Should().HaveCount(6).And.OnlyContain(d => d.Date.Day <= 3);
     }
 
     [HumansFact]
-    public async Task Sync_TransientNotesFailure_StopsFetching_AndTheSyncSucceeds()
+    public async Task Sync_TransientNotesFailure_StillSucceeds()
     {
         StubList(Listed("a", 2), Listed("b"));
         _client.GetPurchaseDocumentAsync("a", Arg.Any<CancellationToken>())
             .ThrowsAsync(new HoldedTransientException("timeout"));
 
-        (await _service.SyncPurchaseDocumentsAsync(Ct)).Should().BeTrue();
+        (await _service.SyncPurchaseDocumentsAsync()).Should().BeTrue();
 
         await _client.Received(1).GetPurchaseDocumentAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        (await _service.GetPurchaseDocumentsAsync(Ct)).Docs.Should().OnlyContain(d => d.Notes == null);
+        (await _service.GetPurchaseDocumentsAsync()).Docs.Should().OnlyContain(d => d.Notes == null);
     }
 
     [HumansFact]
-    public async Task Sync_FailedList_RecordsTheError_AndKeepsTheLastGoodMirror()
+    public async Task Sync_ListFails_KeepsLastGoodMirror()
     {
         StubList(Listed("a"));
-        await _service.SyncPurchaseDocumentsAsync(Ct);
+        await _service.SyncPurchaseDocumentsAsync();
         _client.ListPurchaseDocumentsAsync(Arg.Any<CancellationToken>())
             .ThrowsAsync(new HoldedTransientException("holded down"));
 
-        var sync = () => _service.SyncPurchaseDocumentsAsync(Ct);
+        var sync = () => _service.SyncPurchaseDocumentsAsync();
 
         await sync.Should().ThrowAsync<HoldedTransientException>();
-        var mirror = await _service.GetPurchaseDocumentsAsync(Ct);
+        var mirror = await _service.GetPurchaseDocumentsAsync();
         mirror.Status.Should().Be("Error");
         mirror.LastError.Should().Contain("holded down");
         mirror.LastSyncAt.Should().Be(FixedNow);
@@ -151,19 +147,19 @@ public sealed class HoldedPurchaseDocSyncTests
     }
 
     [HumansFact]
-    public async Task ContactSync_ReadFailureKeepsThePreviousMirrorAndRecordsAnError()
+    public async Task ContactSync_ReadFails_KeepsPreviousMirror()
     {
         _client.ListContactsAsync(Arg.Any<CancellationToken>()).Returns(
             [new HoldedContactDto { Id = "retained", Name = "Ana", SupplierAccountNum = 40000004 }]);
-        await _service.SyncContactsAsync(Ct);
+        await _service.SyncContactsAsync();
         var failure = new HoldedPermanentException("Holded contacts contain an unreadable contact.");
         _client.ListContactsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
 
-        var action = () => _service.SyncContactsAsync(Ct);
+        var action = () => _service.SyncContactsAsync();
         (await action.Should().ThrowAsync<HoldedPermanentException>()).Which.Should().BeSameAs(failure);
 
-        var mirror = await _service.GetContactsAsync(Ct);
-        var state = (await _service.GetSummaryAsync(Ct)).SyncStates.Single(s =>
+        var mirror = await _service.GetContactsAsync();
+        var state = (await _service.GetSummaryAsync()).SyncStates.Single(s =>
             string.Equals(s.Kind, "Contacts", StringComparison.Ordinal));
         state.Status.Should().Be("Error");
         state.LastError.Should().Contain("unreadable contact");
@@ -173,18 +169,18 @@ public sealed class HoldedPurchaseDocSyncTests
     }
 
     [HumansFact]
-    public async Task ContactSync_ReplacesTheMirror_WhichIsNullUntilTheFirstSync()
+    public async Task ContactSync_FirstSync_ReplacesNullMirror()
     {
-        (await _service.GetContactsAsync(Ct)).LastSyncAt.Should().BeNull();
+        (await _service.GetContactsAsync()).LastSyncAt.Should().BeNull();
         _client.ListContactsAsync(Arg.Any<CancellationToken>()).Returns(
             [new HoldedContactDto { Id = "c1", Name = "Ana", SupplierAccountNum = 40000004, Iban = "ES79" }],
             [new HoldedContactDto { Id = "c2", Name = "Ben" }]);
 
-        (await _service.SyncContactsAsync(Ct)).Should().BeTrue();
-        (await _service.GetContactsAsync(Ct)).Contacts.Should().ContainSingle()
+        (await _service.SyncContactsAsync()).Should().BeTrue();
+        (await _service.GetContactsAsync()).Contacts.Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new { Id = "c1", Name = "Ana", SupplierAccountNum = 40000004, Iban = "ES79" });
 
-        (await _service.SyncContactsAsync(Ct)).Should().BeTrue();
-        (await _service.GetContactsAsync(Ct)).Contacts.Should().ContainSingle().Which.Id.Should().Be("c2");
+        (await _service.SyncContactsAsync()).Should().BeTrue();
+        (await _service.GetContactsAsync()).Contacts.Should().ContainSingle().Which.Id.Should().Be("c2");
     }
 }

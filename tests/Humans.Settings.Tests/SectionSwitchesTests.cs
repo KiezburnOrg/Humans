@@ -171,8 +171,8 @@ public sealed class SectionSwitchesTests
         var sut = BuildSut();
 
         await sut.GetSwitchedOffAsync(ct);
-        (await sut.GetActiveEventNameAsync(ct)).Should().Be("Kiez Burn 2027");
-        (await sut.GetActiveEventNameAsync(ct)).Should().Be("Kiez Burn 2027");
+        (await sut.GetActiveEventNameAsync()).Should().Be("Kiez Burn 2027");
+        (await sut.GetActiveEventNameAsync()).Should().Be("Kiez Burn 2027");
 
         _settings.Received(1).GetActiveEventSettings();
     }
@@ -180,26 +180,24 @@ public sealed class SectionSwitchesTests
     [HumansFact]
     public async Task AnEventSettingsWrite_FlushesTheName()
     {
-        var ct = TestContext.Current.CancellationToken;
         _settings.GetActiveEventSettings()
             .Returns(Event(), Event() with { EventName = "Renamed" });
         var sut = BuildSut();
-        (await sut.GetActiveEventNameAsync(ct)).Should().Be("Kiez Burn 2027");
+        (await sut.GetActiveEventNameAsync()).Should().Be("Kiez Burn 2027");
 
         sut.EventSettingsChanged(Guid.NewGuid());
 
-        (await sut.GetActiveEventNameAsync(ct)).Should().Be("Renamed");
+        (await sut.GetActiveEventNameAsync()).Should().Be("Renamed");
     }
 
     [HumansFact]
     public async Task NoActiveEvent_CachesNoName()
     {
-        var ct = TestContext.Current.CancellationToken;
         _settings.GetActiveEventSettings().Returns((EventSettingsInfo?)null);
         var sut = BuildSut();
 
-        (await sut.GetActiveEventNameAsync(ct)).Should().BeNull();
-        (await sut.GetActiveEventNameAsync(ct)).Should().BeNull();
+        (await sut.GetActiveEventNameAsync()).Should().BeNull();
+        (await sut.GetActiveEventNameAsync()).Should().BeNull();
 
         _settings.Received(1).GetActiveEventSettings();
     }
@@ -207,13 +205,12 @@ public sealed class SectionSwitchesTests
     [HumansFact]
     public async Task FailedRead_NameIsNotCached()
     {
-        var ct = TestContext.Current.CancellationToken;
         _settings.GetActiveEventSettings()
             .Returns<EventSettingsInfo?>(_ => throw new IOException("database down"), _ => Event());
         var sut = BuildSut();
 
-        (await sut.GetActiveEventNameAsync(ct)).Should().BeNull();
-        (await sut.GetActiveEventNameAsync(ct)).Should().Be("Kiez Burn 2027");
+        (await sut.GetActiveEventNameAsync()).Should().BeNull();
+        (await sut.GetActiveEventNameAsync()).Should().Be("Kiez Burn 2027");
     }
 
     [HumansFact]

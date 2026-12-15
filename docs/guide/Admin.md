@@ -12,7 +12,7 @@
   src/Sections/Humans.Users/Controllers/UsersAdminController.cs
   src/Sections/Humans.Consent/Controllers/AdminLegalDocumentsController.cs
   src/Sections/Humans.Notifications/Controllers/NotificationsController.cs
-  src/Sections/Humans.AuditLog/Services/**
+  src/Sections/Humans.Audit/Services/**
   src/Sections/Humans.Notifications/Services/**
   src/Sections/Humans.Users/Services/AccountMergeService.cs
   src/Sections/Humans.Users/Services/DuplicateAccountService.cs
@@ -28,26 +28,23 @@
 
 ## What this section is for
 
-The Admin section is the global control panel: managing humans (suspending, rejecting, assigning roles, purging in non-production), configuring Google sync, reading the audit log, triaging the notification inbox, and running technical operations like configuration review, in-memory logs, database version, cache and query stats, and Hangfire lock cleanup.
+The Admin section is the global control panel: managing humans (suspending, rejecting, assigning roles, purging in non-production), configuring Google sync, reading the audit log, triaging the notification inbox, and running technical operations like configuration review, in-memory logs, database version, and cache and query stats.
 
 Admin is layered. **UsersAdmin** does human management — the list, detail, role assignments, suspend/unsuspend, reject, and workspace-account provisioning. **Board** reads the same list and detail pages but changes nothing there. **Admin** is the superset and additionally owns technical operations, sync settings, and duplicate-account resolution; Board can open the technical pages read-only. Domain admins like Teams Admin, Camps Admin, and Tickets Admin are separate roles covered in their own section guides.
 
-![TODO: screenshot — Admin dashboard home showing the stat tile strip and sync status]
-
 ## Key pages at a glance
 
-- `/Admin` — the admin dashboard: stat tiles contributed by each section (users, teams, shift coverage, audit events, emails, store orders, expense reports, and more) plus live online-now/active-in-the-last-hour/24h counts, wrapped in the admin shell, with a left sidebar listing one row per section, A to Z (Audit, Barrios, Budget, Debug, Events, Google, Governance, Issues, Onboarding, Shifts, Store, Tickets, Users and more); each section's pages show as tabs above the breadcrumb, which reads *Section / Page / Subpage*. Reachable by any admin-shaped role; each tile and sidebar item appears only if you're authorized for it.
+- `/Admin` opens Operations. The dashboard and alphabetical sidebar reflect your roles. Pick a section in the sidebar to see its pages as tabs.
 - `/Users/Admin` — humans list (Board, UsersAdmin, Admin); filter by `UserState` with values like `?filter=bare`, `?filter=active`, `?filter=suspended`, `?filter=rejected`, and `?filter=deleting`.
 - `/Users/Admin/{id}` — per-human detail, with suspend, unsuspend, reject, add role, and end role.
 - `/Email/Admin/{id}/Outbox` — per-human email outbox.
-- `/AuditLog` — global audit log, filterable and paginated.
+- `/Audit` — global audit log, filterable and paginated.
 - `/Notifications` — your notification inbox.
 - `/Settings#google-sync` — per-service sync mode (Admin only), a tab on the Settings page.
 - `/Debug/Configuration`, `/Debug/Logs`, `/Debug/HttpErrors`, `/Debug/Database`, `/Debug/DbStats`, `/Debug/CacheStats`, `/Debug/DbVersion` — technical diagnostics.
-- `/Debug/Maintenance/ClearHangfireLocks` — clear stuck job locks (Admin only; requires restart).
 - `/Users/Admin/AccountMerges` — the unified duplicate-detection + merge-request queue.
 - `/Users/Admin/{id}/Purge` — permanent delete, disabled in production.
-- `/hangfire` — Hangfire dashboard; Board can look, only Admin can act.
+- `/Cron` — scheduled jobs and their runs; Board can look, only Admin can run one.
 
 ## As a Volunteer
 
@@ -61,21 +58,25 @@ The Coordinator role does not include global admin access; the domain-specific a
 
 ### Work the dashboard
 
-Open `/Admin` for the dashboard. The stat tiles — users, teams, shift coverage, audit events, and more, plus live online-now / active-1h / active-24h counts — give you a fast read on what's going on. Each tile is contributed by its own section and only shows if you're authorized for it. The left sidebar lists every section you have an admin tool in, alphabetically; pick one and its pages appear as tabs. What you see is scoped to your roles: an Admin sees everything; a Board member sees most sections, read-only apart from the Board's own decisions; a domain admin sees just their own area.
+Open `/Admin` to see how many signed-in people used Humans in the last five minutes, hour and day. Refresh for new counts. They start over when the app restarts.
+
+Each section pairs a current figure with the tools to investigate it. Use **Coverage** to investigate unfilled shifts or **Find an order** to help a ticket holder. The Humans row shows active profiles and new accounts. Admins can check email sends over the last day and open **Outbox** to investigate a pause or backlog. An unavailable figure means the read failed. Its tools remain accessible.
+
+**Queues** links straight to tabs with work waiting. **More statistics** expands totals and breakdowns such as sign-in methods and preferred languages.
 
 ### Manage humans
 
 Open `/Users/Admin`. Search by name or email, filter by `UserState` (`bare`, `active`, `suspended`, `rejected`, `deleting`, `merged`, or `deleted`) or by sync state (`googlerejected` — humans whose Google Workspace email has been permanently rejected by the sync), and click through to a human's detail page. From there you can:
 
-- **Reject** a signup. Audited, and the human is notified. (There is no "approve volunteer" action — app access is automatic once the human enters their legal name (`UserState == Active`); Volunteers-team / Google Workspace provisioning follows from name + consents via the scheduled sync.)
+- **Reject** a signup. The action is audited and the human is notified. See [Onboarding](Onboarding.md) for the separate app access and team sync steps.
 - **Suspend** or **Unsuspend**. Suspension requires a note; it revokes Google Workspace access on the next sync and ends current memberships. Unsuspension clears the flag and re-queues access.
-- **Add role** or **End role**. Role assignments are temporal — valid-from plus optional valid-to — and every change is audited. **Admin** can assign any role. **UsersAdmin** can assign any role **except** Admin. Board sees the roster but assigns nothing. The first Admin must be seeded directly in the database.
+- **Add role** or **End role** on the human’s detail page. Each assignment has a start date and an optional end date. Admin and UsersAdmin manage ordinary roles. Only Admin can grant or end Admin. Manage Board seats on `/Governance/Board`. Board alone can read the roster.
 
 Suspend, unsuspend, reject, and role changes are for UsersAdmin and Admin; Board sees the page without those buttons. Every human-admin action writes an audit entry with your user as the actor.
 
 ### Read the audit log
 
-`/AuditLog` shows every audit entry — role changes, suspensions, team join decisions, Google sync events, tier application decisions, anomalous Drive permission changes, workspace-account lifecycle, and more. Filter buttons scope to Anomalous Permissions, Access Granted/Revoked, Suspensions, and Roles. The log is **append-only** — database triggers prevent update and delete — and deleted humans show as "Deleted User" rather than disappearing from the trail. Per-human and per-resource audit views are also linked from the human and resource detail pages.
+`/Audit` shows every audit entry — role changes, suspensions, team join decisions, Google sync events, tier application decisions, anomalous Drive permission changes, workspace-account lifecycle, and more. Filter buttons scope to Anomalous Permissions, Access Granted/Revoked, Suspensions, and Roles. The log is **append-only** — database triggers prevent update and delete — except for entries marked **temporary**, which are deleted once older than the retention period set on `/Settings#retention`; `/Audit/Actions` lists which actions are kept forever and which are temporary. Deleted humans show as "Deleted User" rather than disappearing from the trail. Per-human and per-resource audit views are also linked from the human and resource detail pages.
 
 ### Triage the notification inbox
 
@@ -91,16 +92,15 @@ See [Google](Google.md) for the full Google surface.
 
 ### Run technical operations
 
-Board can open these pages and read them; every action on them is **Admin only**.
+Board can read technical pages. Admin manages system settings. Personal connections and keys have their own permissions.
 
 - **Configuration** (`/Debug/Configuration`) lists every auto-discovered setting, classified as critical, recommended, or optional, with sensitive values masked.
-- **API keys** (`/Backdoor`) allocates, rotates and revokes the personal keys that open the `/api/backdoor/*` machine APIs — the log, agent-transcript, issue and survey surfaces. A key goes to one human, authenticates as them, reaches only what they can reach, and is shown in plaintext exactly once. Anyone a Backdoor scope admits makes their own keys there (today that is Admin and Board); keys below Admin and Board expire after 30 days. Board sees every key; only Admin allocates, rotates and revokes someone else's.
+- **Connections** (`/Backdoor`) shows the actions available to you. Permission to sign in to a connected app is separate from permission to create a key. If eligible, manage your own keys here. Copy a new key when it appears, as its value is shown only once. Board can inspect key details. Only Admin can manage someone else’s keys.
 - **Logs** (`/Debug/Logs`) shows recent in-memory Serilog entries for quick triage without shelling in.
 - **HTTP errors** (`/Debug/HttpErrors`) shows recent HTTP error responses for quick diagnosis.
 - **Database** (`/Debug/Database`) shows the database server's version, size, connections and settings, plus per-table row counts, sizes and activity and per-index size and scans.
 - **DbStats**, **CacheStats**, **DbVersion** report query statistics, cache hit/miss rates, and applied and pending EF migrations.
-- **ClearHangfireLocks** removes stuck background-job locks; the app must be restarted afterwards to re-register recurring jobs.
-- **Hangfire dashboard** (`/hangfire`) opens for Board and Admin; only Admin can re-queue or otherwise change jobs.
+- **Cron** (`/Cron`) opens for Board and Admin; only Admin can run a job now.
 
 ### Resolve duplicate accounts
 

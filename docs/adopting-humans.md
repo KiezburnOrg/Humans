@@ -12,7 +12,7 @@ Three things to know before you start:
 - **It is licensed AGPL-3.0** (see `LICENSE` at the repo root). You are free to run and change it. If you run a modified version for people over a network, the AGPL requires you to offer those people your source code. A public fork covers that nicely.
 - **It is deliberately simple to host.** One server, one database, no cluster. The design idea in `AGENTS.md` is "small scale, simple systems": a burn has a small user base, so Humans loads its data into memory instead of doing clever database work. That choice explains most of the hosting advice below.
 
-Under the hood it is .NET 10 and ASP.NET Core, with PostgreSQL, EF Core for the database, and Hangfire for background jobs.
+Under the hood it is .NET 10 and ASP.NET Core, with PostgreSQL, EF Core for the database, and its own Cron section for background jobs.
 
 One repo word you will see everywhere: a **section**. A section is one self-contained slice of the app (Teams, Shifts, Camps and so on) that owns its own database tables, logic and pages. They live under `src/Sections/Humans.<Section>`, and `ls src/Sections` shows them all. Each one has a document describing its rules at `src/Sections/Humans.<Section>/Docs/<Section>.md`. When this guide says "module", it means a section or a small group of them.
 
@@ -93,7 +93,7 @@ This is the only time you should ever edit the database by hand. From here on, e
 Two places tell you whether the install is healthy:
 
 - `/Debug/Configuration` (visible to Board and Admin) lists every setting the running app reads and whether it is set. It is the best sanity check after a first boot.
-- `/health/live` tells you whether the app is up. `/health` gives a fuller report that includes outside services such as GitHub and your mail server, and `/health/ready` is the readiness check. Both of those say unhealthy until every setting the app marks as critical is filled in. That includes the Google Maps key and the GitHub token, even though the app runs without them. There are also `/metrics` for Prometheus (a monitoring tool), `/api/version`, and the background job dashboard at `/hangfire` (Admin, and read-only for Board). The health, metrics and version addresses answer without a sign-in, so keep them behind your reverse proxy if you would rather they were private.
+- `/health/live` tells you whether the app is up. `/health` gives a fuller report that includes outside services such as GitHub and your mail server, and `/health/ready` is the readiness check. Both of those say unhealthy until every setting the app marks as critical is filled in. That includes the Google Maps key and the GitHub token, even though the app runs without them. There are also `/metrics` for Prometheus (a monitoring tool), `/api/version`, and the background jobs page at `/Cron` (Admin, and read-only for Board). The health, metrics and version addresses answer without a sign-in, so keep them behind your reverse proxy if you would rather they were private.
 
 One thing that catches people: `docker-compose.yml` only passes some variables through to the app (the database, the Google client, Maps, the email login, the GitHub token and the Google service account). Any other setting needs its own line under `environment:` in the compose file. If `/Debug/Configuration` says a key is not set and you are sure you set it, this is usually why.
 
@@ -133,7 +133,7 @@ Humans reads the documents your members must sign from a GitHub repository. Crea
 
 ### Try the demo world first
 
-When the app runs in Development mode (which is what `dotnet run` gives you), two extras appear. With `DevAuth:Enabled`, which is on by default there, the sign-in page at `/Account/Login` gets buttons to sign in as ready-made personas. One of them is an Admin, so you can skip the SQL step while you explore. And an Admin can build a "demo world" of fake departments, shifts and people from the dev seed page at `/dev/seed`. It is a great way to click around a populated system before you have any real data. Neither is reachable in Production, and dev login must never be turned on for an instance holding real people's data.
+When the app runs in Development mode (which is what `dotnet run` gives you), two extras appear. With `DevAuth:Enabled`, which is on by default there, the sign-in page at `/Account/Login` gets buttons to sign in as ready-made personas. One of them is an Admin, so you can skip the SQL step while you explore. And an Admin can build a "demo world" of fake departments, shifts and people from **Development → Seed data** at `/Development/Seed`. It is a great way to click around a populated system before you have any real data. Neither is reachable in Production, and dev login must never be turned on for an instance holding real people's data.
 
 ## The core modules
 
@@ -220,7 +220,7 @@ Permissions is the companion. It stores nothing. It simply answers the question 
 
 These three come along for free. You set nothing up, but you should know they are there.
 
-- **AuditLog** is a who-did-what-when trail that can only be added to. Every admin action and every automated action on a member leaves an entry, so your Board can see what happened and what the automation did.
+- **Audit** is a who-did-what-when trail that can only be added to. Every admin action and every automated action on a member leaves an entry, so your Board can see what happened and what the automation did.
 - **Gdpr** gives every member a self-service download of all their personal data, handles deletion requests, and puts up the right wall when an account is suspended or waiting to be deleted.
 - **Notifications** is the in-app inbox and the little live counters in the header.
 
@@ -232,7 +232,7 @@ Every section ships in every build. If you do not set an optional one up, it sim
 
 **Shifts.** Event shifts, rotas, signups, build and strike date ranges, availability, and a volunteer's event profile (which can include medical details, kept restricted). Most burns will want this one. The section roles are `ShiftsAdmin`, for your volunteer coordinator, and for people who approve signups or assign volunteers to shifts.
 
-**Tickets.** Two flavours. Humans can sync from an outside ticket vendor (there is a TicketTailor adapter today, set with `TicketVendor:Provider`, `TicketVendor:EventId` and the `TICKET_VENDOR_API_KEY` key) and match tickets to members by email. Or you can sell through Humans using one of the ticketing platform sections: BoxOffice (Stripe direct), Pretix or HiEvents. A Grants section ties into price rules, for things like a cheaper ticket or early access. The section role is `TicketsAdmin`.
+**Tickets.** Humans sells tickets through Box Office (Stripe direct), pretix or Hi.Events. Grants can give members early access or a different price. If you use Ticket Tailor for campaign discount codes, configure `TicketVendor:EventId` and `TICKET_VENDOR_API_KEY` for the connector. The section role is `TicketsAdmin`.
 
 **Camps and city planning.** Themed camps (called "barrios" in the app) register each year and have leads. CityPlanning adds a shared aerial map where camp leads draw their own footprint, and there is a Containers section alongside it. The section role is `CampsAdmin`.
 
@@ -248,7 +248,7 @@ Every section ships in every build. If you do not set an optional one up, it sim
 
 **Cantina and Rideshare.** Cantina is a weekly on-site meal roster that takes dietary needs into account. Rideshare is a map of ride offers and requests. Give it an `ORS_API_KEY` (OpenRouteService) to draw routes. Compose does not forward that one, so add it under `environment:` yourself. Without the key the board still works, just without routes.
 
-**Communication and help.** Surveys (first-party, GDPR-friendly), Campaigns (handing out codes in bulk, being replaced by Grants), MailerLite (audience sync, needs a MailerLite key), Issues (an in-app issue tracker routed by section), Agent (an AI help agent, which needs `Anthropic__ApiKey` and an Admin to switch it on in the Agent tab of `/Settings`), and Guide (shows the end-user guide from `docs/guide` inside the app at `/Guide`, see step 7 for where it reads from).
+**Communication and help.** Surveys (first-party, GDPR-friendly), Campaigns (handing out codes in bulk, being replaced by Grants), MailerLite (audience sync, needs a MailerLite key), Issues (an in-app issue tracker routed by section), Agent (an AI help agent, which needs `Anthropic__ApiKey`, read by the LLMs section, and an Admin to switch it on in the Agent tab of `/Settings`), and Guide (shows the end-user guide from `docs/guide` inside the app at `/Guide`, see step 7 for where it reads from).
 
 There are a few smaller ones too, such as Tasks (pieces of work on a team that have an end), Search (the search page linked from the header) and Tour (a public "what is Humans" page). `ls src/Sections` shows everything, and each section's doc says what it does.
 

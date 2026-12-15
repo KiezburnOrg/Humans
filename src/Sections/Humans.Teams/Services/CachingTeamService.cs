@@ -13,6 +13,8 @@ using NodaTime;
 using Humans.Users.Contracts;
 using Humans.Permissions.Contracts;
 using Humans.Roles.Contracts;
+using SlotPriority = Humans.Teams.Contracts.SlotPriority;
+using RolePeriod = Humans.Teams.Contracts.RolePeriod;
 
 namespace Humans.Teams.Services;
 
@@ -26,7 +28,7 @@ internal sealed class CachingTeamService(
     ILogger<CachingTeamService> logger,
     IStringLocalizer<TeamsResource> localizer,
     ITerminology? terminology = null) : TrackedCache<Guid, TeamReadSnapshot>("Team.TeamInfo", warmOnStartup: true, logger),
-    ITeamManagementService, ITeamSeeding, IUserMerge, IUserDataContributor, IEntityNameContributor, IOwnerKind, IRoleOwner,
+    ITeamManagementService, ITeamDemoWrites, ITeamSeeding, IUserMerge, IUserDataContributor, IEntityNameContributor, IOwnerKind, IRoleOwner,
     IPermissionSource
 {
     public const string InnerServiceKey = "team-inner";
@@ -96,9 +98,9 @@ internal sealed class CachingTeamService(
         return TeamSlugResolver.Find(teamsById, slug);
     }
 
-    public async Task<IReadOnlyDictionary<Guid, TeamInfo>> GetTeamsAsync(
+    public Task<IReadOnlyDictionary<Guid, TeamInfo>> GetTeamsAsync(
         CancellationToken cancellationToken = default) =>
-        await GetTeamsByIdAsync(cancellationToken);
+        GetTeamsByIdAsync(cancellationToken);
 
     /// <summary>Ids Teams doesn't own are absent.</summary>
     public async Task<IReadOnlyDictionary<Guid, EntityName>> ResolveNamesAsync(
@@ -112,7 +114,7 @@ internal sealed class CachingTeamService(
         foreach (var id in ids)
         {
             if (teams.TryGetValue(id, out var team))
-                result[id] = new EntityName("Team", team.Name, team.Slug);
+                result[id] = new EntityName(team.Name, team.Slug);
         }
         return result;
     }
@@ -121,20 +123,23 @@ internal sealed class CachingTeamService(
 
     string IRoleOwner.Kind => TeamOwner.Kind;
 
+    public long Version => Generation;
+
     public async Task<IReadOnlyList<OwnerNode>> GetOwnersAsync(CancellationToken ct = default) =>
         (await GetTeamSnapshotsAsync(ct)).Values
             .Select(s => new OwnerNode(s.Team.Id, s.Team.ParentTeamId, s.Team.IsActive, s.Team.IsSystemTeam))
             .ToList();
 
     /// <summary>
-    /// Temporary, until departments have moved to Roles: today's coordinators (a coordinator member or a management
-    /// role holder) hold everything on their team. Permissions reaches down the tree and skips system and inactive teams.
+    /// Temporary, until the old roles retire: holders of a team's old management role hold everything on it. Moved
+    /// coordinators hold through Roles, so taking one out there takes the rights at once. Permissions reaches down the
+    /// tree and skips system and inactive teams.
     /// </summary>
-    public async Task<IReadOnlyList<Holding>> GetHoldingsAsync(Guid userId, CancellationToken ct = default) =>
+    public async Task<IReadOnlyList<Holding>> GetHoldingsAsync(CancellationToken ct = default) =>
         (await GetTeamsByIdAsync(ct)).Values
-            .Where(t => t.Members.Any(m => m.UserId == userId && m.Role == TeamMemberRole.Coordinator)
-                        || t.ManagementRoleHolderUserIds?.Contains(userId) == true)
-            .Select(t => new Holding(new Owner(TeamOwner.Kind, t.Id), IsCoordinator: true, []))
+            .Where(t => t.ManagementRoleHolderUserIds is { Count: > 0 })
+            .SelectMany(t => t.ManagementRoleHolderUserIds!
+                .Select(userId => new Holding(userId, new Owner(TeamOwner.Kind, t.Id), IsCoordinator: true, [], "Old team role")))
             .ToList();
 
     /// <summary>System teams take no roles: their membership is computed, so a role could outlive it.</summary>
@@ -149,7 +154,7 @@ internal sealed class CachingTeamService(
         if (snapshot.Members.Any(m => m.UserId == userId))
             return null;
 
-        var added = await AddMemberToTeamAsync(ownerId, userId, actorUserId, ct);
+        var added = await AddMemberAsync(ownerId, userId, actorUserId, ct);
         if (added.Succeeded)
             return null;
         return added.ErrorKey is { } key ? localizer[key].Value : added.Refusal;
@@ -170,10 +175,11 @@ internal sealed class CachingTeamService(
 
         var teamsById = await GetTeamsByIdAsync(cancellationToken);
 
-        // A pasted GUID jumps straight to that team, whatever its visibility.
+        // A pasted GUID jumps straight to that team; hidden ones are resolved by ITeamPageService for viewers who
+        // may see them.
         if (Guid.TryParse(query, out var id))
         {
-            return teamsById.TryGetValue(id, out var byId)
+            return teamsById.TryGetValue(id, out var byId) && !byId.IsHidden
                 ? [new TeamSearchHit(byId.Id, byId.Name, StringSearchExtensions.ExactNameScore)]
                 : [];
         }
@@ -212,7 +218,7 @@ internal sealed class CachingTeamService(
                 continue;
 
             result.Add(new UserTeamMembershipInfo(
-                team.Team.Id, DisplayName(team.Team), team.Team.Slug, membership.Role)
+                team.Team.Id, DisplayName(team.Team), membership.Role)
             {
                 IsActive = team.Team.IsActive,
                 IsHidden = team.Team.IsHidden,
@@ -248,54 +254,57 @@ internal sealed class CachingTeamService(
     public Task<IReadOnlyList<TeamEarlyEntryGrantInfo>> GetEarlyEntryGrantsForTeamAsync(Guid teamId, CancellationToken ct = default)
         => WithInnerAsync(inner => inner.GetEarlyEntryGrantsForTeamAsync(teamId, ct));
 
-    public Task<TeamEarlyEntryMutationResult> AddEarlyEntryGrantAsync(Guid teamId, Guid userId, LocalDate entryDate, string projectName, Guid actorUserId, Guid eventSettingsId, CancellationToken ct = default)
-        => WithInnerAsync(inner => inner.AddEarlyEntryGrantAsync(teamId, userId, entryDate, projectName, actorUserId, eventSettingsId, ct));
+    public Task<TeamEarlyEntryMutationResult> AddEarlyEntryGrantAsync(Guid teamId, Guid userId, LocalDate entryDate, string projectName, Guid eventSettingsId, CancellationToken ct = default)
+        => WithInnerAsync(inner => inner.AddEarlyEntryGrantAsync(teamId, userId, entryDate, projectName, eventSettingsId, ct));
 
-    public Task<TeamEarlyEntryMutationResult> EditEarlyEntryGrantAsync(Guid teamId, Guid grantId, LocalDate entryDate, string projectName, Guid actorUserId, Guid eventSettingsId, CancellationToken ct = default)
-        => WithInnerAsync(inner => inner.EditEarlyEntryGrantAsync(teamId, grantId, entryDate, projectName, actorUserId, eventSettingsId, ct));
+    public Task<TeamEarlyEntryMutationResult> EditEarlyEntryGrantAsync(Guid teamId, Guid grantId, LocalDate entryDate, string projectName, Guid eventSettingsId, CancellationToken ct = default)
+        => WithInnerAsync(inner => inner.EditEarlyEntryGrantAsync(teamId, grantId, entryDate, projectName, eventSettingsId, ct));
 
-    public Task<TeamEarlyEntryMutationResult> RemoveEarlyEntryGrantAsync(Guid teamId, Guid grantId, Guid actorUserId, CancellationToken ct = default)
-        => WithInnerAsync(inner => inner.RemoveEarlyEntryGrantAsync(teamId, grantId, actorUserId, ct));
+    public Task<TeamEarlyEntryMutationResult> RemoveEarlyEntryGrantAsync(Guid teamId, Guid grantId, CancellationToken ct = default)
+        => WithInnerAsync(inner => inner.RemoveEarlyEntryGrantAsync(teamId, grantId, ct));
 
-    public Task<TeamDeactivationResult> DeleteTeamAsync(Guid teamId, Guid actorUserId, CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.DeleteTeamAsync(teamId, actorUserId, cancellationToken), static result => result.Succeeded);
+    public Task<TeamDeactivationResult> DeleteTeamAsync(Guid teamId, CancellationToken cancellationToken = default) =>
+        MutateAsync(inner => inner.DeleteTeamAsync(teamId, cancellationToken), static result => result.Succeeded);
 
-    public Task<int> RetireGovernanceBodyTeamsAsync(Guid actorUserId, CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.RetireGovernanceBodyTeamsAsync(actorUserId, cancellationToken), static retired => retired > 0);
+    public Task<TeamDeactivationResult> RetireTeamAsync(Guid teamId, Guid actorUserId, CancellationToken cancellationToken = default) =>
+        MutateAsync(inner => ((ITeamDemoWrites)inner).RetireTeamAsync(teamId, actorUserId, cancellationToken), static result => result.Succeeded);
+
+    public Task<TeamDeactivationResult> EraseMembersAsync(Guid teamId, CancellationToken cancellationToken = default) =>
+        MutateAsync(inner => inner.EraseMembersAsync(teamId, cancellationToken), static result => result.Succeeded);
+
+    public Task<IReadOnlyList<RoleMoveRow>> GetRoleMoveRowsAsync(CancellationToken cancellationToken = default) =>
+        WithInnerAsync(inner => inner.GetRoleMoveRowsAsync(cancellationToken));
+
+    public Task<int> MoveRolesAsync(Guid actorUserId, CancellationToken cancellationToken = default) =>
+        MutateAsync(inner => inner.MoveRolesAsync(actorUserId, cancellationToken));
 
     public Task<TeamJoinResult> JoinTeamAsync(
         Guid teamId,
-        Guid userId,
         string? message,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.JoinTeamAsync(teamId, userId, message, cancellationToken));
+        MutateAsync(inner => inner.JoinTeamAsync(teamId, message, cancellationToken));
 
     public Task<TeamMembershipMutationResult> LeaveTeamAsync(
         Guid teamId,
-        Guid userId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.LeaveTeamAsync(teamId, userId, cancellationToken));
+        MutateAsync(inner => inner.LeaveTeamAsync(teamId, cancellationToken));
 
     public Task<TeamMembershipMutationResult> WithdrawJoinRequestAsync(
         Guid requestId,
-        Guid userId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.WithdrawJoinRequestAsync(requestId, userId, cancellationToken));
+        MutateAsync(inner => inner.WithdrawJoinRequestAsync(requestId, cancellationToken));
 
     public Task<TeamJoinReviewResult> ApproveJoinRequestAsync(
         Guid requestId,
-        Guid approverUserId,
         string? notes,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.ApproveJoinRequestAsync(
-            requestId, approverUserId, notes, cancellationToken));
+        MutateAsync(inner => inner.ApproveJoinRequestAsync(requestId, notes, cancellationToken));
 
     public Task<TeamJoinReviewResult> RejectJoinRequestAsync(
         Guid requestId,
-        Guid approverUserId,
         string? reason,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.RejectJoinRequestAsync(requestId, approverUserId, reason, cancellationToken));
+        MutateAsync(inner => inner.RejectJoinRequestAsync(requestId, reason, cancellationToken));
 
     public async Task<IReadOnlyList<TeamJoinRequestSnapshot>> GetPendingRequestsForTeamAsync(
         Guid teamId,
@@ -327,10 +336,8 @@ internal sealed class CachingTeamService(
     public Task<TeamMemberRemovalResult> RemoveMemberAsync(
         Guid teamId,
         Guid userId,
-        Guid actorUserId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.RemoveMemberAsync(
-            teamId, userId, actorUserId, cancellationToken));
+        MutateAsync(inner => inner.RemoveMemberAsync(teamId, userId, cancellationToken));
 
     public Task<(bool Updated, string? PreviousPrefix)> SetGoogleGroupPrefixAsync(
         Guid teamId,
@@ -349,10 +356,15 @@ internal sealed class CachingTeamService(
     public Task<TeamJoinReviewResult> AddMemberToTeamAsync(
         Guid teamId,
         Guid targetUserId,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(inner => inner.AddMemberToTeamAsync(teamId, targetUserId, cancellationToken));
+
+    public Task<TeamJoinReviewResult> AddMemberAsync(
+        Guid teamId,
+        Guid targetUserId,
         Guid actorUserId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.AddMemberToTeamAsync(
-            teamId, targetUserId, actorUserId, cancellationToken));
+        MutateAsync(inner => ((ITeamDemoWrites)inner).AddMemberAsync(teamId, targetUserId, actorUserId, cancellationToken));
 
     public Task SetMemberRoleAsync(
         Guid teamId,
@@ -368,11 +380,10 @@ internal sealed class CachingTeamService(
         IReadOnlyList<TeamPageCallToActionInput> callsToAction,
         bool isPublicPage,
         bool showCoordinatorsOnPublicPage,
-        Guid updatedByUserId,
         CancellationToken cancellationToken = default) =>
         MutateAsync(inner => inner.UpdateTeamPageContentAsync(
             teamId, pageContent, callsToAction, isPublicPage,
-            showCoordinatorsOnPublicPage, updatedByUserId, cancellationToken));
+            showCoordinatorsOnPublicPage, cancellationToken));
 
     public Task<TeamRoleDefinitionMutationResult> CreateRoleDefinitionAsync(
         Guid teamId,
@@ -382,13 +393,12 @@ internal sealed class CachingTeamService(
         List<SlotPriority> priorities,
         int sortOrder,
         RolePeriod period,
-        Guid actorUserId,
         bool isPublic = true,
         int? estimatedHours = null,
         CancellationToken cancellationToken = default) =>
         MutateAsync(inner => inner.CreateRoleDefinitionAsync(
             teamId, name, description, slotCount, priorities, sortOrder,
-            period, actorUserId, isPublic, estimatedHours, cancellationToken), static result => result.Succeeded);
+            period, isPublic, estimatedHours, cancellationToken), static result => result.Succeeded);
 
     public Task<TeamRoleDefinitionMutationResult> UpdateRoleDefinitionAsync(
         Guid roleDefinitionId,
@@ -399,26 +409,22 @@ internal sealed class CachingTeamService(
         int sortOrder,
         bool? isManagement,
         RolePeriod period,
-        Guid actorUserId,
         bool isPublic = true,
         int? estimatedHours = null,
         CancellationToken cancellationToken = default) =>
         MutateAsync(inner => inner.UpdateRoleDefinitionAsync(
             roleDefinitionId, name, description, slotCount, priorities, sortOrder,
-            isManagement, period, actorUserId, isPublic, estimatedHours, cancellationToken), static result => result.Succeeded);
+            isManagement, period, isPublic, estimatedHours, cancellationToken), static result => result.Succeeded);
 
     public Task<TeamRoleDefinitionMutationResult> DeleteRoleDefinitionAsync(
         Guid roleDefinitionId,
-        Guid actorUserId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.DeleteRoleDefinitionAsync(roleDefinitionId, actorUserId, cancellationToken), static result => result.Succeeded);
+        MutateAsync(inner => inner.DeleteRoleDefinitionAsync(roleDefinitionId, cancellationToken), static result => result.Succeeded);
 
     public Task<TeamRoleDefinitionMutationResult> ToggleRoleIsManagementAsync(
         Guid roleDefinitionId,
-        Guid actorUserId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.ToggleRoleIsManagementAsync(
-            roleDefinitionId, actorUserId, cancellationToken), static result => result.Succeeded);
+        MutateAsync(inner => inner.ToggleRoleIsManagementAsync(roleDefinitionId, cancellationToken), static result => result.Succeeded);
 
     public async Task<IReadOnlyList<TeamRoleDefinitionSnapshot>> GetRoleDefinitionsAsync(
         Guid teamId,
@@ -434,18 +440,14 @@ internal sealed class CachingTeamService(
     public Task<TeamRoleAssignmentMutationResult> AssignToRoleAsync(
         Guid roleDefinitionId,
         Guid targetUserId,
-        Guid actorUserId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.AssignToRoleAsync(
-            roleDefinitionId, targetUserId, actorUserId, cancellationToken), result => result.Succeeded);
+        MutateAsync(inner => inner.AssignToRoleAsync(roleDefinitionId, targetUserId, cancellationToken), result => result.Succeeded);
 
     public Task<TeamRoleAssignmentMutationResult> UnassignFromRoleAsync(
         Guid roleDefinitionId,
         Guid teamMemberId,
-        Guid actorUserId,
         CancellationToken cancellationToken = default) =>
-        MutateAsync(inner => inner.UnassignFromRoleAsync(
-            roleDefinitionId, teamMemberId, actorUserId, cancellationToken), result => result.Succeeded);
+        MutateAsync(inner => inner.UnassignFromRoleAsync(roleDefinitionId, teamMemberId, cancellationToken), result => result.Succeeded);
 
     public async Task<IReadOnlyList<Guid>> GetUserCoordinatedTeamIdsAsync(
         Guid userId,
@@ -589,9 +591,7 @@ internal sealed class CachingTeamService(
         return result;
     }
 
-    public void InvalidateActiveTeamsCache() => InvalidateTeamsCache();
-
-    private void InvalidateTeamsCache() => Clear();
+    public void InvalidateActiveTeamsCache() => Clear();
 
     public Task<int> RevokeAllMembershipsAsync(
         Guid userId,
@@ -630,7 +630,7 @@ internal sealed class CachingTeamService(
         }
         finally
         {
-            InvalidateTeamsCache();
+            Clear();
         }
     }
 
@@ -740,7 +740,7 @@ internal sealed class CachingTeamService(
         finally
         {
             if (invalidate)
-                InvalidateTeamsCache();
+                Clear();
         }
     }
 
@@ -752,7 +752,7 @@ internal sealed class CachingTeamService(
         }
         finally
         {
-            InvalidateTeamsCache();
+            Clear();
         }
     }
 

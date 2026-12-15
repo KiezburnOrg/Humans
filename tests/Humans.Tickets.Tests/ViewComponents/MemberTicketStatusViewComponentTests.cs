@@ -70,20 +70,21 @@ public sealed class MemberTicketStatusViewComponentTests
     }
 
     [HumansFact]
-    public async Task InvokeAsync_InSeason_RendersTheCardWithTheEventYear()
+    public async Task InvokeAsync_InSeason_RendersTheCardWithTheEvent()
     {
-        _settings.GetActiveEventSettings().Returns(Event(isOffSeason: false));
+        var active = Event(isOffSeason: false);
+        _settings.GetActiveEventSettings().Returns(active);
 
         var result = await BuildSut().InvokeAsync();
 
         var model = (MemberTicketStatusViewModel)((ViewViewComponentResult)result).ViewData!.Model!;
-        model.EventYear.Should().Be(2026);
+        model.EventSettingsId.Should().Be(active.Id);
     }
 
     [HumansTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task InvokeAsync_HoldingsReadFails_ShowsUnavailableNotMissing(bool fails)
+    public async Task InvokeAsync_HistoricalHoldings_DoNotAffectCurrentStatus(bool fails)
     {
         _settings.GetActiveEventSettings().Returns(Event(isOffSeason: false));
         if (fails)
@@ -91,12 +92,14 @@ public sealed class MemberTicketStatusViewComponentTests
                 .Returns<UserTicketHoldings>(_ => throw new InvalidOperationException("vendor down"));
         else
             _tickets.GetUserTicketHoldingsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-                .Returns(new UserTicketHoldings(0, []));
+                .Returns(new UserTicketHoldings(1, [], TicketCount: 1));
 
         var result = await BuildSut(new TicketVendorSettings { EventId = "ev", ApiKey = "key" }).InvokeAsync();
 
         var model = (MemberTicketStatusViewModel)((ViewViewComponentResult)result).ViewData!.Model!;
-        model.HoldingsUnavailable.Should().Be(fails);
+        model.HumansTicketCount.Should().Be(0);
+        model.TicketsConfigured.Should().BeTrue();
+        await _tickets.DidNotReceive().GetUserTicketHoldingsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
         model.HasTicket.Should().BeFalse();
     }
 
@@ -104,7 +107,7 @@ public sealed class MemberTicketStatusViewComponentTests
         new() { Id = Guid.NewGuid(), EventSettingsId = EventId, PlatformKey = "boxoffice", Mode = mode };
 
     [HumansFact]
-    public async Task InvokeAsync_OffSeasonWithASaleOpen_StillOffersTheBuyPage()
+    public async Task InvokeAsync_OffSeasonSaleOpen_OffersBuyPage()
     {
         _settings.GetActiveEventSettings().Returns(Event(isOffSeason: true));
 
@@ -117,7 +120,7 @@ public sealed class MemberTicketStatusViewComponentTests
     [HumansTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task InvokeAsync_OffSeasonWithInvitedOnlySale_OffersTheBuyPageOnlyToTheInvited(bool invited)
+    public async Task InvokeAsync_InvitedOnlySale_OffersInvitedOnly(bool invited)
     {
         _settings.GetActiveEventSettings().Returns(Event(isOffSeason: true));
         var sale = Sale(TicketSalesMode.InvitedOnly);

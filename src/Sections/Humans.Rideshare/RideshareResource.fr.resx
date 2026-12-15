@@ -135,7 +135,7 @@
   <data name="Rideshare_Field_CanContributeToFuel" xml:space="preserve"><value>Je peux participer au carburant</value></data>
   <data name="Rideshare_Field_Notes" xml:space="preserve"><value>Notes</value></data>
   <data name="Rideshare_Save" xml:space="preserve"><value>Enregistrer</value></data>
-  <data name="Rideshare_InvalidDate" xml:space="preserve"><value>Saisissez une date valide.</value></data>
+  <data name="Rideshare_InvalidDate" xml:space="preserve"><value>Saisissez la date au format année-mois-jour, par exemple 2026-06-05.</value></data>
   <data name="Rideshare_OfferSaved" xml:space="preserve"><value>Votre trajet est publié.</value></data>
   <data name="Rideshare_OfferCancelled" xml:space="preserve"><value>Votre trajet est annulé.</value></data>
   <data name="Rideshare_RequestSaved" xml:space="preserve"><value>Votre demande de trajet est publiée.</value></data>
@@ -201,4 +201,6 @@
   <data name="Rideshare_NoticeDeclinedRider" xml:space="preserve"><value>{0} a choisi un autre trajet cette fois-ci.</value></data>
   <data name="Rideshare_NoticeOpen" xml:space="preserve"><value>Ouvrir le covoiturage</value></data>
   <data name="Rideshare_NoticeHuman" xml:space="preserve"><value>Un human</value></data>
+  <data name="Rideshare_Work_Answer" xml:space="preserve"><value>R?pondre aux demandes de trajet</value></data>
+  <data name="Rideshare_Work_Owner" xml:space="preserve"><value>Votre trajet ou demande</value></data>
 </root>

@@ -1,11 +1,9 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
-using Hangfire;
-using Hangfire.Dashboard;
-using Hangfire.PostgreSql;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -37,13 +35,16 @@ using Serilog;
 using Serilog.Events;
 using Humans.Web.Hosting;
 using Humans.Web.ModelBinders;
+using Humans.Base.ModelBinding;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Humans.Users.Contracts;
 using Humans.Web.Localization;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Bootstrap static logger for pre-Build callers (section discovery logs during service
-// registration). UseSerilog swaps Log.Logger to the host's full pipeline at Build.
+// registration). Replaced by the host's pipeline right after Build.
 Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();
 
 builder.Services.AddSingleton<InMemoryLogSink>();
@@ -66,7 +67,7 @@ builder.Host.UseSerilog((_, services, logConfig) =>
             Path.Combine(logDir, "humans-.log"),
             rollingInterval: RollingInterval.Day);
     }
-});
+}, preserveStaticLogger: true);
 
 // Fail fast on DI cycles/captive deps; factory lambdas still need smoke coverage.
 builder.Host.UseDefaultServiceProvider(options =>
@@ -84,7 +85,7 @@ builder.Services.AddSingleton<IClock>(SystemClock.Instance);
 // All environments: the per-source-IP sign-in failure throttle for /Account/GateSignIn.
 builder.Services.AddSingleton<GateSignInThrottle>();
 
-// Since-startup sign-in tally by method, shown on the /Admin dashboard. In-memory only.
+// One process-local tally shared by sign-in callbacks and /Debug/ClientStats.
 builder.Services.AddSingleton<SignInMethodCounter>();
 var shellChrome = new Humans.Web.ShellChrome();
 builder.Services.AddSingleton<ISectionChrome>(shellChrome);
@@ -148,43 +149,6 @@ builder.Services.AddHumansAuthorizationPolicies();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddTransient<Microsoft.AspNetCore.Authentication.IClaimsTransformation, SystemRoleClaimsTransformation>();
 
-// Storage is this host's own DI singleton, so Hangfire's client, recurring-job manager, server and dashboard never
-// read the per-process JobStorage.Current that parallel test hosts overwrite. (The health-check package still does.)
-builder.Services.AddSingleton<JobStorage>(sp =>
-{
-    // DistributedLockTimeout is NOT an acquisition wait: it is the age after which a
-    // held lock counts as abandoned and another worker may take it. At 5 s any drain
-    // longer than that lost its lock mid-run and the next minute's run re-pushed the same
-    // outbox events to Holded in parallel. 30 min exceeds the longest job (every outbox
-    // drain is bounded by [DisableConcurrentExecution(300)]); a crashed worker's lock
-    // frees after that. Library default is 10 min.
-    var options = new PostgreSqlStorageOptions
-    {
-        DistributedLockTimeout = TimeSpan.FromMinutes(30),
-        // No database means no app: fail at once so LogStartupFailure names it, instead of the library's
-        // default backoff stalling startup and every storage call after it.
-        StartupConnectionMaxRetries = 0,
-    };
-    var connectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection")!;
-    return new PostgreSqlStorage(new Hangfire.PostgreSql.Factories.NpgsqlConnectionFactory(connectionString, options), options);
-});
-
-builder.Services.AddHangfire((sp, config) => config
-    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-    .UseSimpleAssemblyNameTypeSerializer()
-    .UseRecommendedSerializerSettings()
-    .UseStorage(sp.GetRequiredService<JobStorage>()));
-
-// Off for hosts that must not run jobs, such as test hosts, where a cron tick would mutate the database mid-assertion.
-var hangfireServerEnabled = builder.Configuration.GetSettingValue(
-    configRegistry, "Hangfire:ServerEnabled", "Hangfire", defaultValue: true);
-if (hangfireServerEnabled)
-{
-    // Ahead of the server, so a switched-off section's jobs are unscheduled before the first tick.
-    builder.Services.AddHostedService<SwitchedOffSectionJobs>();
-    builder.Services.AddHangfireServer();
-}
-
 var serviceName = "Humans.Web";
 var serviceVersion = "1.0.0";
 
@@ -227,10 +191,7 @@ foreach (var contributor in SectionDiscoveryExtensions.DiscoverImplementations<I
     contributor.AddHealthChecks(healthChecks, builder.Configuration);
 }
 
-healthChecks.AddHangfire(
-    options => options.MinimumAvailableServers = hangfireServerEnabled ? 1 : null, name: "hangfire");
-
-builder.Services.AddHumansInfrastructure(builder.Configuration, builder.Environment, configRegistry);
+builder.Services.AddHumansInfrastructure(builder.Configuration, configRegistry);
 
 builder.Services.AddResponseCompression(options =>
 {
@@ -341,7 +302,7 @@ builder.Services.AddRateLimiter(options =>
         string? permitInfo = null;
         if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
         {
-            permitInfo = $"RetryAfter={retryAfter.TotalSeconds:F0}s";
+            permitInfo = string.Create(CultureInfo.InvariantCulture, $"RetryAfter={retryAfter.TotalSeconds:F0}s");
         }
 
         logger.LogWarning(
@@ -399,16 +360,25 @@ builder.Services.AddCors(options =>
 
 var mvcBuilder = builder.Services.AddControllersWithViews(options =>
     {
-        // Name-gate runs before the membership gate: a fresh OAuth or imported account with a blank BurnerName goes
-        // to the name form before MembershipRequiredFilter routes it by state.
         options.Filters.Add<Humans.Web.Filters.SectionSwitchFilter>();
+
+        // Run the name gate before the membership gate so missing names are collected before routing by membership state.
         options.Filters.Add<NameRequiredFilter>();
         options.Filters.Add<MembershipRequiredFilter>();
         options.Filters.Add<Humans.Web.Filters.AuthorizationPillFilter>();
+        options.Filters.Add<Humans.Web.Filters.AccessDeniedExceptionFilter>();
 
         // datetime-local inputs post without seconds; NodaTime's LocalDateTime TypeConverter requires them.
         options.ModelBinderProviders.Insert(0, new LocalDateTimeModelBinderProvider());
-        options.ModelMetadataDetailsProviders.Add(new LocalDateEditFormatProvider());
+        options.ModelBinderProviders.Insert(0, new DotDecimalModelBinderProvider());
+        options.ModelMetadataDetailsProviders.Add(new NodaTimeEditFormatProvider());
+
+        // Forms bind in the invariant culture; the request culture follows the member.
+        for (var i = 0; i < options.ValueProviderFactories.Count; i++)
+        {
+            if (options.ValueProviderFactories[i] is FormValueProviderFactory or JQueryFormValueProviderFactory)
+                options.ValueProviderFactories[i] = new InvariantFormValueProviderFactory(options.ValueProviderFactories[i]);
+        }
     })
     .AddViewLocalization(LanguageViewLocationExpanderFormat.Suffix)
     .AddDataAnnotationsLocalization(options =>
@@ -441,6 +411,7 @@ if (builder.Environment.IsProduction())
     mvcBuilder.ConfigureApplicationPartManager(apm =>
         apm.FeatureProviders.Add(new DevLoginControllerExclusionProvider()));
 }
+builder.Services.AddSingleton<IHtmlGenerator, InvariantFormHtmlGenerator>();
 builder.Services.AddRazorPages();
 builder.Services.AddSignalR();
 
@@ -466,23 +437,24 @@ builder.Services.Configure<RequestLocalizationOptions>(options =>
             if (context.User.GetUserId() is { } userId)
             {
                 var users = context.RequestServices.GetRequiredService<IUserService>();
-                var user = await users.GetUserInfoAsync(userId, context.RequestAborted);
+                var user = await users.GetUserInfoAsync(userId);
                 if (user is not null && !string.IsNullOrEmpty(user.PreferredLanguage))
                 {
-                    return new ProviderCultureResult(culture: "en", uiCulture: user.PreferredLanguage);
+                    return new ProviderCultureResult(user.PreferredLanguage);
                 }
             }
         }
         return null;
     }));
 
-    // Wrap every provider so the parsing culture is always "en" whichever one wins.
-    options.RequestCultureProviders = options.RequestCultureProviders
-        .Select(provider => (IRequestCultureProvider)new UiCultureOnlyRequestCultureProvider(provider))
-        .ToList();
 });
 
 var app = builder.Build();
+
+// The host logs through its own logger, so parallel test hosts never write into each other's sinks.
+// Static callers (EnumBadgeMap) still need the full pipeline; last host built wins, which in
+// production is the only one.
+Log.Logger = app.Services.GetRequiredService<Serilog.ILogger>();
 
 // Wire IHttpContextAccessor so the ambient Instant display formatters pick up session timezone.
 DateTimeDisplayExtensions.Initialize(app.Services.GetRequiredService<IHttpContextAccessor>());
@@ -515,7 +487,7 @@ CurrentUserEnricher.StaticAccessor = app.Services.GetRequiredService<IHttpContex
         {
             try
             {
-                var satAssembly = assembly.GetSatelliteAssembly(new System.Globalization.CultureInfo(culture));
+                var satAssembly = assembly.GetSatelliteAssembly(new CultureInfo(culture));
                 var satResources = satAssembly.GetManifestResourceNames();
                 app.Logger.LogInformation("Satellite assembly [{Culture}] resources: {Resources}",
                     culture, string.Join(", ", satResources));
@@ -609,13 +581,16 @@ app.UseMiddleware<PrivateUploadMiddleware>();
 // Profile pictures, issue screenshots and expense attachments are served through their authorized
 // controller routes. Their upload folders are structurally unreachable here: GatedUploadsFileProvider
 // canonicalizes the subpath, so alternate spellings like /uploads//issues/ cannot bypass the gate.
+// Vendored libraries live in version folders and never change under a URL, so /lib skips revalidation.
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = new GatedUploadsFileProvider(app.Environment.WebRootFileProvider),
     OnPrepareResponse = ctx =>
     {
         if (!ctx.Context.Response.Headers.ContainsKey("Cache-Control"))
-            ctx.Context.Response.Headers.CacheControl = "no-cache";
+            ctx.Context.Response.Headers.CacheControl = ctx.Context.Request.Path.StartsWithSegments("/lib", StringComparison.Ordinal)
+                ? "public, max-age=31536000, immutable"
+                : "no-cache";
     },
 });
 
@@ -659,8 +634,7 @@ app.UseRateLimiter();
 // Between Authentication and Authorization so the principal is populated AND denied-but-authenticated requests (403s short-circuited by UseAuthorization) still count toward humans.active_users.
 app.UseMiddleware<UserActivityTrackingMiddleware>();
 
-// Tally page views by client (OS/browser/device) for /Admin/ClientStats. Runs
-// after the response is produced; only text/html responses are counted.
+// Keep this before authorization to capture its error responses. The limiter records its own rejections.
 app.UseMiddleware<ClientStatsMiddleware>();
 
 // Dev-loop guard, not a runtime safety net — never Production/Testing.
@@ -677,10 +651,7 @@ app.UseMiddleware<TempDataCookieValidationMiddleware>();
 
 app.UseSession();
 
-// Hard route restriction for the shared gate-terminal kiosk account: it may only reach
-// the gate terminal and its own login/logout. Defense in depth on top of its zero
-// roles/teams — even if a URL were typed on the device, the kiosk account is bounced
-// to /Gate and can never browse the rest of Humans.
+// The kiosk account's ID also grants ScannerAccess. This route allowlist keeps it on the Gate terminal.
 app.Use(async (context, next) =>
 {
     if (context.User.Identity?.IsAuthenticated == true
@@ -706,6 +677,7 @@ app.Use(async (context, next) =>
 app.UseRequestLocalization();
 
 // Probed and scraped by infrastructure that holds no cookie.
+app.UseMiddleware<HealthCheckCallerMiddleware>();
 app.MapHealthChecks("/health", new HealthCheckOptions
 {
     ResponseWriter = WriteDetailedHealthResponseAsync
@@ -718,15 +690,14 @@ app.MapHealthChecks("/health/live", new HealthCheckOptions
 
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
-    // Readiness check - confirms our own stack (DB, config, Hangfire) is available.
+    // Readiness check - confirms our own stack (DB, config) is available.
     // Third-party reachability (HealthCheckTags.External) is diagnostic-only on /health.
     Predicate = r => !r.Tags.Contains(HealthCheckTags.External)
 }).AllowAnonymous();
 
 app.MapPrometheusScrapingEndpoint("/metrics").AllowAnonymous();
 
-// Anonymous beacon: browsers report their screen resolution (the one client stat
-// not available from request headers) for /Admin/ClientStats. Fire-and-forget.
+// Screen resolution is unavailable from the User-Agent, so browsers report it separately for /Debug/ClientStats.
 app.MapPost("/api/client-metrics", (
         Humans.Web.Models.ClientMetricsBeacon beacon,
         IClientStatsTracker clientStats) =>
@@ -768,31 +739,27 @@ foreach (var contributor in SectionDiscoveryExtensions.DiscoverImplementations<I
 // paths such as /missing.js, which the default {*path:nonfile} pattern would leave to the challenge.
 app.MapFallback("{*path}", () => Results.NotFound()).AllowAnonymous();
 
-// DB migrations run via DatabaseMigrationHostedService during StartAsync, before Hangfire takes locks.
-
-// Covers the Hangfire block too: mapping the dashboard opens the job storage, so a preview env without its
-// database fails here first, with the FATAL line below naming it.
+// DB migrations run via DatabaseMigrationHostedService during StartAsync.
 try
 {
-    // Admin and Board in prod, read-only for Board.
-    app.MapHangfireDashboard("/hangfire", new DashboardOptions
-    {
-        Authorization = app.Environment.IsDevelopment()
-            ? []
-            : [new Humans.Web.HangfireAuthorizationFilter()],
-        IsReadOnlyFunc = app.Environment.IsDevelopment()
-            ? _ => false
-            : context => !Humans.Base.Authorization.RoleChecks.IsAdmin(context.GetHttpContext().User)
-    });
-
-    app.UseHumansRecurringJobs();
-
     await app.RunAsync();
 }
 catch (Exception ex)
 {
-    LogStartupFailure(ex, builder.Configuration, app.Logger);
-    throw;
+    if (FindException<Humans.Base.Hosting.StartupHaltException>(ex) is not { } halt)
+    {
+        LogStartupFailure(ex, builder.Configuration, app.Logger);
+        throw;
+    }
+
+    // The database is part-way updated. Nothing of the app may run on it, so the app is torn down and a bare one
+    // serves the halt page until a fixed version is deployed.
+    app.Logger.LogCritical(halt, "Start-up halted: {Reason}", halt.Message);
+    await app.DisposeAsync();
+
+    var haltApp = WebApplication.CreateBuilder(args).Build();
+    StartupHaltPage.Map(haltApp);
+    await haltApp.RunAsync();
 }
 
 // One clear FATAL line for a startup crash, naming the database for Postgres connectivity failures.

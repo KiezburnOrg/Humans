@@ -38,9 +38,9 @@
 
         @if (Model.IsOwnProfile)
         {
-            @* Kiez Burn fork: every legal-name reveal writes LegalNameRevealed against this member. The AuditLog
+            @* Kiez Burn fork: every legal-name reveal writes LegalNameRevealed against this member. The Audit
                section ships no resource set, so the column headers are passed in. *@
-            <vc:audit-log entity-type="User" entity-id="@Model.UserId"
+            <vc:audit-log subject-type="User" subject-id="@Model.UserId"
                           actions="LegalNameRevealed" limit="50"
                           layout="table" columns="when,actor"
                           column-labels="@($"when:{SharedLocalizer["Common_Date"].Value},actor:{Localizer["Users_Medical_RevealedBy"].Value}")"
@@ -48,18 +48,26 @@
                           empty-text="@Localizer["Users_LegalName_RevealsEmpty"].Value" />
         }
 
-        @if (!Model.IsOwnProfile && (await AuthService.AuthorizeAsync(User, UsersPolicies.MedicalDataViewer)).Succeeded)
+        @if (Model.HasMedicalConditions is { } hasMedical)
         {
-            @* Art. 9: the text is not in the page. Each click is one audited reveal, listed to the member. *@
+            @* Art. 9: the text is not in the page. Each click is one audited reveal, listed to the member;
+               an empty record shows as such, so nobody opens it to find out. *@
             <div class="card mb-4" hide-with-section="@typeof(Humans.Users.Services.MedicalConditionsService)">
-                <div class="card-header"><i class="fa-solid fa-notes-medical me-1"></i> @Localizer["Users_Profile_DietaryMedical_MedicalConditions_Title"]</div>
+                <h2 class="card-header h6 mb-0"><i class="fa-solid fa-notes-medical me-1"></i> @Localizer["Users_Profile_DietaryMedical_MedicalConditions_Title"]</h2>
                 <div class="card-body">
-                    <button type="button" class="btn btn-sm btn-outline-danger" id="medical-reveal"
-                            data-reveal-url="@Url.Action("RevealMedical", "ProfileView", new { id = Model.UserId })"
-                            data-none-text="@Localizer["Users_Medical_NoneOnFile"].Value"
-                            data-failed-text="@Localizer["Users_Medical_RevealFailed"].Value">
-                        <i class="fa-solid fa-eye me-1"></i>@Localizer["Users_Medical_RevealTitle"]
-                    </button>
+                    @if (hasMedical)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-danger" id="medical-reveal"
+                                data-reveal-url="@Url.Action("RevealMedical", "ProfileView", new { id = Model.UserId })"
+                                data-none-text="@Localizer["Users_Medical_NoneOnFile"].Value"
+                                data-failed-text="@Localizer["Users_Medical_RevealFailed"].Value">
+                            <i class="fa-solid fa-eye me-1"></i>@Localizer["Users_Medical_RevealTitle"]
+                        </button>
+                    }
+                    else
+                    {
+                        <p class="mb-0 text-muted">@Localizer["Users_Medical_NoneOnFile"]</p>
+                    }
                 </div>
             </div>
         }
@@ -70,7 +78,7 @@
             var sentMessageHeaders = $"when:{SharedLocalizer["Common_Date"].Value}"
                                      + $",actor:{SharedLocalizer["Common_Sender"].Value}"
                                      + $",description:{SharedLocalizer["Common_Preview"].Value}";
-            <vc:audit-log entity-type="User" entity-id="@Model.UserId"
+            <vc:audit-log subject-type="User" subject-id="@Model.UserId"
                           actions="FacilitatedMessageSent" limit="50"
                           layout="table" columns="when,actor,description"
                           column-labels="@sentMessageHeaders"
@@ -85,7 +93,7 @@
             <vc:user-parts slot="@Humans.Base.Interfaces.UserPartSlots.ProfileSidebar" user-id="@Model.UserId" view-mode="@cardViewMode" />
 
             <div class="card mb-4">
-                <div class="card-header">@Localizer["Users_Profile_QuickActions"]</div>
+                <h2 class="card-header h6 mb-0">@Localizer["Users_Profile_QuickActions"]</h2>
                 <div class="list-group list-group-flush">
                     <a asp-controller="Profile" asp-action="Edit" class="list-group-item list-group-item-action">@SharedLocalizer["Common_EditProfile"]</a>
                     <a asp-controller="Consent" asp-action="Index" class="list-group-item list-group-item-action">

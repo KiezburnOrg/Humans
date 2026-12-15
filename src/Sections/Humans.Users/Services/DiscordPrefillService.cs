@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Users.Contracts;
 using Humans.Users.Data;
@@ -25,7 +25,7 @@ internal sealed class DiscordPrefillService(
     {
         var prefilled = (await audit.GetFilteredAsync(
                 AuditSubjectTypes.User, null, null, [KiezBurnAuditActions.DiscordPrefilled.Name], int.MaxValue, ct: ct))
-            .Select(e => e.EntityId)
+            .Select(e => e.SubjectId)
             .ToHashSet();
 
         foreach (var user in await users.GetAllUserInfosAsync(ct))

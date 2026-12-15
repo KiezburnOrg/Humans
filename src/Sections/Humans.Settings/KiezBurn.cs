@@ -1,5 +1,4 @@
 using Humans.Base.Authorization;
-using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
 using Humans.Settings.Contracts;
 using Humans.Settings.Services;
@@ -103,7 +102,7 @@ internal sealed class KiezBurnContributions
         };
         if (moved != active)
         {
-            var saved = await settings.SaveEventSettingsAsync(moved, actorUserId, ct);
+            var saved = await settings.SaveEventSettingsAsync(moved, ct);
             if (!saved.Succeeded)
                 throw new InvalidOperationException(saved.ErrorMessage);
         }

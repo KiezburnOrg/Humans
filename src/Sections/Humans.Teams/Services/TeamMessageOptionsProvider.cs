@@ -1,4 +1,5 @@
-using Humans.AuditLog.Contracts;
+using Humans.Base.Authorization;
+using Humans.Audit.Contracts;
 using Humans.Base.Attributes;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
@@ -16,7 +17,8 @@ namespace Humans.Teams.Services;
 /// </summary>
 internal interface ITeamMessageOptionsProvider : IApplicationService
 {
-    Task<TeamMessageContext> GetContextAsync(Guid viewerId, Guid recipientId, CancellationToken ct = default);
+    /// <summary>The caller writing to <paramref name="recipientId"/>, and the teams they may write as.</summary>
+    Task<TeamMessageContext> GetContextAsync(Guid recipientId, CancellationToken ct = default);
     /// <summary>Queues and audits a message using the resolved participants and a team authorized by the caller.</summary>
     [ExternalWrite]
     Task<bool> SendAsync(TeamMessageContext context, TeamMessageOption team, string message, bool includeContactInfo);
@@ -37,17 +39,18 @@ internal sealed class TeamMessageOptionsProvider(
     IEmailService emailService,
     IEmailMessageFactory emailMessages,
     IAuditLogService auditLogService,
+    ICurrentUserContext caller,
     ILogger<TeamMessageOptionsProvider> logger) : ITeamMessageOptionsProvider
 {
-    public async Task<TeamMessageContext> GetContextAsync(Guid viewerId, Guid recipientId, CancellationToken ct = default)
+    public async Task<TeamMessageContext> GetContextAsync(Guid recipientId, CancellationToken ct = default)
     {
-        var sender = await users.GetUserInfoAsync(viewerId, ct);
-        if (sender is null || sender.IsTombstone)
+        var sender = caller.UserId is { } senderId ? await users.GetUserInfoAsync(senderId, ct) : null;
+        if (sender is null)
             return new(null, null, [], TeamMessageRefusal.MissingUser);
         if (sender.Id == recipientId || sender.AllUserIds.Contains(recipientId))
             return new(sender, sender, [], TeamMessageRefusal.Self);
         var recipient = await users.GetUserInfoAsync(recipientId, ct);
-        if (recipient is null || recipient.IsTombstone)
+        if (recipient is null)
             return new(sender, null, [], TeamMessageRefusal.MissingUser);
         if (sender.Id == recipient.Id)
             return new(sender, recipient, [], TeamMessageRefusal.Self);
@@ -58,8 +61,8 @@ internal sealed class TeamMessageOptionsProvider(
 
     public async Task<bool> SendAsync(TeamMessageContext context, TeamMessageOption team, string message, bool includeContactInfo)
     {
-        if (context.Refusal is not null || context.Sender is not { } sender || sender.IsTombstone
-            || context.Recipient is not { } recipient || recipient.IsTombstone
+        if (context.Refusal is not null || context.Sender is not { } sender
+            || context.Recipient is not { } recipient
             || string.IsNullOrWhiteSpace(recipient.Email) || string.IsNullOrWhiteSpace(sender.Email))
         {
             logger.LogWarning("Team message refused for sender {SenderUserId} and recipient {RecipientUserId}: {Reason}",
@@ -80,7 +83,7 @@ internal sealed class TeamMessageOptionsProvider(
             await auditLogService.LogAsync(
                 EmailAuditActions.FacilitatedMessageSent, AuditSubjectTypes.User, recipient.Id,
                 $"Message sent to {recipient.BurnerName} from team {team.TeamName} (contact info shared: {contactInfo})",
-                sender.Id, relatedEntityId: team.TeamId, relatedEntityType: "Team");
+                sender.Id, targetId: team.TeamId, targetType: "Team");
         }
         catch (Exception ex)
         {

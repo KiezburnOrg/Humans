@@ -18,7 +18,7 @@ namespace Humans.Store.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -120,6 +120,9 @@ namespace Humans.Store.Data.Migrations
                     b.Property<Instant>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("EventSettingsId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("IssuedInvoiceId")
                         .HasColumnType("uuid");
 
@@ -129,6 +132,10 @@ namespace Humans.Store.Data.Migrations
 
                     b.Property<int>("State")
                         .HasColumnType("integer");
+
+                    b.Property<string>("StateName")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<Guid?>("TeamId")
                         .HasColumnType("uuid");
@@ -142,6 +149,8 @@ namespace Humans.Store.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CampSeasonId");
+
+                    b.HasIndex("EventSettingsId");
 
                     b.HasIndex("State");
 
@@ -202,9 +211,6 @@ namespace Humans.Store.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
-                    b.Property<int>("Method")
-                        .HasColumnType("integer");
-
                     b.Property<string>("MethodName")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -262,6 +268,9 @@ namespace Humans.Store.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<Guid?>("EventSettingsId")
+                        .HasColumnType("uuid");
+
                     b.Property<int?>("HoldedExpenseAccountNum")
                         .HasColumnType("integer");
 
@@ -295,6 +304,8 @@ namespace Humans.Store.Data.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("EventSettingsId", "IsActive");
 
                     b.HasIndex("Year", "IsActive");
 

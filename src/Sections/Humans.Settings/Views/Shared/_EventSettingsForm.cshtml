@@ -9,6 +9,7 @@
             <div asp-validation-summary="All" class="text-danger"></div>
 
             <input type="hidden" asp-for="Id" />
+            <span asp-validation-for="Id" class="text-danger"></span>
 
             <div class="card mb-4">
                 <div class="card-header"><h5 class="mb-0">General</h5></div>
@@ -30,23 +31,27 @@
                         <div class="col-md-4 mb-3">
                             <label asp-for="BuildStartOffset" class="form-label">Build Start Offset</label>
                             <input asp-for="BuildStartOffset" type="number" class="form-control" />
+                            <span asp-validation-for="BuildStartOffset" class="text-danger"></span>
                             <small class="form-text text-muted">Negative number (e.g., -25)</small>
                         </div>
                         <div class="col-md-4 mb-3">
                             <label asp-for="EventEndOffset" class="form-label">Event End Offset</label>
                             <input asp-for="EventEndOffset" type="number" min="0" class="form-control" />
+                            <span asp-validation-for="EventEndOffset" class="text-danger"></span>
                             <small class="form-text text-muted">The last event day, counted from gate opening (day 0). 1 means the event runs two days.</small>
                         </div>
                         <div class="col-md-4 mb-3">
                             <label asp-for="StrikeEndOffset" class="form-label">Strike End Offset</label>
                             <input asp-for="StrikeEndOffset" type="number" min="0" class="form-control" />
+                            <span asp-validation-for="StrikeEndOffset" class="text-danger"></span>
                             <small class="form-text text-muted">The last strike day, also counted from gate opening, not a number of strike days. Strike starts the day after the event ends: the same number as Event End Offset means no strike days, one more means one.</small>
                         </div>
                     </div>
                     <div class="row">
-                        <div class="col-md-4 mb-3">
+                        <div class="col-md-8 mb-3">
                             <label asp-for="StrikeStartTime" class="form-label">Strike Starts At</label>
                             <input asp-for="StrikeStartTime" type="time" class="form-control" />
+                            <span asp-validation-for="StrikeStartTime" class="text-danger"></span>
                             <small class="form-text text-muted">Optional. A time on the last event day from which strike begins, such as 12:00 for a Sunday-noon strike. Shifts starting then or later that day count as strike, and strike rotas can use that day. Empty: strike starts the day after the event ends.</small>
                         </div>
                     </div>
@@ -103,11 +108,13 @@
                 <div class="card-body">
                     <div class="form-check">
                         <input asp-for="IsActive" type="checkbox" class="form-check-input" />
+                        <span asp-validation-for="IsActive" class="text-danger"></span>
                         <label asp-for="IsActive" class="form-check-label">Active</label>
                         <div class="form-text">At most one event is active: the one every section reads as the current event. To switch events, use Make active in the list above.</div>
                     </div>
                     <div class="form-check mt-3">
                         <input asp-for="IsOffSeason" type="checkbox" class="form-check-input" />
+                        <span asp-validation-for="IsOffSeason" class="text-danger"></span>
                         <label asp-for="IsOffSeason" class="form-check-label">Off season</label>
                         <div class="form-text">The cycle is wrapped: the member dashboard hides ticket status and the shift callouts. Clear it when the next cycle's tickets or shifts open.</div>
                     </div>
@@ -117,7 +124,7 @@
             <div class="card mb-4">
                 <div class="card-header"><h5 class="mb-0">Switched-off sections</h5></div>
                 <div class="card-body">
-                    <div class="form-text mb-3">A ticked section is off while this event is the active one: its pages answer "not found" for everyone, admins included, and its links, dashboard cards and admin entries disappear. Its data is kept and its background jobs keep running, so unticking brings it straight back. A <em>Section/Part</em> entry switches off only that part of its section.</div>
+                    <div class="form-text mb-3">A ticked section is off while this event is the active one: its pages answer "not found" for everyone, admins included, and its links, dashboard cards and admin entries disappear. Its data is kept and most of its scheduled jobs pause, so unticking brings it straight back. A <em>Section/Part</em> entry switches off only that part of its section.</div>
                     <div class="row">
                         @foreach (var name in SectionCatalog.Sections.SelectMany(s => s.CanBeSwitchedOff ? s.SwitchableParts.Prepend(s.Name) : s.SwitchableParts))
                         {

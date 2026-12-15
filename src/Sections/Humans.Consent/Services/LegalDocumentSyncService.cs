@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
 using Microsoft.Extensions.Options;
 using NodaTime;
@@ -20,6 +20,7 @@ internal sealed partial class LegalDocumentSyncService(
     INotificationEmitter notificationService,
     ITeamService teamService,
     IUserService userService,
+    ConsentCaller consentCaller,
     CachingLegalDocumentSyncService cache,
     IAuditLogService audit,
     IOptions<GitHubSettings> githubSettings,
@@ -28,9 +29,8 @@ internal sealed partial class LegalDocumentSyncService(
 {
     private readonly GitHubSettings _githubSettings = githubSettings.Value;
 
-    public Task<string?> SyncLegalDocumentAsync(
-        Guid documentId, Guid actorUserId, CancellationToken cancellationToken = default) =>
-        SyncDocumentAsync(documentId, actorUserId, cancellationToken);
+    public async Task<string?> SyncLegalDocumentAsync(Guid documentId, CancellationToken cancellationToken = default) =>
+        await SyncDocumentAsync(documentId, await consentCaller.RequireBoardOrAdminAsync(cancellationToken), cancellationToken);
 
     public async Task<IReadOnlyList<LegalDocument>> SyncAllDocumentsAsync(
         CancellationToken cancellationToken = default, ICollection<Exception>? failures = null)
@@ -52,10 +52,6 @@ internal sealed partial class LegalDocumentSyncService(
                     updatedDocuments.Add(document);
                 }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
             catch (GitHubApiException ex) when (ex.IsTransient)
             {
                 // The next run self-heals. Neither logs nor the job's aggregate may carry GitHub's HTML error page.
@@ -74,7 +70,7 @@ internal sealed partial class LegalDocumentSyncService(
                     "GitHub API error syncing document {DocumentName} ({DocumentId}): {StatusCode} — not transient, check GitHub token/config",
                     document.Name, document.Id, ex.StatusCode);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 failures?.Add(ex);
                 logger.LogError(ex, "Error syncing document {DocumentName} ({DocumentId})",
@@ -154,9 +150,9 @@ internal sealed partial class LegalDocumentSyncService(
 
     public async Task<AdminLegalDocumentCreateResult?> CreateLegalDocumentWithInitialSyncAsync(
         AdminLegalDocumentUpsertRequest request,
-        Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
+        var actorUserId = await consentCaller.RequireBoardOrAdminAsync(cancellationToken);
         if (await teamService.GetTeamAsync(request.TeamId, cancellationToken) is null)
         {
             logger.LogWarning("Rejected legal-document creation for missing team {TeamId} by user {ActorUserId}",
@@ -199,9 +195,9 @@ internal sealed partial class LegalDocumentSyncService(
     public async Task<LegalDocument?> UpdateLegalDocumentAsync(
         Guid documentId,
         AdminLegalDocumentUpsertRequest request,
-        Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
+        var actorUserId = await consentCaller.RequireBoardOrAdminAsync(cancellationToken);
         if (await teamService.GetTeamAsync(request.TeamId, cancellationToken) is null)
         {
             logger.LogWarning("Rejected legal-document edit {DocumentId} for missing team {TeamId} by user {ActorUserId}",
@@ -241,9 +237,9 @@ internal sealed partial class LegalDocumentSyncService(
 
     public async Task<LegalDocument?> ArchiveLegalDocumentAsync(
         Guid documentId,
-        Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
+        var actorUserId = await consentCaller.RequireBoardOrAdminAsync(cancellationToken);
         LegalDocument? archived;
         bool? changed = null;
         try
@@ -268,9 +264,9 @@ internal sealed partial class LegalDocumentSyncService(
         Guid documentId,
         Guid versionId,
         string? changesSummary,
-        Guid actorUserId,
         CancellationToken cancellationToken = default)
     {
+        var actorUserId = await consentCaller.RequireBoardOrAdminAsync(cancellationToken);
         var summary = string.IsNullOrWhiteSpace(changesSummary) ? null : changesSummary.Trim();
         if (summary?.Length > 2000)
         {
@@ -295,7 +291,7 @@ internal sealed partial class LegalDocumentSyncService(
         {
             await audit.LogAsync(ConsentAuditActions.LegalDocumentVersionSummaryUpdated, "LegalDocument", documentId,
                 $"Updated summary of version {versionId} to '{summary}'.", actorUserId,
-                relatedEntityId: versionId, relatedEntityType: "DocumentVersion");
+                targetId: versionId, targetType: "DocumentVersion");
         }
 
         return updated == true ? VersionSummaryUpdateResult.Updated : VersionSummaryUpdateResult.NotFound;
@@ -462,11 +458,11 @@ internal sealed partial class LegalDocumentSyncService(
             $"requires re-consent {newVersion.RequiresReConsent}, languages {languages}.";
         if (actorUserId is { } actor)
             await audit.LogAsync(ConsentAuditActions.LegalDocumentVersionPublished, "LegalDocument", document.Id,
-                description, actor, relatedEntityId: newVersion.Id, relatedEntityType: "DocumentVersion");
+                description, actor, targetId: newVersion.Id, targetType: "DocumentVersion");
         else
             await audit.LogAsync(ConsentAuditActions.LegalDocumentVersionPublished, "LegalDocument", document.Id,
                 description, nameof(LegalDocumentSyncService),
-                relatedEntityId: newVersion.Id, relatedEntityType: "DocumentVersion");
+                targetId: newVersion.Id, targetType: "DocumentVersion");
 
         logger.LogInformation(
             "Synced document {Name} version {Version} (SHA: {Sha}, languages: {Languages})",
@@ -476,7 +472,7 @@ internal sealed partial class LegalDocumentSyncService(
         if (isNew && document.IsRequired)
         {
             await TryFanoutAsync(
-                document,
+                document, newVersion.Id,
                 ConsentNotificationSources.LegalDocumentPublished,
                 "Consent_Notification_Published",
                 "Consent_Notification_PublishedBody",
@@ -486,7 +482,7 @@ internal sealed partial class LegalDocumentSyncService(
         if (newVersion.RequiresReConsent && document.IsRequired)
         {
             await TryFanoutAsync(
-                document,
+                document, newVersion.Id,
                 ConsentNotificationSources.ReConsentRequired,
                 "Consent_Notification_ReConsentRequired",
                 "Consent_Notification_ReConsentRequiredBody",
@@ -497,7 +493,7 @@ internal sealed partial class LegalDocumentSyncService(
     }
 
     private async Task TryFanoutAsync(
-        LegalDocument document,
+        LegalDocument document, Guid versionId,
         NotificationSourceDefinition source,
         string titleKey,
         string bodyKey,
@@ -532,6 +528,7 @@ internal sealed partial class LegalDocumentSyncService(
                         body: body,
                         actionUrl: "/Consent",
                         actionLabel: NoticeResources.GetString("Consent_ReviewAndConsent", culture),
+                        sourceKey: ConsentNotificationSources.Key(versionId),
                         cancellationToken: cancellationToken);
                 }
                 catch (Exception ex)
@@ -578,7 +575,6 @@ internal sealed partial class LegalDocumentSyncService(
                     d.IsRequired,
                     d.IsActive,
                     d.GracePeriodDays,
-                    d.GitHubFolderPath,
                     currentVersion?.VersionNumber,
                     lastSyncedAt);
             })
@@ -620,18 +616,6 @@ internal sealed partial class LegalDocumentSyncService(
                 .ToList());
     }
 
-    public async Task<IReadOnlyList<RequiredDocumentVersionSnapshot>> GetRequiredVersionsAsync(
-        CancellationToken cancellationToken = default)
-    {
-        var now = clock.GetCurrentInstant();
-        var requiredDocuments = await repository.GetActiveRequiredDocumentsAsync(cancellationToken);
-
-        return requiredDocuments
-            .Select(d => ToLatestRequiredVersionSnapshot(d, now))
-            .OfType<RequiredDocumentVersionSnapshot>()
-            .ToList();
-    }
-
     public async Task<LegalDocumentVersionSnapshot?> GetVersionByIdAsync(
         Guid versionId, CancellationToken cancellationToken = default)
     {
@@ -656,7 +640,6 @@ internal sealed partial class LegalDocumentSyncService(
         var version = CurrentVersionAt(document, now);
         return version is null ? null : new(
             version.Id,
-            document.Name,
             document.GracePeriodDays,
             version.EffectiveFrom);
     }

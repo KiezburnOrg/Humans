@@ -1,6 +1,6 @@
 using Humans.Email.Contracts;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.MailerLite.Services.Dtos;
 using Humans.Users.Contracts;
 using Humans.MailerLite.Services;
@@ -23,21 +23,21 @@ public class MailerLiteImportServiceIdempotencyTests
     /// Both runs each emit one summary audit entry → SummaryCount==2.
     /// </summary>
     [HumansFact]
-    public async Task ApplyAsync_RunTwice_ProducesZeroPerRowEntries_AndOneSummary()
+    public async Task ApplyAsync_RunTwice_AddsNoRowEntries()
     {
         var harness = new IdempotencyHarness();
-        var actorUserId = Guid.NewGuid();
+        var actorUserId = TestCaller.AdminId;
 
         // Pass 1 – subscriber exists, no human user yet.
-        var plan1 = await harness.Service.BuildPlanAsync(Xunit.TestContext.Current.CancellationToken);
-        await harness.Service.ApplyAsync(plan1, actorUserId, ct: Xunit.TestContext.Current.CancellationToken);
+        var plan1 = await harness.Service.BuildPlanAsync();
+        await harness.Service.ApplyAsync(plan1);
         var perRowAfterFirst = harness.Audit.PerRowCount;
 
         // Now wire the harness so the subscriber is "known" on the second pass.
         harness.PromoteToVerifiedUser();
 
-        var plan2 = await harness.Service.BuildPlanAsync(Xunit.TestContext.Current.CancellationToken);
-        var result2 = await harness.Service.ApplyAsync(plan2, actorUserId, ct: Xunit.TestContext.Current.CancellationToken);
+        var plan2 = await harness.Service.BuildPlanAsync();
+        var result2 = await harness.Service.ApplyAsync(plan2);
 
         var perRowDelta = harness.Audit.PerRowCount - perRowAfterFirst;
         perRowDelta.Should().Be(0, "second pass over unchanged state must not log per-row events");
@@ -62,9 +62,9 @@ internal sealed class IdempotencyHarness
 
     // The ML subscriber is active (OptedOut=false when status="active").
     private static readonly MailerLiteSubscriber ActiveSubscriber =
-        new("ml-id", Email, "active", "api",
-            Instant.FromUtc(2026, 1, 1, 0, 0), null, Instant.FromUtc(2026, 1, 1, 0, 0),
-            null, null, [WebsiteGroupId]);
+        new("ml-id", Email, "active",
+            Instant.FromUtc(2026, 1, 1, 0, 0), null,
+            [WebsiteGroupId]);
 
     private readonly Guid _userId = Guid.NewGuid();
 
@@ -120,7 +120,7 @@ internal sealed class IdempotencyHarness
             Audit.Mock,
             InMemoryMailerLiteRepository.New(),
             new FakeClock(Instant.FromUtc(2026, 5, 12, 12, 0)),
-            NullLogger<MailerLiteImportService>.Instance);
+            TestCaller.Admin(), NullLogger<MailerLiteImportService>.Instance);
     }
 
     /// <summary>

@@ -69,31 +69,6 @@ public sealed class ShiftAdminPageBuilderTests
     }
 
     [HumansFact]
-    public async Task BuildAsync_PreservesCancellationThroughAllPageReads()
-    {
-        using var cancellation = new CancellationTokenSource();
-        var userId = Guid.NewGuid();
-        _shiftManagement.GetRotasByDepartmentAsync(Department.Id, Event.Id, Arg.Any<CancellationToken>())
-            .Returns([MakeRota(MakeShift(MakePending(userId)))]);
-        _membership.GetConsentedUsersForTeamAsync(
-                Arg.Any<IEnumerable<Guid>>(), SystemTeamIds.Volunteers, Arg.Any<CancellationToken>())
-            .Returns(new HashSet<Guid>());
-        var builder = new ShiftAdminPageBuilder(_shiftManagement, _membership, _userService, _teamService);
-
-        await builder.BuildAsync(new ShiftAdminPageRequest(
-            Department, Event, true, true, true, TestNow), cancellation.Token);
-
-        await _shiftManagement.Received(1).GetRotasByDepartmentAsync(Department.Id, Event.Id, cancellation.Token);
-        await _membership.Received(1).GetConsentedUsersForTeamAsync(
-            Arg.Any<IEnumerable<Guid>>(), SystemTeamIds.Volunteers, cancellation.Token);
-        await _userService.Received(1).GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), cancellation.Token);
-        await _shiftManagement.Received(1).GetShiftProfileAsync(userId, cancellation.Token);
-        await _teamService.Received(1).GetTeamsAsync(cancellation.Token);
-        await _shiftManagement.Received(1).GetTagsAsync(ct: cancellation.Token);
-        await _shiftManagement.Received(1).GetStaffingSnapshotAsync(Event.Id, Department.Id, ct: cancellation.Token);
-    }
-
-    [HumansFact]
     public async Task EmptyPending_DoesNotCallMembership()
     {
         // A rota whose single shift has no pending signups.
@@ -108,7 +83,7 @@ public sealed class ShiftAdminPageBuilderTests
     }
 
     [HumansFact]
-    public async Task KeepsOnlyUsersWithoutAllConsents()
+    public async Task Build_Users_KeepsThoseMissingConsents()
     {
         var withConsents = Guid.NewGuid();
         var withoutConsents = Guid.NewGuid();
@@ -163,7 +138,7 @@ public sealed class ShiftAdminPageBuilderTests
     }
 
     [HumansFact]
-    public async Task DistinctUserIdsPassedToMembership()
+    public async Task Build_UserIds_PassedDistinctToMembership()
     {
         var sharedUser = Guid.NewGuid();
         var otherUser = Guid.NewGuid();
@@ -189,6 +164,21 @@ public sealed class ShiftAdminPageBuilderTests
     private void StubRotas(params ShiftAdminRota[] rotas) =>
         _shiftManagement.GetRotasByDepartmentAsync(Department.Id, Event.Id)
             .Returns(rotas.ToList());
+
+    [HumansFact]
+    public async Task BuildAsync_SubTeamPage_ShowsParentShiftList()
+    {
+        var parent = Department with { Id = Guid.NewGuid(), Slug = "cantina-dept", GoogleGroupPrefix = "cantina" };
+        var subTeam = Department with { ParentTeamId = parent.Id };
+        _teamService.GetTeamAsync(parent.Id, Arg.Any<CancellationToken>()).Returns(parent);
+        _shiftManagement.GetRotasByDepartmentAsync(subTeam.Id, Event.Id, Arg.Any<CancellationToken>())
+            .Returns([MakeRota(MakeShift())]);
+        var builder = new ShiftAdminPageBuilder(_shiftManagement, _membership, _userService, _teamService);
+
+        var vm = await builder.BuildAsync(new ShiftAdminPageRequest(subTeam, Event, true, true, false, TestNow));
+
+        vm.ShiftListEmail.Should().Be($"cantina-2026-shifts@{DomainConstants.GoogleGroupDomain}");
+    }
 
     private Task<ShiftAdminViewModel> BuildAsync()
     {

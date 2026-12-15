@@ -2,7 +2,6 @@ using Humans.Governance.Contracts;
 using System.Text.Json.Serialization;
 using NodaTime;
 using Humans.Tickets.Contracts;
-using Humans.Tickets.Domain;
 
 namespace Humans.Tickets.Services.Dtos;
 
@@ -22,8 +21,6 @@ internal sealed class TicketDashboardStats
     public List<DailySales> DailySalesPoints { get; init; } = [];
     public List<RecentOrder> RecentOrders { get; init; } = [];
 
-    public TicketSyncStatus SyncStatus { get; init; }
-    public string? SyncError { get; init; }
     public Instant? LastSyncAt { get; init; }
 }
 
@@ -195,16 +192,9 @@ internal sealed class CodeDetailDto
     public string? RedeemedOrderVendorId { get; init; }
 }
 
-internal sealed class BreakEvenResult
-{
-    public int Target { get; init; }
-    public string? Detail { get; init; }
-}
-
 [method: JsonConstructor]
 internal sealed record OrderRow()
 {
-    public Guid Id { get; init; }
     public Instant PurchasedAt { get; init; }
     public string VendorOrderId { get; init; } = string.Empty;
     public string BuyerName { get; init; } = string.Empty;
@@ -232,7 +222,6 @@ internal sealed class OrdersPageResult
 [method: JsonConstructor]
 internal sealed record AttendeeRow()
 {
-    public Guid Id { get; init; }
     public string AttendeeName { get; init; } = string.Empty;
     public string? AttendeeEmail { get; init; }
     public string TicketTypeName { get; init; } = string.Empty;

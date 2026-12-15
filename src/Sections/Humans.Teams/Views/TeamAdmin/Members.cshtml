@@ -25,8 +25,10 @@
 {
     <div class="card mb-4 @(Model.IsSensitive ? "border-danger" : "")" hide-with-section="@typeof(Humans.Google.Contracts.IGoogleService)">
         <div class="card-header @(Model.IsSensitive ? "bg-danger" : "bg-light") d-flex align-items-center" @(Model.IsSensitive ? "style=\"color: var(--h-parchment);\"" : "")>
-            <i class="fa-solid @(Model.IsSensitive ? "fa-shield-halved" : "fa-cloud") me-2"></i>
-            <strong>@(Model.IsSensitive ? "Resource Access — Sensitive Team!" : "Resource Access")</strong>
+            <h2 class="h6 mb-0">
+                <i class="fa-solid @(Model.IsSensitive ? "fa-shield-halved" : "fa-cloud") me-2"></i>
+                @(Model.IsSensitive ? "Resource Access — Sensitive Team!" : "Resource Access")
+            </h2>
         </div>
         <div class="card-body">
             @if (Model.IsSensitive)
@@ -44,7 +46,7 @@
             }
             @if (Model.TeamResources.Any())
             {
-                <h6 class="mb-2">@Model.TeamName</h6>
+                <h3 class="h6 mb-2">@Model.TeamName</h3>
                 <ul class="list-unstyled mb-2">
                     @foreach (var resource in Model.TeamResources)
                     {
@@ -68,7 +70,7 @@
             }
             @if (Model.ParentDepartmentResources.Any())
             {
-                <h6 class="mb-2">@Model.ParentDepartmentName (department)</h6>
+                <h3 class="h6 mb-2">@Model.ParentDepartmentName (department)</h3>
                 <ul class="list-unstyled mb-2">
                     @foreach (var resource in Model.ParentDepartmentResources)
                     {
@@ -102,9 +104,9 @@
             <span class="badge bg-warning">@Model.PendingRequests.Count</span>
         </div>
         @{
-        Func<TeamJoinRequestViewModel, IHtmlContent> pendingApplicantCell =
+        Func<TeamJoinRequestSnapshot, IHtmlContent> pendingApplicantCell =
             @<text><vc:human user-id="@item.UserId" layout="AvatarName" size="32" /></text>;
-        Func<TeamJoinRequestViewModel, IHtmlContent> pendingMessageCell = @<text>
+        Func<TeamJoinRequestSnapshot, IHtmlContent> pendingMessageCell = @<text>
             @if (!string.IsNullOrEmpty(item.Message))
             {
                 <span class="pre-wrap">@item.Message</span>
@@ -114,7 +116,7 @@
                 <span class="text-muted">@Localizer["Teams_TeamAdmin_NoMessage"]</span>
             }
         </text>;
-        Func<TeamJoinRequestViewModel, IHtmlContent> pendingActionsCell = @<text>
+        Func<TeamJoinRequestSnapshot, IHtmlContent> pendingActionsCell = @<text>
             @if (Model.CanManage)
             {
                 <div class="d-flex gap-1">
@@ -178,7 +180,7 @@
             <form asp-action="AddMember" asp-route-slug="@Model.TeamSlug" method="post" class="row g-2 align-items-end">
                 @Html.AntiForgeryToken()
                 <div class="col-md-8">
-                    <label class="form-label">@Localizer["Teams_TeamAdmin_SearchHumans"]</label>
+                    <label for="human-search-team-add-member" class="form-label">@Localizer["Teams_TeamAdmin_SearchHumans"]</label>
                     <vc:human-search field-name="UserId"
                                      instance-key="team-add-member"
                                      placeholder="@Localizer["Teams_TeamAdmin_SearchPlaceholder"].Value"
@@ -262,7 +264,7 @@ else
 <partial name="_Pager" model="pagerModel" />
 
 <div class="mt-4">
-    <vc:audit-log entity-type="Team" entity-id="@Model.TeamId"
+    <vc:audit-log subject-type="Team" subject-id="@Model.TeamId"
                   actions="TeamMemberAdded,TeamMemberRemoved,TeamMemberRoleChanged"
                   title="Membership History" limit="20" />
 </div>

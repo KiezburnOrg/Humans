@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Humans.Email.Contracts;
 
 namespace Humans.Workgroups.Services;
@@ -19,12 +20,11 @@ internal sealed class WorkgroupsEmailPreviews(WorkgroupsEmails emails) : IEmailP
 
     public IReadOnlyList<EmailPreviewSample> Samples(EmailPreviewPersona persona)
     {
-        ArgumentNullException.ThrowIfNull(persona);
 
         return
         [
             .. Enum.GetValues<WorkgroupNoticeKind>().Select(kind => new EmailPreviewSample(
-                $"workgroup-notice-{Kebab(kind)}",
+                $"workgroup-notice-{JsonNamingPolicy.KebabCaseLower.ConvertName(kind.ToString())}",
                 $"Working Group Notice — {kind}",
                 emails.WorkgroupNotice(new WorkgroupNoticeRequest(
                     Guid.Empty, persona.Email, persona.Name, kind, SampleName, SampleSlug,
@@ -37,7 +37,4 @@ internal sealed class WorkgroupsEmailPreviews(WorkgroupsEmails emails) : IEmailP
         ];
     }
 
-    private static string Kebab(WorkgroupNoticeKind kind) =>
-        string.Concat(kind.ToString().Select((c, i) =>
-            char.IsUpper(c) && i > 0 ? $"-{char.ToLowerInvariant(c)}" : $"{char.ToLowerInvariant(c)}"));
 }

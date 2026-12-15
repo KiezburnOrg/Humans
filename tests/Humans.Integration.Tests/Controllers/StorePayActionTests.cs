@@ -1,3 +1,4 @@
+using Humans.Camps.Contracts;
 using Humans.Camps.Data;
 using Humans.Camps.Domain;
 using Humans.Store.Contracts;
@@ -19,7 +20,7 @@ namespace Humans.Integration.Tests.Controllers;
 public class StorePayActionTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact]
-    public async Task Pay_with_valid_amount_redirects_to_Stripe_session_url()
+    public async Task Pay_ValidAmount_RedirectsToStripe()
     {
         // The lead persona's camp and season are only seeded into an active event.
         await Factory.SeedActiveEventAsync();
@@ -60,7 +61,7 @@ public class StorePayActionTests(HumansTestDatabase database) : IntegrationTestB
     }
 
     [HumansFact]
-    public async Task Pay_with_amount_over_balance_redirects_back_to_order_without_calling_Stripe()
+    public async Task Pay_OverBalance_RedirectsToOrder()
     {
         // The lead persona's camp and season are only seeded into an active event.
         await Factory.SeedActiveEventAsync();
@@ -96,10 +97,10 @@ public class StorePayActionTests(HumansTestDatabase database) : IntegrationTestB
         var db = scope.ServiceProvider.GetRequiredService<CampsDbContext>();
         var storeDb = scope.ServiceProvider.GetRequiredService<StoreDbContext>();
 
-        var year = (await db.CampSettings.FirstAsync(Xunit.TestContext.Current.CancellationToken)).PublicYear;
+        var year = (await scope.ServiceProvider.GetRequiredService<ICampService>().GetSettingsAsync()).PublicYear;
         var seasonId = await db.Set<CampSeason>().AsNoTracking()
             .Where(s => s.Camp.Slug == "barrio-1")
-            .Select(s => s.Id).FirstAsync(Xunit.TestContext.Current.CancellationToken);
+            .Select(s => s.Id).FirstAsync();
 
         var product = new Product
         {
@@ -142,7 +143,7 @@ public class StorePayActionTests(HumansTestDatabase database) : IntegrationTestB
             CreatedAt = now,
             UpdatedAt = now,
         });
-        await storeDb.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await storeDb.SaveChangesAsync();
 
         // Subtotal 25 + VAT 21% = 30.25 EUR balance.
         return (orderId, 30.25m);
@@ -150,11 +151,11 @@ public class StorePayActionTests(HumansTestDatabase database) : IntegrationTestB
 
     private async Task<(string FormToken, string Cookie)> GetAntiforgeryAsync(string url)
     {
-        var resp = await Client.GetAsync(url, Xunit.TestContext.Current.CancellationToken);
+        var resp = await Client.GetAsync(url);
         resp.StatusCode.Should().Be(HttpStatusCode.OK,
             $"GET {url} must render so we can harvest its antiforgery token (got {(int)resp.StatusCode}).");
 
-        var html = await resp.Content.ReadAsStringAsync(Xunit.TestContext.Current.CancellationToken);
+        var html = await resp.Content.ReadAsStringAsync();
         var match = Regex.Match(
             html,
             @"name=""__RequestVerificationToken""[^>]*value=""(?<v>[^""]+)""",
@@ -184,6 +185,6 @@ public class StorePayActionTests(HumansTestDatabase database) : IntegrationTestB
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         req.Content = content;
         req.Headers.TryAddWithoutValidation("Cookie", antiforgeryCookie);
-        return await Client.SendAsync(req, Xunit.TestContext.Current.CancellationToken);
+        return await Client.SendAsync(req);
     }
 }

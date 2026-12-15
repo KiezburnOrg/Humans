@@ -1,4 +1,5 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Base.Extensions;
 using Humans.Pleo.Contracts;
 using Humans.Pleo.Data;
 using Humans.Pleo.Domain;
@@ -275,7 +276,7 @@ internal sealed class Service(
         var entry = m.Entries.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.Ordinal));
         if (entry is null) return null;
 
-        IReadOnlyList<PleoReceiptView> receipts = [];
+        IReadOnlyList<PleoReceiptWire> receipts = [];
         string? receiptError = null;
         if (entry.ReceiptCount > 0)
         {
@@ -287,8 +288,7 @@ internal sealed class Service(
             {
                 try
                 {
-                    receipts = (await client.ListReceiptsAsync(id, ct))
-                        .Select(r => new PleoReceiptView(r.Id, r.MimeType)).ToList();
+                    receipts = await client.ListReceiptsAsync(id, ct);
                 }
                 catch (PleoApiException ex)
                 {
@@ -368,10 +368,7 @@ internal sealed class Service(
     {
         if (!client.IsConfigured)
         {
-            if (client.MissingSettings is { } missing)
-                logger.LogInformation("{Missing} not set; skipping Pleo sync", missing);
-            else
-                logger.LogInformation("Pleo:BaseUrl is not an absolute HTTP(S) URL; skipping Pleo sync");
+            logger.LogInformation("{Missing} not set; skipping Pleo sync", client.MissingSettings);
             return PleoSyncOutcome.NotConfigured;
         }
         if (!await SyncGate.WaitAsync(0, ct)) return PleoSyncOutcome.Busy;
@@ -398,8 +395,22 @@ internal sealed class Service(
                 ct.ThrowIfCancellationRequested();
                 await repo.ReplaceMirrorAsync(new PleoMirrorSnapshot(
                     entries,
-                    employees.Select(ToEmployee).ToList(),
-                    accounts.Select(ToAccount).ToList(),
+                    employees.Select(e => new PleoEmployee
+                    {
+                        Id = e.Id,
+                        FirstName = e.FirstName ?? "",
+                        LastName = e.LastName ?? "",
+                        Code = e.Code,
+                        IsDeleted = e.IsDeleted,
+                    }).ToList(),
+                    accounts.Select(a => new PleoAccount
+                    {
+                        Id = a.Id,
+                        Code = a.Code ?? "",
+                        Name = a.Name ?? "",
+                        ExternalId = a.ExternalId,
+                        Archived = a.Archived,
+                    }).ToList(),
                     new PleoBalance
                     {
                         Currency = balance.Currency,
@@ -433,7 +444,7 @@ internal sealed class Service(
                     var interrupted = ex is OperationCanceledException && ct.IsCancellationRequested && !mirrorReplaced;
                     state.SyncStatus = interrupted ? PleoSyncStatus.Idle : PleoSyncStatus.Error;
                     state.StatusChangedAt = clock.GetCurrentInstant();
-                    state.LastError = interrupted ? previousError : PleoTextBounds.Bound(ex.Message, 2000);
+                    state.LastError = interrupted ? previousError : ex.Message.Truncate(2000);
                     await repo.SaveSyncStateAsync(state, CancellationToken.None);
                 }
                 catch (Exception saveEx)
@@ -467,7 +478,7 @@ internal sealed class Service(
                 logger.LogWarning("Pleo category fetch failed; sweeping without refreshing categories: {Reason}", ex.Message);
             else
                 logger.LogError(ex, "Pleo category fetch failed; sweeping without refreshing categories");
-            return ([], PleoTextBounds.Bound($"Categories not refreshed: {ex.Message}", 2000));
+            return ([], $"Categories not refreshed: {ex.Message}".Truncate(2000));
         }
     }
 
@@ -492,7 +503,7 @@ internal sealed class Service(
         // Live categories first: where an archived one shares a name, the live one takes the existing row.
         foreach (var w in fetched.DistinctBy(w => w.Id, StringComparer.Ordinal).OrderBy(w => w.Archived))
         {
-            var name = PleoTextBounds.Bound(w.Name?.Trim(), 128);
+            var name = w.Name?.Trim().Truncate(128);
             if (string.IsNullOrEmpty(name) || w.Id.Length is 0 or > 64
                 || w.AccountId is null || !codeByAccount.TryGetValue(w.AccountId, out var code))
                 continue;
@@ -580,7 +591,7 @@ internal sealed class Service(
             MerchantName = w.Merchant?.Name,
             MerchantCategoryCode = w.Merchant?.MerchantCategoryCode,
             MerchantCountry = w.Merchant?.Address?.Country,
-            Note = PleoTextBounds.Bound(w.Note, 2000),
+            Note = w.Note?.Truncate(2000),
             ReceiptCount = w.ReceiptIds?.Count ?? 0,
             Raw = raw,
         };
@@ -592,25 +603,7 @@ internal sealed class Service(
             throw new PleoPermanentException($"Pleo entry {entryId}: {field} requires currency and minors.");
     }
 
-    private static Instant? ToInstant(DateTimeOffset? at) => at is { } v ? Instant.FromDateTimeOffset(v) : null;
-
-    private static PleoEmployee ToEmployee(PleoEmployeeWire e) => new()
-    {
-        Id = e.Id,
-        FirstName = e.FirstName ?? "",
-        LastName = e.LastName ?? "",
-        Code = e.Code,
-        IsDeleted = e.IsDeleted,
-    };
-
-    private static PleoAccount ToAccount(PleoAccountWire a) => new()
-    {
-        Id = a.Id,
-        Code = a.Code ?? "",
-        Name = a.Name ?? "",
-        ExternalId = a.ExternalId,
-        Archived = a.Archived,
-    };
+    private static Instant? ToInstant(OffsetDateTime? at) => at?.ToInstant();
 }
 
 internal sealed record PleoCategoryChange(PleoCategory Category, AuditActionDefinition Action, string Description);

@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Humans.Base.Constants;
 using Humans.Base.Extensions;
-using Humans.Base.Interfaces;
 using Humans.Consent.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Auth.Contracts;
@@ -25,7 +24,6 @@ internal sealed class ConsentService(
     ITeamService teamService,
     ISystemRoleService roleAssignments,
     IServiceProvider serviceProvider,
-    IHumansMetrics metrics,
     IClock clock,
     ILogger<ConsentService> logger) : IConsentManagement, IUserDataContributor
 {
@@ -66,10 +64,6 @@ internal sealed class ConsentService(
 
         var contentHash = ComputeContentHash(canonicalContent);
 
-        var userAgentLength = Math.Min(500, userAgent.Length);
-        if (userAgentLength < userAgent.Length && char.IsHighSurrogate(userAgent[userAgentLength - 1])
-            && char.IsLowSurrogate(userAgent[userAgentLength]))
-            userAgentLength--;
 
         var consentRecord = new ConsentRecord
         {
@@ -78,7 +72,7 @@ internal sealed class ConsentService(
             DocumentVersionId = documentVersionId,
             ConsentedAt = clock.GetCurrentInstant(),
             IpAddress = ipAddress,
-            UserAgent = userAgent[..userAgentLength],
+            UserAgent = userAgent.Truncate(500),
             ContentHash = contentHash,
             ExplicitConsent = explicitConsent
         };
@@ -94,11 +88,23 @@ internal sealed class ConsentService(
             foreach (var id in info.AllUserIds)
                 consentCache.Invalidate(id);
         }
-        metrics.RecordConsentGiven();
+        ConsentMetricsService.ConsentsGiven.Add(1);
 
         logger.LogInformation(
             "User {UserId} consented to document {DocumentName} version {Version}",
             userId, version.LegalDocumentName, version.VersionNumber);
+
+        try
+        {
+            var resolve = serviceProvider.GetRequiredService<Humans.Notifications.Contracts.INotificationAutoResolve>();
+            var key = ConsentNotificationSources.Key(documentVersionId);
+            await resolve.ResolveBySourceAsync(userId, ConsentNotificationSources.LegalDocumentPublished, CancellationToken.None, key);
+            await resolve.ResolveBySourceAsync(userId, ConsentNotificationSources.ReConsentRequired, CancellationToken.None, key);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to close signature prompt for document version {VersionId}", documentVersionId);
+        }
 
         // Consent is committed: finish suspension cleanup even if the request ends.
         try
@@ -241,7 +247,6 @@ internal sealed class ConsentService(
             DocumentName: version.LegalDocumentName,
             VersionNumber: version.VersionNumber,
             Content: new Dictionary<string, string>(version.Content, StringComparer.Ordinal),
-            EffectiveFrom: version.EffectiveFrom,
             ChangesSummary: version.ChangesSummary,
             HasAlreadyConsented: consentRecord is not null,
             ConsentedAt: consentRecord?.ConsentedAt,

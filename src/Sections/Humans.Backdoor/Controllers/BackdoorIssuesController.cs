@@ -1,5 +1,5 @@
+using JetBrains.Annotations;
 using System.ComponentModel.DataAnnotations;
-using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Humans.Backdoor.Filters;
 using Humans.Backdoor.Services;
@@ -27,16 +27,6 @@ internal sealed class BackdoorIssuesController(
     /// <summary>Ceiling on <c>?limit=</c>, matching the section's other list endpoints.</summary>
     private const int MaxLimit = 1000;
 
-    /// <summary>The key owner, as recorded on everything this controller writes.</summary>
-    private Guid ActorUserId => GetCurrentUserId() ?? Guid.Empty;
-
-    /// <summary>
-    /// Passed on every call, so the key reaches exactly the issues its owner reaches in the browser: an id outside
-    /// the queue is a 404 to read, comment on and patch.
-    /// </summary>
-    private IssueViewer Viewer =>
-        new(ActorUserId, User.FindAll(ClaimTypes.Role).Select(c => c.Value).ToList());
-
     [HttpGet]
     public async Task<IActionResult> List(
         [FromQuery] IssueStatus? status,
@@ -56,19 +46,42 @@ internal sealed class BackdoorIssuesController(
             SearchText: string.IsNullOrWhiteSpace(search) ? null : search,
             Limit: limit.ClampPageSize(max: MaxLimit));
 
-        var rows = await issues.GetIssueListAsync(filter, Viewer, HttpContext.RequestAborted);
+        var rows = await issues.GetIssueListAsync(filter);
 
-        return Ok(rows.Select(MapList));
+        return Ok(rows.Select(i => new
+        {
+            i.Id,
+            Status = i.Status.ToString(),
+            Category = i.Category.ToString(),
+            i.Section,
+            i.Title,
+            i.Description,
+            i.PageUrl,
+            i.UserAgent,
+            i.AdditionalContext,
+            ReporterName = i.ReporterDisplayName,
+            i.ReporterEmail,
+            i.ReporterUserId,
+            ReporterLanguage = i.ReporterPreferredLanguage,
+            i.AssigneeUserId,
+            AssigneeName = i.AssigneeDisplayName,
+            i.GitHubIssueNumber,
+            i.DueDate,
+            ScreenshotUrl = i.ScreenshotStoragePath is not null ? $"/api/backdoor/issues/{i.Id}/screenshot" : null,
+            CreatedAt = i.CreatedAt.ToDateTimeUtc(),
+            UpdatedAt = i.UpdatedAt.ToDateTimeUtc(),
+            ResolvedAt = i.ResolvedAt?.ToDateTimeUtc(),
+            i.CommentCount
+        }));
     }
 
     [HttpGet("{id}")]
     public async Task<IActionResult> Get(Guid id)
     {
-        var viewer = Viewer;
-        var issue = await issues.GetIssueByIdAsync(id, viewer, HttpContext.RequestAborted);
+        var issue = await issues.GetIssueByIdAsync(id);
         if (issue is null) return NotFound();
 
-        var thread = await issues.GetThreadAsync(id, viewer, HttpContext.RequestAborted);
+        var thread = await issues.GetThreadAsync(id);
         var displayUsers = await GetIssueDisplayUsersAsync(issue);
         return Ok(MapDetail(issue, thread, displayUsers));
     }
@@ -80,7 +93,7 @@ internal sealed class BackdoorIssuesController(
     [HttpGet("{id}/screenshot")]
     public async Task<IActionResult> Screenshot(Guid id)
     {
-        var screenshot = await issues.GetScreenshotAsync(id, Viewer, HttpContext.RequestAborted);
+        var screenshot = await issues.GetScreenshotAsync(id);
         if (screenshot is null) return NotFound();
 
         Response.Headers.CacheControl = "private, no-store";
@@ -93,10 +106,6 @@ internal sealed class BackdoorIssuesController(
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
 
-        if (model.ReporterUserId == Guid.Empty
-            || await UserService.GetUserInfoAsync(model.ReporterUserId, HttpContext.RequestAborted) is null)
-            return BadRequest(new { error = "Reporter not found" });
-
         try
         {
             var issueId = await issues.CreateIssueAsync(
@@ -105,8 +114,10 @@ internal sealed class BackdoorIssuesController(
                 title: model.Title,
                 description: model.Description,
                 section: model.Section,
-                dueDate: model.DueDate,
-                actorUserId: ActorUserId);
+                dueDate: model.DueDate);
+
+            if (issueId is null)
+                return BadRequest(new { error = "Reporter not found" });
 
             logger.LogInformation("Issue {IssueId} created via API for reporter {ReporterId}", issueId, model.ReporterUserId);
             return Ok(new { id = issueId });
@@ -121,11 +132,10 @@ internal sealed class BackdoorIssuesController(
     [HttpGet("{id}/comments")]
     public async Task<IActionResult> GetComments(Guid id)
     {
-        var viewer = Viewer;
-        var issue = await issues.GetIssueByIdAsync(id, viewer, HttpContext.RequestAborted);
+        var issue = await issues.GetIssueByIdAsync(id);
         if (issue is null) return NotFound();
 
-        var thread = await issues.GetThreadAsync(id, viewer, HttpContext.RequestAborted);
+        var thread = await issues.GetThreadAsync(id);
         var comments = thread.OfType<IssueCommentEvent>().Select(c => new
         {
             c.CommentId,
@@ -149,8 +159,6 @@ internal sealed class BackdoorIssuesController(
         {
             var result = await issues.PostCommentAsync(
                 issueId: id,
-                viewer: Viewer,
-                senderUserId: ActorUserId,
                 content: model.Content);
 
             if (result.NotFound) return NotFound();
@@ -173,19 +181,19 @@ internal sealed class BackdoorIssuesController(
 
     [HttpPatch("{id}/status")]
     public Task<IActionResult> UpdateStatus(Guid id, [FromBody] UpdateIssueStatusModel model) =>
-        PatchAsync(id, "status", () => issues.UpdateStatusAsync(id, Viewer, model.Status, ActorUserId));
+        PatchAsync(id, "status", () => issues.UpdateStatusAsync(id, model.Status));
 
     [HttpPatch("{id}/assignee")]
     public Task<IActionResult> UpdateAssignee(Guid id, [FromBody] UpdateIssueAssigneeModel model) =>
-        PatchAsync(id, "assignee", () => issues.UpdateAssigneeAsync(id, Viewer, model.AssigneeUserId, ActorUserId));
+        PatchAsync(id, "assignee", () => issues.UpdateAssigneeAsync(id, model.AssigneeUserId));
 
     [HttpPatch("{id}/section")]
     public Task<IActionResult> UpdateSection(Guid id, [FromBody] UpdateIssueSectionModel model) =>
-        PatchAsync(id, "section", () => issues.UpdateSectionAsync(id, Viewer, model.Section, ActorUserId));
+        PatchAsync(id, "section", () => issues.UpdateSectionAsync(id, model.Section));
 
     [HttpPatch("{id}/github-issue")]
     public Task<IActionResult> SetGitHubIssue(Guid id, [FromBody] SetIssueGitHubIssueModel model) =>
-        PatchAsync(id, "github-issue", () => issues.SetGitHubIssueNumberAsync(id, Viewer, model.GitHubIssueNumber, ActorUserId));
+        PatchAsync(id, "github-issue", () => issues.SetGitHubIssueNumberAsync(id, model.GitHubIssueNumber));
 
     /// <summary>
     /// Whichever field moved: a missing issue is 404, a rejected change 422 with the service's reason, anything else
@@ -209,67 +217,39 @@ internal sealed class BackdoorIssuesController(
         }
     }
 
-    private static object MapDetailIssue(IssueDetail i, IReadOnlyDictionary<Guid, UserInfo> displayUsers) => new
-    {
-        i.Id,
-        Status = i.Status.ToString(),
-        Category = i.Category.ToString(),
-        i.Section,
-        i.Title,
-        i.Description,
-        i.PageUrl,
-        i.UserAgent,
-        i.AdditionalContext,
-        ReporterName = displayUsers.GetValueOrDefault(i.ReporterUserId)?.BurnerName,
-        // ReporterEmail from UserInfo (not User.Email) for shape parity with list endpoint.
-        ReporterEmail = displayUsers.GetValueOrDefault(i.ReporterUserId)?.Email,
-        i.ReporterUserId,
-        ReporterLanguage = displayUsers.GetValueOrDefault(i.ReporterUserId)?.PreferredLanguage,
-        i.AssigneeUserId,
-        AssigneeName = i.AssigneeUserId is { } assigneeId
-            ? displayUsers.GetValueOrDefault(assigneeId)?.BurnerName
-            : null,
-        i.GitHubIssueNumber,
-        i.DueDate,
-        ScreenshotUrl = i.ScreenshotStoragePath is not null ? $"/api/backdoor/issues/{i.Id}/screenshot" : null,
-        CreatedAt = i.CreatedAt.ToDateTimeUtc(),
-        UpdatedAt = i.UpdatedAt.ToDateTimeUtc(),
-        ResolvedAt = i.ResolvedAt?.ToDateTimeUtc(),
-        i.CommentCount
-    };
-
-    private static object MapList(IssueListSnapshot i) => new
-    {
-        i.Id,
-        Status = i.Status.ToString(),
-        Category = i.Category.ToString(),
-        i.Section,
-        i.Title,
-        i.Description,
-        i.PageUrl,
-        i.UserAgent,
-        i.AdditionalContext,
-        ReporterName = i.ReporterDisplayName,
-        i.ReporterEmail,
-        i.ReporterUserId,
-        ReporterLanguage = i.ReporterPreferredLanguage,
-        i.AssigneeUserId,
-        AssigneeName = i.AssigneeDisplayName,
-        i.GitHubIssueNumber,
-        i.DueDate,
-        ScreenshotUrl = i.ScreenshotStoragePath is not null ? $"/api/backdoor/issues/{i.Id}/screenshot" : null,
-        CreatedAt = i.CreatedAt.ToDateTimeUtc(),
-        UpdatedAt = i.UpdatedAt.ToDateTimeUtc(),
-        ResolvedAt = i.ResolvedAt?.ToDateTimeUtc(),
-        i.CommentCount
-    };
-
     private static object MapDetail(
         IssueDetail i,
         IReadOnlyList<IssueThreadEvent> thread,
         IReadOnlyDictionary<Guid, UserInfo> displayUsers) => new
         {
-            issue = MapDetailIssue(i, displayUsers),
+            issue = new
+            {
+                i.Id,
+                Status = i.Status.ToString(),
+                Category = i.Category.ToString(),
+                i.Section,
+                i.Title,
+                i.Description,
+                i.PageUrl,
+                i.UserAgent,
+                i.AdditionalContext,
+                ReporterName = displayUsers.GetValueOrDefault(i.ReporterUserId)?.BurnerName,
+                // ReporterEmail from UserInfo (not User.Email) for shape parity with list endpoint.
+                ReporterEmail = displayUsers.GetValueOrDefault(i.ReporterUserId)?.Email,
+                i.ReporterUserId,
+                ReporterLanguage = displayUsers.GetValueOrDefault(i.ReporterUserId)?.PreferredLanguage,
+                i.AssigneeUserId,
+                AssigneeName = i.AssigneeUserId is { } assigneeId
+                    ? displayUsers.GetValueOrDefault(assigneeId)?.BurnerName
+                    : null,
+                i.GitHubIssueNumber,
+                i.DueDate,
+                ScreenshotUrl = i.ScreenshotStoragePath is not null ? $"/api/backdoor/issues/{i.Id}/screenshot" : null,
+                CreatedAt = i.CreatedAt.ToDateTimeUtc(),
+                UpdatedAt = i.UpdatedAt.ToDateTimeUtc(),
+                ResolvedAt = i.ResolvedAt?.ToDateTimeUtc(),
+                i.CommentCount
+            },
             thread = thread.Select(e => e switch
             {
                 IssueCommentEvent c => (object)new
@@ -299,7 +279,7 @@ internal sealed class BackdoorIssuesController(
         var ids = new HashSet<Guid> { issue.ReporterUserId };
         if (issue.AssigneeUserId is { } assigneeId) ids.Add(assigneeId);
 
-        return await UserService.GetUserInfosAsync(ids, HttpContext.RequestAborted);
+        return await UserService.GetUserInfosAsync(ids);
     }
 }
 
@@ -344,16 +324,19 @@ internal sealed class UpdateIssueStatusModel
     public IssueStatus Status { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class UpdateIssueAssigneeModel
 {
     public Guid? AssigneeUserId { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class UpdateIssueSectionModel
 {
     public string? Section { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class SetIssueGitHubIssueModel
 {
     public int? GitHubIssueNumber { get; set; }

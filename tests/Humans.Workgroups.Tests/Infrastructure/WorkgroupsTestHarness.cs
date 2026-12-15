@@ -1,11 +1,9 @@
-using Humans.Surveys.Contracts;
 using Humans.Auth.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Email.Contracts;
 using Humans.Finance.Contracts;
 using Humans.Holded.Contracts;
 using Humans.Google.Contracts;
-using Humans.Governance.Contracts;
 using Humans.Notifications.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Teams.Contracts;
@@ -13,8 +11,6 @@ using Humans.Users.Contracts;
 using Humans.Workgroups.Data;
 using Humans.Workgroups.Domain;
 using Humans.Workgroups.Services;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
@@ -32,16 +28,11 @@ namespace Humans.Workgroups.Tests.Infrastructure;
 public abstract class WorkgroupsTestHarness : IDisposable
 {
     private readonly Dictionary<Guid, UserInfo> _users = [];
-    private readonly Dictionary<Guid, MembershipTier> _tiers = [];
-    private readonly Dictionary<Guid, SurveySummary> _surveys = [];
     private bool _disposed;
 
     protected WorkgroupsTestHarness(Instant? now = null)
     {
-        var options = new DbContextOptionsBuilder<WorkgroupsDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
+        var options = TestDbOptions.InMemory<WorkgroupsDbContext>();
         Db = new WorkgroupsDbContext(options);
         DbFactory = new TestDbContextFactory<WorkgroupsDbContext>(options);
         Clock = new FakeClock(now ?? Instant.FromUtc(2026, 3, 1, 12, 0));
@@ -65,18 +56,11 @@ public abstract class WorkgroupsTestHarness : IDisposable
         Users.GetAllUserInfosAsync(Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult<IReadOnlyCollection<UserInfo>>(_users.Values.ToList()));
 
-        Surveys = Substitute.For<ISurveyAnalysisRead>();
-        Surveys.GetSummariesAsync(Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult<IReadOnlyList<SurveySummary>>(_surveys.Values.ToList()));
-
         Roles = Substitute.For<ISystemRoleService>();
         Roles.GetActiveUserIdsInRoleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns([]);
-
-        Governance = Substitute.For<IGovernanceService>();
-        Governance.GetMembershipTiersAsync(Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult<IReadOnlyDictionary<Guid, MembershipTier>>(
-                new Dictionary<Guid, MembershipTier>(_tiers)));
+        // Callers are Admin unless a test says otherwise, so each test exercises its own rule.
+        Roles.IsUserAdminAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(true);
 
         Teams = Substitute.For<ITeamService>();
         Teams.GetTeamAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns((TeamInfo?)null);
@@ -100,7 +84,6 @@ public abstract class WorkgroupsTestHarness : IDisposable
                 Created: call.Arg<int?>() is null));
 
         Notifications = Substitute.For<INotificationEmitter>();
-        RoleNotifications = Substitute.For<INotificationService>();
         Email = Substitute.For<IEmailService>();
         EmailFactory = TestWorkgroupsEmails.Create();
 
@@ -119,10 +102,9 @@ public abstract class WorkgroupsTestHarness : IDisposable
     private protected TestDbContextFactory<WorkgroupsDbContext> DbFactory { get; }
     private protected FakeClock Clock { get; }
     private protected IUserService Users { get; }
-    private protected ISurveyAnalysisRead Surveys { get; }
     private protected ISystemRoleService Roles { get; }
+    private protected FakeCurrentUserContext Caller { get; } = new();
     private protected ITeamService Teams { get; }
-    private protected IGovernanceService Governance { get; }
     private protected ISettingsService Settings { get; }
     private protected IGoogleSyncService GoogleSyncRead { get; }
     private protected IGoogleSyncWrite GoogleSync { get; }
@@ -130,42 +112,29 @@ public abstract class WorkgroupsTestHarness : IDisposable
     private protected IFinanceWrite Finance { get; }
     private protected IHoldedService Holded { get; }
     private protected INotificationEmitter Notifications { get; }
-    private protected INotificationService RoleNotifications { get; }
 
-    /// <summary>Every notification the service sent, personal and role-addressed.</summary>
+    /// <summary>Every notification the service sent, personal.</summary>
     private protected IEnumerable<ICall> NotificationCalls() =>
-        Notifications.ReceivedCalls().Concat(RoleNotifications.ReceivedCalls());
+        Notifications.ReceivedCalls();
     private protected IEmailService Email { get; }
     private protected WorkgroupsEmails EmailFactory { get; }
     private protected IAuditLogService AuditLog { get; }
     private protected CapturingLogger<WorkgroupService> Logger { get; }
 
-    private protected static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
-
     /// <summary>The undecorated service over the real repository and the substitutes above.</summary>
     private protected WorkgroupService NewService(IWorkgroupRepository? repository = null) => new(
-        repository ?? new WorkgroupRepository(DbFactory), Users, Surveys, Roles, Settings, GoogleSyncRead,
-        GoogleSync, GoogleGroupSync, Finance, Holded, RoleNotifications, Notifications, Email, EmailFactory, AuditLog, Clock, Logger);
+        repository ?? new WorkgroupRepository(DbFactory), Users, Roles, Settings, GoogleSyncRead,
+        GoogleSync, GoogleGroupSync, Finance, Holded, Notifications, Email, EmailFactory, AuditLog, Caller, Clock, Logger);
 
     /// <summary>A fresh context over the same store — what a test reads back through.</summary>
     private protected WorkgroupsDbContext OpenContext() => DbFactory.CreateDbContext();
 
-    /// <summary>Registers a survey the <see cref="ISurveyAnalysisRead"/> substitute knows, authored by <paramref name="authorUserId"/>.</summary>
-    private protected Guid SeedSurvey(Guid authorUserId, Guid? id = null, string title = "Test Survey")
-    {
-        var surveyId = id ?? Guid.NewGuid();
-        _surveys[surveyId] = new SurveySummary(surveyId, title, SurveyStatus.Closed, 0, 0, authorUserId);
-        return surveyId;
-    }
-
     /// <summary>Registers a human the <see cref="IUserService"/> substitute knows by burner name.</summary>
     protected Guid SeedUser(
-        string burnerName = "Test Human", Guid? id = null, ProfileInfo? profile = null, string language = "en",
-        MembershipTier tier = MembershipTier.Volunteer)
+        string burnerName = "Test Human", Guid? id = null, ProfileInfo? profile = null, string language = "en")
     {
         var userId = id ?? Guid.NewGuid();
         _users[userId] = UserInfoFor(userId, burnerName, profile, language);
-        if (tier != MembershipTier.Volunteer) _tiers[userId] = tier;
         return userId;
     }
 
@@ -217,7 +186,7 @@ public abstract class WorkgroupsTestHarness : IDisposable
         });
 
         Db.Workgroups.Add(workgroup);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return workgroup;
     }
 
@@ -235,7 +204,7 @@ public abstract class WorkgroupsTestHarness : IDisposable
             LeftAt = leftAt,
             IsPending = isPending ? true : null
         });
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
     }
 
     private protected async Task<WorkgroupLogEntry> AddLogEntryAsync(
@@ -257,7 +226,7 @@ public abstract class WorkgroupsTestHarness : IDisposable
             UpdatedAt = now
         };
         Db.LogEntries.Add(entry);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return entry;
     }
 
@@ -279,7 +248,7 @@ public abstract class WorkgroupsTestHarness : IDisposable
             UpdatedAt = startUtc
         };
         Db.Meetings.Add(meeting);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return meeting;
     }
 
@@ -311,7 +280,7 @@ public abstract class WorkgroupsTestHarness : IDisposable
             UpdatedAt = now
         };
         Db.Documents.Add(document);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return document;
     }
 
@@ -333,13 +302,13 @@ public abstract class WorkgroupsTestHarness : IDisposable
             CreatedAt = createdAt ?? Clock.GetCurrentInstant()
         };
         Db.Comments.Add(comment);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return comment;
     }
 
     private static UserInfo UserInfoFor(
         Guid id, string burnerName, ProfileInfo? profile, string language) => new(
-        id, burnerName, false, language, null, Instant.FromUtc(2026, 1, 1, 0, 0),
+        id, burnerName, language, Instant.FromUtc(2026, 1, 1, 0, 0),
         null, null, null, null, null, null,
         null, null, $"{id}@example.org", [], [],
         profile ?? UserFixtures.Profile());

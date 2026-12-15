@@ -12,8 +12,6 @@ using Microsoft.AspNetCore.Mvc.Razor;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.Users.Tests.Infrastructure;
-using Humans.Governance.Contracts;
 using AwesomeAssertions;
 using Humans.Teams.Contracts;
 using Humans.Users.Contracts;
@@ -33,7 +31,7 @@ namespace Humans.Users.Tests.ViewComponents;
 public sealed class HumanSummaryViewComponentTests
 {
     [HumansFact]
-    public async Task InvokeAsync_ProfiledHuman_UsesResolvedIdentityAndSummaryProjection()
+    public async Task InvokeAsync_ProfiledHuman_UsesResolvedIdentity()
     {
         var userId = Guid.NewGuid();
         var requestedId = Guid.NewGuid();
@@ -61,20 +59,17 @@ public sealed class HumanSummaryViewComponentTests
         TeamInfo Team(string name, bool hidden = false, bool active = true, SystemTeamType system = SystemTeamType.None) =>
             new(Guid.NewGuid(), name, null, name, active, system != SystemTeamType.None, system,
                 false, false, hidden, false, at,
-                [new TeamMemberInfo(Guid.NewGuid(), userId, "Sparkle", null, null, TeamMemberRole.Member, at)]);
+                [new TeamMemberInfo(Guid.NewGuid(), userId, "Sparkle", null, TeamMemberRole.Member, at)]);
         teams.GetUserTeamMembershipsAsync(userId, Arg.Any<CancellationToken>()).Returns(
             new[] { Team("Zulu"), Team("Hidden", hidden: true), Team("Alpha"),
                 Team("Inactive", active: false), Team("Volunteers", system: SystemTeamType.Volunteers) }
-                .Select(t => new UserTeamMembershipInfo(t.Id, t.Name, t.Slug,
-                    t.Members[0].Role)
+                .Select(t => new UserTeamMembershipInfo(t.Id, t.Name, t.Members[0].Role)
                 {
                     IsActive = t.IsActive,
                     IsHidden = t.IsHidden,
                     SystemTeamType = t.SystemTeamType
                 }).ToList());
-        var governance = Substitute.For<IGovernanceService>();
-        governance.GetMembershipTierAsync(userId, Arg.Any<CancellationToken>()).Returns(MembershipTier.Asociado);
-        var component = new HumanSummaryViewComponent(users, teams, governance, Substitute.For<Humans.Auth.Contracts.ISystemRoleService>())
+        var component = new HumanSummaryViewComponent(users, teams)
         {
             ViewComponentContext = new ViewComponentContext
             {
@@ -91,7 +86,6 @@ public sealed class HumanSummaryViewComponentTests
         var model = result.Should().BeOfType<ViewViewComponentResult>().Subject.ViewData?.Model;
         var vm = model.Should().BeOfType<ProfileSummaryViewModel>().Subject;
         vm.UserId.Should().Be(userId);
-        vm.MembershipTier.Should().Be("Asociado");
         vm.MembershipStatus.Should().Be("Suspended");
         vm.IsSuspended.Should().BeTrue();
         vm.City.Should().Be("Madrid");
@@ -106,7 +100,7 @@ public sealed class HumanSummaryViewComponentTests
         var info = UserInfoFixtures.FromUser(new User { Id = userId }) with { IdentityEmailColumn = "canonical@example.com" };
         var users = Substitute.For<IUserService>();
         users.GetUserInfoAsync(userId, Arg.Any<CancellationToken>()).Returns(info);
-        var component = new HumanSummaryViewComponent(users, Substitute.For<ITeamService>(), Substitute.For<IGovernanceService>(), Substitute.For<Humans.Auth.Contracts.ISystemRoleService>())
+        var component = new HumanSummaryViewComponent(users, Substitute.For<ITeamService>())
         {
             ViewComponentContext = new ViewComponentContext
             {
@@ -125,30 +119,7 @@ public sealed class HumanSummaryViewComponentTests
     }
 
     [HumansFact]
-    public async Task InvokeAsync_RequestAborted_PropagatesCancellation()
-    {
-        using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
-        var users = Substitute.For<IUserService>();
-        users.GetUserInfoAsync(Arg.Any<Guid>(), aborted.Token)
-            .Returns(_ => ValueTask.FromException<UserInfo?>(new OperationCanceledException(aborted.Token)));
-        var component = new HumanSummaryViewComponent(users, Substitute.For<ITeamService>(), Substitute.For<IGovernanceService>(), Substitute.For<Humans.Auth.Contracts.ISystemRoleService>())
-        {
-            ViewComponentContext = new ViewComponentContext
-            {
-                ViewContext = new ViewContext
-                {
-                    HttpContext = new DefaultHttpContext { RequestAborted = aborted.Token }
-                }
-            }
-        };
-
-        var act = () => component.InvokeAsync(Guid.NewGuid());
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-    [HumansFact]
-    public async Task Popovers_resolve_names_and_localize_missing_identity_without_exposing_admin_fields()
+    public async Task Popovers_MissingIdentity_IsLocalized()
     {
         using var culture = new CultureScope("en");
         var id = Guid.NewGuid();
@@ -157,20 +128,35 @@ public sealed class HumanSummaryViewComponentTests
         users.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
             .Returns(UserInfo.Create(new User { Id = id, BurnerName = name }, [], [], null));
         var publicModel = new PublicPopoverViewModel { UserId = id, RoleLabels = ["Coordinator · Team"] };
-        var fullModel = new ProfileSummaryViewModel { UserId = id, HiddenTeams = ["Private team"], CampName = "Private camp" };
+        var fullModel = new ProfileSummaryViewModel { UserId = id, HiddenTeams = ["Private team"], CampName = "Visible camp" };
         var full = await RenderAsync("/Views/Shared/_HumanPopover.cshtml", fullModel, users);
         var reduced = await RenderAsync("/Views/Shared/_HumanPopoverPublic.cshtml", publicModel, users);
         foreach (var html in new[] { full, reduced })
             html.Should().Contain(HtmlEncoder.Default.Encode(name)).And.NotContain("<script>")
-                .And.NotContain("Private team").And.NotContain("Private camp");
-        reduced.Should().Contain("Coordinator").And.NotContain("fa-location-dot");
+                .And.NotContain("Private team");
+        full.Should().Contain("Visible camp");
+        reduced.Should().Contain("Coordinator").And.NotContain("fa-location-dot").And.NotContain("Visible camp");
         var missing = await RenderAsync("/Views/Shared/_HumanPopoverPublic.cshtml", new PublicPopoverViewModel { UserId = Guid.NewGuid() }, users);
         var unknown = new ResourceManager(typeof(SharedResource)).GetString("Common_Unknown", CultureInfo.CurrentUICulture)!;
         missing.Should().Contain(HtmlEncoder.Default.Encode(unknown));
     }
 
     [HumansFact]
-    public async Task Merge_history_and_choices_render_exact_account_names_without_following_redirects()
+    public async Task Popover_FreeCamping_IsLocalized()
+    {
+        using var culture = new CultureScope("es");
+        var users = Substitute.For<IUserService>();
+        var model = new ProfileSummaryViewModel { UserId = Guid.NewGuid(), IsFreeCamping = true };
+
+        var html = await RenderAsync("/Views/Shared/_HumanPopover.cshtml", model, users);
+
+        var label = new ResourceManager(typeof(SharedResource)).GetString(
+            "Settings_TabFreeCamping", CultureInfo.CurrentUICulture)!;
+        html.Should().Contain(HtmlEncoder.Default.Encode(label));
+    }
+
+    [HumansFact]
+    public async Task MergeViews_Accounts_RenderExactNames()
     {
         var id = Guid.NewGuid();
         var users = Substitute.For<IUserService>();

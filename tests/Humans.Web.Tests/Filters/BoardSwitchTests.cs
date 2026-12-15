@@ -64,7 +64,7 @@ public sealed class BoardSwitchTests(NoDatabaseFactory factory) : IClassFixture<
     [InlineData("GovernanceController", "Index")]
     [InlineData("GovernanceController", "Body")]
     [InlineData("GovernanceApplicationsController", "Admin")]
-    [InlineData("GovernanceVotesAdminController", "Index")]
+    [InlineData("GovernanceAssemblyAdminController", "Index")]
     public async Task OnResourceExecution_GovernanceOff_OtherPagesAnswerNotFound(string controller, string action)
     {
         (await RunsAsync(controller, action, Governance)).Should().BeFalse();

@@ -7,8 +7,6 @@ using Humans.Expenses.Contracts;
 using Humans.Expenses.Services;
 using Humans.Finance.Contracts;
 using Humans.Preapprovals.Contracts;
-using Humans.Users.Contracts;
-using Humans.Teams.Contracts;
 using Microsoft.Extensions.Localization;
 using NodaTime;
 
@@ -25,22 +23,19 @@ internal sealed class ExpensePageBuilder(
     IClock clock,
     IStringLocalizer<ExpensesResource> localizer)
 {
-    private DateTimeZone OrgZone => orgTimeZone.Zone;
-    internal LocalDate Today => clock.GetCurrentInstant().InZone(OrgZone).Date;
+    internal LocalDate Today => clock.GetCurrentInstant().InZone(orgTimeZone.Zone).Date;
 
-    public async Task<ExpensesIndexViewModel> BuildIndexAsync(UserInfo viewer, CancellationToken ct = default)
+    public async Task<ExpensesIndexViewModel> BuildIndexAsync(Guid userId, CancellationToken ct = default)
     {
-        var userId = viewer.Id;
-        // Newest first across every merged account id, not per id.
         var reports = (await service.GetForSubmitterAsync(userId, ct))
             .OrderByDescending(r => r.CreatedAt).ToList();
         var activeYear = await budgetService.GetActiveYearAsync(ct);
 
         var bookingLabels = await ResolveBookingLabelsAsync(reports, ct);
 
-        var coordinatorQueue = await review.GetCoordinatorQueueAsync(userId, ct);
-        var endorsesSomewhere = (await permissions.GetOwnersAsync(userId, ExpensesPermissions.Endorse, ct)).Count > 0;
-        var openGrants = (await PreapprovalGrantQueries.ListClaimableAsync(preapprovals, viewer.AllUserIds, ct))
+        var coordinatorQueue = await review.GetCoordinatorQueueAsync(ct);
+        var endorsesSomewhere = (await permissions.GetOwnersAsync(ExpensesPermissions.Endorse, ct)).Count > 0;
+        var openGrants = (await PreapprovalGrantQueries.ListClaimableAsync(preapprovals, userId, ct))
             .OrderBy(g => g.ClaimBy).ThenBy(g => g.ProgramName, StringComparer.OrdinalIgnoreCase).ToList();
 
         // Own account only. GetCreditorLedgerAsync returns null both for "not bound" and "bound, nothing cached
@@ -80,11 +75,13 @@ internal sealed class ExpensePageBuilder(
     }
 
     public async Task<ExpenseReviewViewModel> BuildReviewAsync(
-        IReadOnlyList<ExpenseReportDto> visibleReports, bool isFinanceAdmin, CancellationToken ct = default)
+        IReadOnlyList<ExpenseReportDto> visibleReports, bool isFinanceAdmin, bool canReadTotals,
+        CancellationToken ct = default)
     {
         var reports = visibleReports
             .OrderByDescending(r => r.SubmittedAt ?? r.CreatedAt)
             .ToList();
+        var allReports = canReadTotals ? await service.GetAllAsync(ct) : null;
         return new ExpenseReviewViewModel
         {
             Reports = reports,
@@ -94,11 +91,12 @@ internal sealed class ExpensePageBuilder(
                 ? (await review.GetFailedHoldedPushReportIdsAsync(ct)).ToHashSet()
                 : [],
             IsFinanceAdmin = isFinanceAdmin,
+            AllReportTotals = allReports is null ? null : (allReports.Count, allReports.Sum(r => r.Total)),
         };
     }
 
     public async Task<IReadOnlyDictionary<Guid, string>> ResolveBookingLabelsAsync(
-        IReadOnlyList<ExpenseReportDto> reports, CancellationToken ct)
+        IReadOnlyList<ExpenseReportDto> reports, CancellationToken ct = default)
     {
         var labels = new Dictionary<Guid, string>();
         if (reports.Count == 0) return labels;
@@ -160,6 +158,6 @@ internal sealed class ExpensePageBuilder(
     {
         var iban = await finance.GetIbanAsync(userId, ct);
         var hasIban = !string.IsNullOrEmpty(iban);
-        return (hasIban, hasIban ? IbanFormatter.Mask(iban!) : null);
+        return (hasIban, hasIban ? IbanFormatter.Mask(iban) : null);
     }
 }

@@ -68,7 +68,7 @@ public class ExpenseReportViewTests
     [Xunit.InlineData(false, false)] // category coordinator: views the report, neither submitter nor finance admin
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(false, true)]
-    public async Task Detail_ShowsReportLocalPaymentStatus_ToEveryViewer_AndAccountWideRows_OnlyToSubmitterAndFinance(
+    public async Task Detail_AccountWideRows_ShowToEveryViewer(
         bool isSubmitter, bool isFinanceAdmin)
     {
         var html = await RenderAsync("Detail", new ExpenseDetailViewModel
@@ -91,19 +91,44 @@ public class ExpenseReportViewTests
             },
         });
 
-        var privileged = isSubmitter || isFinanceAdmin;
         html.Should().Contain("Payment status").And.Contain("Registered in Holded");
-        html.Contains("Includes", StringComparison.Ordinal).Should().Be(privileged);
-        html.Contains("913", StringComparison.Ordinal).Should().Be(privileged);
-        html.Contains("2026-03-09", StringComparison.Ordinal).Should().Be(privileged);
-        html.Contains("Holded sync", StringComparison.Ordinal).Should().Be(isFinanceAdmin);
+        html.Should().Contain("Includes").And.Contain("913").And.Contain("2026-03-09");
+        html.Should().Contain("Holded sync");
+    }
+
+    [HumansTheory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task Detail_FailedPush_RequeueOnlyForFinance(bool canRequeue)
+    {
+        var html = await RenderAsync("Detail", new ExpenseDetailViewModel
+        {
+            Report = Report(ExpenseReportStatus.Approved),
+            BookingLabel = "2026",
+            CanRequeueHoldedPush = canRequeue,
+            HoldedTimeline = new ExpenseHoldedTimeline
+            {
+                RegisteredInHolded = false,
+                OwedToMember = 0m,
+                MemberRegisteredTotal = 0m,
+                OtherAmount = 0m,
+                Paid = false,
+                TotalPaid = 0m,
+                SyncState = ExpenseHoldedSyncState.Failed,
+                RetryCount = 3,
+                LastError = "400 Bad Request",
+            },
+        });
+
+        html.Should().Contain("Given up after 3 attempts.").And.Contain("400 Bad Request");
+        html.Contains("Re-queue push", StringComparison.Ordinal).Should().Be(canRequeue);
     }
 
     [HumansTheory]
     [Xunit.InlineData(false, false)]
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(false, true)]
-    public async Task Detail_ShowsOwedToYou_AndAwaitingPayment_OnlyToTheirAudience(
+    public async Task Detail_OwedAmount_VoicedToViewer(
         bool isSubmitter, bool isFinanceAdmin)
     {
         var html = await RenderAsync("Detail", new ExpenseDetailViewModel
@@ -125,13 +150,14 @@ public class ExpenseReportViewTests
         });
 
         html.Contains("owed to you", StringComparison.Ordinal).Should().Be(isSubmitter);
-        html.Contains("Awaiting payment", StringComparison.Ordinal).Should().Be(isSubmitter || isFinanceAdmin);
+        html.Contains("owed to the member", StringComparison.Ordinal).Should().Be(!isSubmitter);
+        html.Should().Contain("Awaiting payment");
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Iban_OnBehalfGuidanceUsesTheHumanEvenWhenTheMemberIsMissing(bool missingMember)
+    public async Task Iban_OnBehalfMemberMissing_UsesHuman(bool missingMember)
     {
         using var culture = new CultureScope("en");
         var memberId = Guid.NewGuid();
@@ -161,7 +187,7 @@ public class ExpenseReportViewTests
     }
 
     [HumansFact]
-    public async Task Review_RendersTheSubmitterInBothGridAndFailedBannerWithoutAddingSpaceBeforeTheComma()
+    public async Task Review_Submitter_HasNoSpaceBeforeComma()
     {
         var report = Report(ExpenseReportStatus.Approved);
         const string name = "Member <script>&";
@@ -308,10 +334,10 @@ public class ExpenseReportViewTests
         builder.Services.AddControllersWithViews()
             .AddApplicationPart(typeof(ExpensesResource).Assembly)
             .AddApplicationPart(typeof(HumanViewComponent).Assembly)
-            .AddApplicationPart(typeof(AuditLog.ViewComponents.AuditLogViewComponent).Assembly)
+            .AddApplicationPart(typeof(Audit.ViewComponents.AuditLogViewComponent).Assembly)
             .AddViewLocalization();
         builder.Services.AddSingleton(users ?? Substitute.For<IUserService>());
-        builder.Services.AddSingleton(Substitute.For<Humans.AuditLog.Contracts.IAuditViewerService>());
+        builder.Services.AddSingleton(Substitute.For<Humans.Audit.Contracts.IAuditViewerService>());
         builder.Services.AddHttpContextAccessor();
         var url = Substitute.For<IUrlHelper>();
         url.Action(Arg.Any<UrlActionContext>()).Returns("/");

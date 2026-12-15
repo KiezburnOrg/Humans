@@ -1,4 +1,7 @@
-using Humans.AuditLog.Contracts;
+using System.Collections.Concurrent;
+using DnsClient;
+using DnsClient.Protocol;
+using Humans.Audit.Contracts;
 using Humans.Base.Helpers;
 using Humans.Users.Contracts;
 using NodaTime;
@@ -9,7 +12,9 @@ internal sealed class EmailProblemsService(
     IUserEmailService userEmailService,
     IUserManagement userService,
     IAuditLogService audit,
-    IClock clock)
+    IClock clock,
+    ILookupClient dns,
+    ILogger<EmailProblemsService> logger)
     : IEmailProblemsService
 {
     public async Task<EmailProblemsReport> ScanAsync(CancellationToken ct = default)
@@ -67,6 +72,71 @@ internal sealed class EmailProblemsService(
         return new EmailProblemsReport(clock.GetCurrentInstant(), problems);
     }
 
+    public async Task<IReadOnlyList<EmailProblem>> CheckMailDomainsAsync(CancellationToken ct = default)
+    {
+        var allInfos = await userService.GetAllUserInfosAsync(ct).ConfigureAwait(false);
+        var addresses = allInfos
+            .Where(i => !i.IsTombstone)
+            .SelectMany(i => i.UserEmails.Select(e => (UserId: i.Id, EmailId: e.Id, e.Email, Domain: DomainOf(e.Email))))
+            .Where(a => a.Domain.Length > 0)
+            .ToList();
+
+        var statuses = new ConcurrentDictionary<string, EmailProblemKind?>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(
+            addresses.Select(a => a.Domain).Distinct(StringComparer.Ordinal),
+            new ParallelOptions { MaxDegreeOfParallelism = 16, CancellationToken = ct },
+            async (domain, token) => statuses[domain] = await CheckDomainAsync(domain, token));
+
+        return [.. addresses
+            .Where(a => statuses[a.Domain] is not null)
+            .Select(a => new EmailProblem(statuses[a.Domain]!.Value, a.UserId, null, a.EmailId, a.Email))];
+    }
+
+    private static string DomainOf(string email)
+    {
+        var at = email.LastIndexOf('@');
+        return at < 0 ? "" : email[(at + 1)..].Trim().TrimEnd('.').ToLowerInvariant();
+    }
+
+    // RFC 5321 §5.1: with no MX record, mail goes to the domain's own A/AAAA address.
+    // RFC 7505: a lone MX of "." says the domain takes no mail.
+    private async Task<EmailProblemKind?> CheckDomainAsync(string domain, CancellationToken ct)
+    {
+        try
+        {
+            var mx = await dns.QueryAsync(domain, QueryType.MX, cancellationToken: ct);
+            if (mx.Header.ResponseCode == DnsHeaderResponseCode.NotExistentDomain)
+                return EmailProblemKind.DomainNotFound;
+            if (mx.HasError)
+                return EmailProblemKind.DomainLookupFailed;
+
+            var exchanges = mx.Answers.MxRecords().ToList();
+            if (exchanges.Count > 0)
+                return exchanges.All(r => string.Equals(r.Exchange.Value, ".", StringComparison.Ordinal)) ? EmailProblemKind.DomainHasNoMailServer : null;
+
+            foreach (var type in new[] { QueryType.A, QueryType.AAAA })
+            {
+                var address = await dns.QueryAsync(domain, type, cancellationToken: ct);
+                if (address.HasError)
+                    return EmailProblemKind.DomainLookupFailed;
+                if (address.Answers.OfType<AddressRecord>().Any())
+                    return null;
+            }
+            return EmailProblemKind.DomainHasNoMailServer;
+        }
+        catch (DnsResponseException ex)
+        {
+            logger.LogWarning(ex, "DNS lookup failed for mail domain {Domain}", domain);
+            return EmailProblemKind.DomainLookupFailed;
+        }
+        catch (ArgumentException ex)
+        {
+            // Not a valid DNS name, so no such domain can exist.
+            logger.LogInformation(ex, "Mail domain {Domain} is not a valid DNS name", domain);
+            return EmailProblemKind.DomainNotFound;
+        }
+    }
+
     public async Task<IReadOnlyList<(Guid UserId, string Email)>> BackfillLegacyIdentityEmailsAsync(
         Guid actorUserId, CancellationToken ct = default)
     {
@@ -84,7 +154,7 @@ internal sealed class EmailProblemsService(
             {
                 // The user already has an unverified row for the address. Verify it instead; an address
                 // another account has confirmed is refused, and the row stays listed until the two are merged.
-                var verification = await userEmailService.AdminMarkVerifiedAsync(
+                var verification = await userEmailService.MarkVerifiedAsync(
                     info.Id, emailAddition.EmailId, actorUserId, ct);
                 if (verification.NoPendingVerification || verification.ErrorKey is not null)
                     continue;

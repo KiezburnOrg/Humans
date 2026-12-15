@@ -31,18 +31,20 @@ internal static class AnalyzerTestHarness
     /// </param>
     /// <param name="sourcePath">Optional declaring path for folder-scoped rules.</param>
     /// <param name="additionalFile">Optional additional file handed to the analyzer, as MSBuild <c>AdditionalFiles</c> does.</param>
+    /// <param name="extraSources">Optional further source files compiled into the same assembly, for rules about several files.</param>
     public static async Task<ImmutableArray<Diagnostic>> RunAsync(
         DiagnosticAnalyzer analyzer,
         string assemblyName,
         string source,
         string? referencedSource = null,
         string sourcePath = "",
-        (string Path, string Text)? additionalFile = null)
+        (string Path, string Text)? additionalFile = null,
+        IReadOnlyList<(string Path, string Text)>? extraSources = null)
     {
         var references = BaseReferences;
         if (referencedSource is not null)
         {
-            var referencedTree = CSharpSyntaxTree.ParseText(referencedSource, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            var referencedTree = CSharpSyntaxTree.ParseText(referencedSource);
             var referencedCompilation = CSharpCompilation.Create(
                 assemblyName: assemblyName + ".Stubs",
                 syntaxTrees: [referencedTree],
@@ -53,16 +55,16 @@ internal static class AnalyzerTestHarness
             references = references.Add(referencedCompilation.ToMetadataReference());
         }
 
-        var syntaxTree = CSharpSyntaxTree.ParseText(source, path: sourcePath, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+        var syntaxTree = CSharpSyntaxTree.ParseText(source, path: sourcePath);
         var compilation = CSharpCompilation.Create(
             assemblyName: assemblyName,
-            syntaxTrees: [syntaxTree],
+            syntaxTrees: [syntaxTree, .. (extraSources ?? []).Select(s => CSharpSyntaxTree.ParseText(s.Text, path: s.Path))],
             references: references,
             options: new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable));
 
-        var compileDiagnostics = compilation.GetDiagnostics(Xunit.TestContext.Current.CancellationToken)
+        var compileDiagnostics = compilation.GetDiagnostics()
             .Where(d => d.Severity == DiagnosticSeverity.Error)
             .ToImmutableArray();
         if (compileDiagnostics.Length > 0)
@@ -76,7 +78,7 @@ internal static class AnalyzerTestHarness
             ? new AnalyzerOptions([new InMemoryAdditionalText(file.Path, file.Text)])
             : null;
         var withAnalyzers = compilation.WithAnalyzers([analyzer], options);
-        return await withAnalyzers.GetAnalyzerDiagnosticsAsync(Xunit.TestContext.Current.CancellationToken).ConfigureAwait(false);
+        return await withAnalyzers.GetAnalyzerDiagnosticsAsync().ConfigureAwait(false);
     }
 
     /// <summary>

@@ -50,13 +50,10 @@
     <ProjectReference Include="..\..\Humans.Base\Humans.Base.csproj" />
     <ProjectReference Include="..\Humans.Users.Contracts\Humans.Users.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Auth\Humans.Auth.csproj" />
-    <ProjectReference Include="..\Humans.AuditLog\Humans.AuditLog.csproj" />
-    <ProjectReference Include="..\Humans.Email.Contracts\Humans.Email.Contracts.csproj" />
-    <ProjectReference Include="..\Humans.Notifications.Contracts\Humans.Notifications.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
+    <ProjectReference Include="..\Humans.Notifications\Humans.Notifications.csproj" />
     <ProjectReference Include="..\Humans.Settings\Humans.Settings.csproj" />
     <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
-    <!-- Permissions: declares Google.ManageResources, and checks it on departments. -->
-    <ProjectReference Include="..\Humans.Permissions\Humans.Permissions.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -78,7 +75,6 @@
     <PackageReference Include="Google.Apis.Drive.v3" PrivateAssets="compile" />
     <PackageReference Include="Google.Apis.DriveActivity.v2" PrivateAssets="compile" />
     <PackageReference Include="Google.Apis.Groupssettings.v1" PrivateAssets="compile" />
-    <PackageReference Include="Hangfire.Core" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="NodaTime" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />

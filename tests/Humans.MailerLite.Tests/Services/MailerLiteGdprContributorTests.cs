@@ -14,7 +14,6 @@ namespace Humans.MailerLite.Tests.Services;
 /// </summary>
 public class MailerLiteGdprContributorTests
 {
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private readonly IMailerLiteService _mailerLite = Substitute.For<IMailerLiteService>();
     private readonly IUserService _users = Substitute.For<IUserService>();
@@ -48,28 +47,25 @@ public class MailerLiteGdprContributorTests
         _users.GetRawUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(info);
     }
 
-    private Task EraseAsync() =>
-        EraseAsync(apiKey: "key");
-
-    private Task EraseAsync(string apiKey) =>
+    private Task EraseAsync(string apiKey = "key") =>
         new MailerLiteGdprContributor(
             _mailerLite, _users,
             Microsoft.Extensions.Options.Options.Create(new MailerLiteOptions { ApiKey = apiKey }))
-            .EraseForUserAsync(_userId, Ct);
+            .EraseForUserAsync(_userId, CancellationToken.None);
 
     /// <summary>Without it, a deployment that has no MailerLite account could never finish an account deletion.</summary>
     [HumansFact]
-    public async Task WithNoApiKey_ErasureCallsNothing()
+    public async Task EraseForUserAsync_NoApiKey_CallsNothing()
     {
         Emails("a@example.org", "a@example.org");
 
         await EraseAsync(apiKey: "");
 
-        await _mailerLite.DidNotReceiveWithAnyArgs().DeleteSubscriberAsync(default!, default);
+        await _mailerLite.DidNotReceiveWithAnyArgs().DeleteSubscriberAsync(default!);
     }
 
     [HumansFact]
-    public async Task EraseForUserAsync_ArchivedId_DoesNotDeleteTheLivingSurvivorsSubscriptions()
+    public async Task EraseForUserAsync_ArchivedId_KeepsSurvivorsSubscriptions()
     {
         var survivorId = Guid.NewGuid();
         const string address = "survivor@example.com";
@@ -92,7 +88,7 @@ public class MailerLiteGdprContributorTests
     }
 
     [HumansFact]
-    public async Task EraseForUserAsync_ArchivedId_StillDeletesItsOwnVerifiedRows()
+    public async Task EraseForUserAsync_ArchivedId_DeletesOwnVerifiedRows()
     {
         const string owned = "archived@example.com";
         const string survivor = "survivor@example.com";
@@ -126,7 +122,7 @@ public class MailerLiteGdprContributorTests
     }
 
     [HumansFact]
-    public async Task EraseForUserAsync_IncludesTheVerifiedPrimaryAlongsideOtherVerifiedAddresses()
+    public async Task EraseForUserAsync_VerifiedPrimary_IsIncluded()
     {
         Emails("frank@nobodies.team", "frank@gmail.com");
 
@@ -182,7 +178,7 @@ public class MailerLiteGdprContributorTests
     }
 
     [HumansFact]
-    public async Task EraseForUserAsync_CancellationDuringDelete_FinishesCurrentDeleteAndStopsBeforeNext()
+    public async Task EraseForUserAsync_CancelledDuringDelete_StopsBeforeNext()
     {
         using var cancellation = new CancellationTokenSource();
         var attemptedAddresses = new List<string>();
@@ -206,24 +202,5 @@ public class MailerLiteGdprContributorTests
         attemptedAddresses.Should().ContainSingle().Which.Should()
             .BeOneOf("first@example.org", "second@example.org");
         deleteTokens.Should().ContainSingle().Which.Should().Be(CancellationToken.None);
-    }
-
-    [HumansFact]
-    public async Task EraseForUserAsync_CancellationDuringRawLookup_PropagatesWithoutDeleting()
-    {
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-        var contributor = new MailerLiteGdprContributor(
-            _mailerLite, _users,
-            Microsoft.Extensions.Options.Options.Create(new MailerLiteOptions { ApiKey = "key" }));
-        _users.GetRawUserInfoAsync(_userId, Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UserInfo?>(Task.FromCanceled<UserInfo?>(cancellation.Token)));
-
-        var action = () => contributor.EraseForUserAsync(_userId, cancellation.Token);
-        await action.Should().ThrowAsync<OperationCanceledException>();
-
-        await _users.Received(1).GetRawUserInfoAsync(_userId, cancellation.Token);
-        await _mailerLite.DidNotReceive()
-            .DeleteSubscriberAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 }

@@ -3,8 +3,8 @@
 | Controller | Scope | Roles | Source |
 |---|---|---|---|
 | `ProfileController` (own profile), `ProfileEmailsController` (email grids), `ProfileViewController` (others' profiles, picture, popovers) — all `[Route("Profile")]` | Class | `[Authorize]` (authenticated) | — |
-| `ProfileController` / `ProfileEmailsController` own-profile actions (`Index`, `Me`, `Me/Edit`, `Me/Medical`, `Me/Emails/*`, `Me/LinkedAccounts/Unlink`) | Action | `[Authorize]` (authenticated) | `[AllowBeforeActiveMembership]` — own-profile maintenance stays reachable before Active; `ProfileViewController` has none |
-| `UserEmailConfirmationController` (`/Users/Emails/Confirm`, `/Users/Emails/Merge`) | Class | Authenticated | `[Authorize]`; each action also requires the signed-in account to be the one the emailed token names |
+| `ProfileController` / `ProfileEmailsController` own-profile actions (`Index`, `Me`, `UsersMe` (`/Users/Me`), `Me/Edit`, `Me/Medical`, `SetHighContrast` (`Me/HighContrast`), `Emails`, `AddEmail`, `SetPrimary`, `SetEmailVisibility`, `DeleteEmail`, `ClearPrimary`, `Link`, `Unlink`, `UnlinkLinkedAccount`) | Action | `[Authorize]` (authenticated) | `[AllowBeforeActiveMembership]` — own-profile maintenance stays reachable before Active; `ProfileViewController` has none |
+| `UserEmailConfirmationController` (`/Users/Emails/Confirm`, `/Users/Emails/Merge`) | Class | Authenticated | `[Authorize]`; `Confirm` (GET), `ConfirmAddress` (`Confirm` POST) and `Merge` carry `[AllowBeforeActiveMembership]`, and each requires the signed-in account to be the one the emailed token names |
 | `ProfileViewController.Picture` | Action | `AllowAnonymous` | Override |
 | `ProfileViewController.RevealMedical` (POST `{id:guid}/Medical/Reveal`) | Action | `Admin, Board` | `UsersPolicies.MedicalDataViewer` — returns the medical-conditions text as JSON and writes a `MedicalConditionsRevealed` audit entry per reveal, which is what admits Board |
 | `ProfileViewController.RevealLegalName` (POST `{id:guid}/LegalName/Reveal`) | Action | `UsersAdmin, Board, Admin` | `UsersPolicies.Read` — Kiez Burn fork; returns the legal name as JSON and writes a `LegalNameRevealed` audit entry per reveal |
@@ -19,14 +19,14 @@
 | `ProfileApiController.BurnerNameCount` | Action | `[Authorize]` inherited (`[HttpGet("burner-name-count")]`) | — (excludes the authenticated viewer; self-exclusion uses session identity, not a caller-supplied id) |
 | `ProfileApiController.GetByUserId` | Action | `[Authorize]` inherited (`[HttpGet("by-userid/{userId:guid}")]`) | — |
 | `UsersAdminController.PurgeHuman` | Action | `Admin` | `PolicyNames.AdminOnly` (override on the class-level `UsersPolicies.Read` controller) |
-| `UsersAdminController.Audience` | Action | `Admin` | `PolicyNames.AdminOnly` (override on the class-level `UsersPolicies.Read` controller) |
 | `UsersAdminAccountMergesController` | Class | `Admin` | `PolicyNames.AdminOnly` (account-merge surface at `/Users/Admin/AccountMerges`; `Index` and `Merge` inherit) |
+| `UsersAdminErasedAddressesController` | Class | `Admin` | `PolicyNames.AdminOnly` (erased list at `/Users/Admin/ErasedAddresses`; `Index`, `Check` and `Remove` inherit) |
 | `ProfileAdminController` | Class | `Admin` | `PolicyNames.AdminOnly` |
 
 ## Resource-Based Authorization Handler
 
 | Handler | Requirement | Resource | Path |
 |---|---|---|---|
-| `UserEmailAuthorizationHandler` | `UserEmailOperationRequirement` (`View`: self, UsersAdmin, Admin, Board; `Edit`: self, UsersAdmin, Admin) | `Guid` (target user id) | `Authorization/UserEmailAuthorizationHandler.cs` (registered in `Section.cs`) |
+| `UserEmailAuthorizationHandler` | `UserEmailOperationRequirement` (`View`: self, UsersAdmin, Admin, Board; `Edit`: self, UsersAdmin, Admin) | `Guid` (target user id) | `Authorization/UserEmailAuthorizationHandler.cs` (registered in `Section.cs`; an adapter over `UsersCaller.CanReachEmailsAsync`, so the rule lives once in the service layer) |
 
 Email self-access compares the resolved actor's surviving id with the exact target id; it never expands credential ownership to merged-away ids. A missing actor has no self grant. Role grants do not require an actor lookup.

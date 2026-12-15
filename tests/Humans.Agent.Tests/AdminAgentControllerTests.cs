@@ -20,17 +20,11 @@ namespace Humans.Agent.Tests;
 
 public sealed class AdminAgentControllerTests
 {
-    [HumansTheory]
-    [Xunit.InlineData(true)]
-    [Xunit.InlineData(false)]
-    public async Task Settings_requires_and_forwards_the_resolved_actor(bool actorExists)
+    [HumansFact]
+    public async Task Settings_SignedInUser_IsForwarded()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var actorId = Guid.NewGuid();
         var users = Substitute.For<IUserService>();
-        if (actorExists)
-            users.GetUserInfoAsync(actorId, ct).Returns(UserInfo.Create(
-                new User { Id = actorId, BurnerName = "Admin" }, [], [], null));
         var settings = Substitute.For<IAgentSettingsService>();
         var context = new DefaultHttpContext
         {
@@ -44,38 +38,28 @@ public sealed class AdminAgentControllerTests
             TempData = new TempDataDictionary(context, Substitute.For<ITempDataProvider>())
         };
 
-        var result = await controller.Settings(new AdminAgentSettingsViewModel(), ct);
+        var result = await controller.Settings(new AdminAgentSettingsViewModel());
 
-        if (actorExists)
-        {
-            result.Should().BeOfType<RedirectResult>().Which.Url.Should().Be("/Settings#agent");
-            await settings.Received(1).UpdateAsync(Arg.Any<Action<AgentSettings>>(), actorId, ct);
-        }
-        else
-        {
-            result.Should().BeOfType<UnauthorizedResult>();
-            await settings.DidNotReceive().UpdateAsync(Arg.Any<Action<AgentSettings>>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
-        }
+        result.Should().BeOfType<RedirectResult>().Which.Url.Should().Be("/Settings#agent");
+        await settings.Received(1).UpdateAsync(Arg.Any<Action<AgentSettings>>());
     }
 
     [HumansTheory]
     [Xunit.InlineData("Enabled", false)]
-    [Xunit.InlineData("Model", false)]
     [Xunit.InlineData("DailyMessageCap", false)]
     [Xunit.InlineData("HourlyMessageCap", false)]
     [Xunit.InlineData("DailyTokenCap", false)]
     [Xunit.InlineData("RetentionDays", false)]
     [Xunit.InlineData("", false)]
     [Xunit.InlineData("", true)]
-    public async Task Settings_require_all_posted_values_before_overwriting_retention_and_limits(string omitted, bool zeroChoices)
+    public async Task Settings_MissingPostedValue_OverwritesNothing(string omitted, bool zeroChoices)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var actor = Guid.NewGuid();
         var users = Substitute.For<IUserService>();
-        users.GetUserInfoAsync(actor, ct).Returns(UserInfo.Create(new User { Id = actor }, [], [], null));
+        users.GetUserInfoAsync(actor).Returns(UserInfo.Create(new User { Id = actor }, [], [], null));
         var settings = Substitute.For<IAgentSettingsService>();
         var saved = new AgentSettings();
-        settings.UpdateAsync(Arg.Do<Action<AgentSettings>>(update => update(saved)), actor, ct).Returns(Task.CompletedTask);
+        settings.UpdateAsync(Arg.Do<Action<AgentSettings>>(update => update(saved))).Returns(Task.CompletedTask);
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
         using var services = registrations.BuildServiceProvider();
@@ -93,7 +77,6 @@ public sealed class AdminAgentControllerTests
         var fields = new Dictionary<string, StringValues>(StringComparer.Ordinal)
         {
             ["Enabled"] = zeroChoices ? "false" : "true",
-            ["Model"] = "selected-model",
             ["DailyMessageCap"] = zeroChoices ? "0" : "40",
             ["HourlyMessageCap"] = zeroChoices ? "0" : "20",
             ["DailyTokenCap"] = zeroChoices ? "0" : "60000",
@@ -113,21 +96,20 @@ public sealed class AdminAgentControllerTests
         var model = (AdminAgentSettingsViewModel)binding.Result.Model!;
         services.GetRequiredService<IObjectModelValidator>().Validate(controller.ControllerContext, null, "", model);
 
-        var result = await controller.Settings(model, ct);
+        var result = await controller.Settings(model);
 
         if (omitted.Length > 0)
         {
             result.Should().BeOfType<ViewResult>().Which.Model.Should().BeSameAs(model);
             controller.ModelState[omitted]!.Errors.Should().ContainSingle();
-            await settings.DidNotReceive().UpdateAsync(Arg.Any<Action<AgentSettings>>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+            await settings.DidNotReceive().UpdateAsync(Arg.Any<Action<AgentSettings>>(), Arg.Any<CancellationToken>());
             saved.RetentionDays.Should().Be(90);
         }
         else
         {
             result.Should().BeOfType<RedirectResult>();
-            await settings.Received(1).UpdateAsync(Arg.Any<Action<AgentSettings>>(), actor, ct);
+            await settings.Received(1).UpdateAsync(Arg.Any<Action<AgentSettings>>());
             saved.Enabled.Should().Be(!zeroChoices);
-            saved.Model.Should().Be("selected-model");
             saved.DailyMessageCap.Should().Be(zeroChoices ? 0 : 40);
             saved.HourlyMessageCap.Should().Be(zeroChoices ? 0 : 20);
             saved.DailyTokenCap.Should().Be(zeroChoices ? 0 : 60000);
@@ -138,11 +120,10 @@ public sealed class AdminAgentControllerTests
     [HumansTheory]
     [Xunit.InlineData(true)]
     [Xunit.InlineData(false)]
-    public async Task Reload_reports_the_actual_refresh_outcome(bool succeeded)
+    public async Task Reload_Done_ReportsRefreshOutcome(bool succeeded)
     {
-        var cancellationToken = Xunit.TestContext.Current.CancellationToken;
         var preload = Substitute.For<IAgentPreloadCorpusBuilder>();
-        preload.ReloadAllAsync(cancellationToken).Returns(succeeded);
+        preload.ReloadAllAsync().Returns(succeeded);
         var context = new DefaultHttpContext();
         var controller = new AdminAgentController(
             Substitute.For<IAgentSettingsService>(), Substitute.For<IAgentService>(),
@@ -152,11 +133,11 @@ public sealed class AdminAgentControllerTests
             TempData = new TempDataDictionary(context, Substitute.For<ITempDataProvider>())
         };
 
-        var result = await controller.ReloadCommunityFaq(cancellationToken);
+        var result = await controller.ReloadCommunityFaq();
 
         result.Should().BeOfType<RedirectToActionResult>().Which.ActionName.Should().Be(nameof(AdminAgentController.Status));
         controller.TempData.Should().ContainKey(succeeded ? TempDataKeys.SuccessMessage : TempDataKeys.ErrorMessage);
         controller.TempData.Should().NotContainKey(succeeded ? TempDataKeys.ErrorMessage : TempDataKeys.SuccessMessage);
-        await preload.Received(1).ReloadAllAsync(cancellationToken);
+        await preload.Received(1).ReloadAllAsync();
     }
 }

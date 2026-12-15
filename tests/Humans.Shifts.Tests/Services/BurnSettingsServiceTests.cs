@@ -16,11 +16,11 @@ public sealed class BurnSettingsServiceTests
 {
     private readonly IShiftManagementRepository _repo = Substitute.For<IShiftManagementRepository>();
     private readonly ISettingsService _settingsService = Substitute.For<ISettingsService>();
-    private readonly BurnSettingsService _service;
+    private readonly IBurnSettingsService _service;
 
     public BurnSettingsServiceTests()
     {
-        _service = new BurnSettingsService(new EventCalendarResolver(_settingsService, _repo));
+        _service = new EventCalendarResolver(_settingsService, _repo);
     }
 
     private void StubActiveCalendar(EventSettingsInfo info) =>
@@ -37,7 +37,7 @@ public sealed class BurnSettingsServiceTests
         StubCalendarById(calendar);
         _repo.GetEventSettingsByIdAsync(id, Arg.Any<CancellationToken>()).Returns((EventSettings?)null);
 
-        var result = await _service.GetByIdAsync(id, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetByIdAsync(id);
 
         result.Should().NotBeNull();
         result.Id.Should().Be(id);
@@ -47,7 +47,7 @@ public sealed class BurnSettingsServiceTests
     }
 
     [HumansFact]
-    public async Task GetByIdAsync_ShiftsOwnSubPeriodsWin_UnsetOnesUseShiftsDefaults()
+    public async Task GetByIdAsync_OwnSubPeriods_WinOverDefaults()
     {
         var id = Guid.NewGuid();
         var calendar = NewCalendar(id);
@@ -59,7 +59,7 @@ public sealed class BurnSettingsServiceTests
             SubPeriodFinishingWeekendStart = -2,
         });
 
-        var result = await _service.GetByIdAsync(id, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetByIdAsync(id);
 
         result!.FirstCrewStartOffset.Should().Be(-30);
         result.SetupWeekStartOffset.Should().Be(-16);
@@ -68,9 +68,9 @@ public sealed class BurnSettingsServiceTests
     }
 
     [HumansFact]
-    public async Task GetByIdAsync_ReturnsNull_WhenSettingsHasNoSuchCalendar()
+    public async Task GetByIdAsync_UnknownCalendar_ReturnsNull()
     {
-        var result = await _service.GetByIdAsync(Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetByIdAsync(Guid.NewGuid());
 
         result.Should().BeNull();
     }
@@ -78,19 +78,19 @@ public sealed class BurnSettingsServiceTests
     [HumansFact]
     public async Task GetActiveAsync_ReturnsNull_WhenSettingsHasNoActiveEvent()
     {
-        var result = await _service.GetActiveAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetActiveAsync();
 
         result.Should().BeNull();
     }
 
     [HumansFact]
-    public async Task GetActiveAsync_NoLocalKnobsRowYet_DefaultsIsShiftBrowsingOpenToFalse()
+    public async Task GetActiveAsync_NoKnobsRow_BrowsingIsClosed()
     {
         var calendar = NewCalendar(Guid.NewGuid());
         StubActiveCalendar(calendar);
         _repo.GetEventSettingsByIdAsync(calendar.Id, Arg.Any<CancellationToken>()).Returns((EventSettings?)null);
 
-        var result = await _service.GetActiveAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetActiveAsync();
 
         result.Should().NotBeNull();
         result.Id.Should().Be(calendar.Id);
@@ -102,20 +102,20 @@ public sealed class BurnSettingsServiceTests
     }
 
     [HumansFact]
-    public async Task GetActiveAsync_LocalKnobsRowExists_UsesItsIsShiftBrowsingOpen()
+    public async Task GetActiveAsync_KnobsRowExists_UsesItsBrowsingFlag()
     {
         var calendar = NewCalendar(Guid.NewGuid());
         StubActiveCalendar(calendar);
         _repo.GetEventSettingsByIdAsync(calendar.Id, Arg.Any<CancellationToken>())
             .Returns(new EventSettings { Id = calendar.Id, IsShiftBrowsingOpen = true });
 
-        var result = await _service.GetActiveAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetActiveAsync();
 
         result!.IsShiftBrowsingOpen.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task GetEarlyEntryCapacityForDay_OnReturnedDto_PerformsStepFunctionLookup()
+    public async Task GetEarlyEntryCapacityForDay_Dto_UsesStepLookup()
     {
         var calendar = NewCalendar(Guid.NewGuid()) with
         {
@@ -124,7 +124,7 @@ public sealed class BurnSettingsServiceTests
         StubActiveCalendar(calendar);
         _repo.GetEventSettingsByIdAsync(calendar.Id, Arg.Any<CancellationToken>()).Returns((EventSettings?)null);
 
-        var result = await _service.GetActiveAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetActiveAsync();
 
         result.Should().NotBeNull();
         result.GetEarlyEntryCapacityForDay(-11).Should().Be(0);

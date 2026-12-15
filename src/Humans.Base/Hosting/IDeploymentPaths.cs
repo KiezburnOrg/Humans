@@ -1,5 +1,3 @@
-using Microsoft.AspNetCore.Http;
-
 namespace Humans.Base.Hosting;
 
 /// <summary>

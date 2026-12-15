@@ -4,6 +4,8 @@
     ViewData["Title"] = Model.Vote.Title;
     var orgZone = OrgTimeZone.Zone;
     var vote = Model.Vote;
+    // An agenda item's closing time is only a backstop: the Board ends its voting at the assembly.
+    var isAgendaItem = vote.GeneralAssemblyId is not null;
     var optionLabels = vote.Options.ToDictionary(o => o.Key, o => o.Label, StringComparer.Ordinal);
 
     string RankingSummary(IReadOnlyList<string>? ranking)
@@ -25,7 +27,11 @@
 </page-header>
 
 <p class="text-muted">
-    @if (vote.Status == AssemblyVoteStatus.Open)
+    @if (vote.Status == AssemblyVoteStatus.Open && isAgendaItem)
+    {
+        @Localizer["Governance_Votes_EndsDuringAssembly"]
+    }
+    else if (vote.Status == AssemblyVoteStatus.Open)
     {
         @Localizer["Governance_Votes_ClosesAt", vote.ClosesAt.ToDateTime(orgZone)]
     }
@@ -51,106 +57,36 @@
     </div>
 }
 
-<details class="card mb-4">
-    <summary class="card-header" style="cursor:pointer; min-height:44px; display:flex; align-items:center;">
-        @Localizer["Governance_Votes_OfficialTextHeading"]
-    </summary>
-    <div class="card-body">
-        @if (vote.IsTranslation)
-        {
-            <p class="alert alert-warning">@Localizer["Governance_Votes_TranslationNotice", vote.OfficialCulture]</p>
-        }
-        @Html.SanitizedMarkdown(vote.OfficialText)
-    </div>
-</details>
-
-@if (vote.CanCastBallot)
+@* An election may have no text: its ballot is the candidates. *@
+@if (!string.IsNullOrWhiteSpace(vote.OfficialText))
 {
-    <div class="card mb-4">
-        <div class="card-header">@Localizer["Governance_Votes_YourBallotHeading"]</div>
+    <details class="card mb-4" open>
+        <summary class="card-header">
+            @Localizer["Governance_Votes_OfficialTextHeading"]
+        </summary>
         <div class="card-body">
-            @if (vote.IsOnRoster && !vote.IsOfficial)
+            @if (vote.IsTranslation)
             {
-                <p class="alert alert-info">@Localizer["Governance_Votes_IndicativeBallotNotice"]</p>
+                <p class="alert alert-warning">@Localizer["Governance_Votes_TranslationNotice", vote.OfficialCulture]</p>
             }
-
-            <form asp-action="Ballot" asp-route-voteId="@vote.Id" method="post">
-                @Html.AntiForgeryToken()
-                <input type="hidden" name="VoteId" value="@vote.Id" />
-
-                @if (vote.Kind == AssemblyVoteKind.YesNo)
-                {
-                    var currentChoice = Model.ChoiceToShow;
-                    <div class="d-grid gap-2 mb-3">
-                        @foreach (var choice in new[] { AssemblyBallotChoice.Yes, AssemblyBallotChoice.No, AssemblyBallotChoice.Abstain })
-                        {
-                            var inputId = "choice-" + choice;
-                            var btnClass = choice switch
-                            {
-                                AssemblyBallotChoice.Yes => "btn-outline-success",
-                                AssemblyBallotChoice.No => "btn-outline-danger",
-                                _ => "btn-outline-secondary"
-                            };
-                            <input type="radio" class="btn-check" name="Choice" id="@inputId" value="@choice" required
-                                   @(currentChoice == choice ? "checked" : "") />
-                            <label class="btn @btnClass py-3 fs-5" for="@inputId">@Localizer["Governance_Votes_Choice_" + choice]</label>
-                        }
-                    </div>
-                }
-                else
-                {
-                    var isAbstain = Model.ChoiceToShow == AssemblyBallotChoice.Abstain;
-                    <div class="d-flex gap-2 mb-3">
-                        <input type="radio" class="btn-check" name="Choice" id="choice-Ranked" value="Ranked" @(isAbstain ? "" : "checked") />
-                        <label class="btn btn-outline-primary py-2 flex-fill" for="choice-Ranked">@Localizer["Governance_Votes_RankOptions"]</label>
-                        <input type="radio" class="btn-check" name="Choice" id="choice-Abstain" value="Abstain" @(isAbstain ? "checked" : "") />
-                        <label class="btn btn-outline-secondary py-2 flex-fill" for="choice-Abstain">@Localizer["Governance_Votes_AbstainOption"]</label>
-                    </div>
-
-                    <div class="table-responsive mb-3">
-                        <table class="table table-sm align-middle mb-0">
-                            <thead>
-                                <tr>
-                                    <th scope="col">@Localizer["Governance_Votes_RankedOptionHeader"]</th>
-                                    <th scope="col">@Localizer["Governance_Votes_RankedRankHeader"]</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @for (var i = 0; i < Model.RankedOptions.Count; i++)
-                                {
-                                    var row = Model.RankedOptions[i];
-                                    <tr>
-                                        <th scope="row">
-                                            @row.Label
-                                            <input type="hidden" name="RankedOptions[@i].OptionKey" value="@row.OptionKey" />
-                                        </th>
-                                        <td>
-                                            <select class="form-select" name="RankedOptions[@i].Selection" style="min-height:44px;">
-                                                <option value="">@Localizer["Governance_Votes_RankedUnranked"]</option>
-                                                @for (var rank = 1; rank <= Model.RankedOptions.Count; rank++)
-                                                {
-                                                    if (row.Selection == rank)
-                                                    {
-                                                        <option value="@rank" selected>@rank</option>
-                                                    }
-                                                    else
-                                                    {
-                                                        <option value="@rank">@rank</option>
-                                                    }
-                                                }
-                                            </select>
-                                        </td>
-                                    </tr>
-                                }
-                            </tbody>
-                        </table>
-                    </div>
-                }
-
-                <button type="submit" class="btn btn-primary w-100 py-2">@Localizer["Governance_Votes_Submit"]</button>
-            </form>
+            @Html.SanitizedMarkdown(vote.OfficialText)
         </div>
-    </div>
+    </details>
+}
+
+@* Above the ballot, not in the tap cards: those are buttons, and a profile link cannot sit inside one. *@
+<partial name="~/Views/Governance/Votes/_Candidates.cshtml" model="vote.Options" />
+
+@if (vote.CanCastBallot && isAgendaItem)
+{
+    <a asp-action="Item" asp-route-assemblyId="@vote.GeneralAssemblyId" asp-route-voteId="@vote.Id" class="btn btn-primary w-100 py-2 mb-4">
+        @(vote.OwnBallot is null ? Localizer["Governance_CastVote"] : Localizer["Governance_Flow_ChangeVote"])
+    </a>
+}
+else if (vote.CanCastBallot)
+{
+    var form = new AssemblyBallotFormModel(Model, Localizer["Governance_Votes_Submit"].Value, Flow: false);
+    <partial name="~/Views/Governance/Votes/_Ballot.cshtml" model="form" />
 }
 else if (vote.IsOnRoster)
 {
@@ -187,33 +123,20 @@ else
             {
                 <hr />
                 <h6>@Localizer["Governance_Votes_HistoryHeading"]</h6>
-                <div class="table-responsive">
-                    <table class="table table-sm">
-                        <thead>
-                            <tr>
-                                <th scope="col">@Localizer["Governance_Votes_HistoryRevisionHeader"]</th>
-                                <th scope="col">@Localizer["Governance_Votes_HistoryChoiceHeader"]</th>
-                                <th scope="col">@Localizer["Governance_Votes_HistoryWhenHeader"]</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach (var rev in ownBallot.History.OrderByDescending(r => r.Revision))
-                            {
-                                <tr>
-                                    <td>@rev.Revision</td>
-                                    <td>
-                                        @Localizer["Governance_Votes_Choice_" + rev.Choice.ToString()]
-                                        @if (vote.Kind == AssemblyVoteKind.RankedChoice && rev.Choice == AssemblyBallotChoice.Ranked)
-                                        {
-                                            <div class="small text-muted">@RankingSummary(rev.Ranking)</div>
-                                        }
-                                    </td>
-                                    <td>@rev.RecordedAt.ToDateTime(orgZone)</td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                </div>
+                Func<AssemblyBallotRevisionView, IHtmlContent> historyChoiceCell = @<text>
+                    @Localizer["Governance_Votes_Choice_" + item.Choice.ToString()]
+                    @if (vote.Kind == AssemblyVoteKind.RankedChoice && item.Choice == AssemblyBallotChoice.Ranked)
+                    {
+                        <div class="small text-muted">@RankingSummary(item.Ranking)</div>
+                    }
+                </text>;
+                Func<AssemblyBallotRevisionView, IHtmlContent> historyWhenCell = @<text>@item.RecordedAt.ToDateTime(orgZone)</text>;
+                var historyTable = TableModel.For(ownBallot.History.OrderByDescending(r => r.Revision).ToList())
+                    .Column(Localizer["Governance_Votes_HistoryRevisionHeader"].Value, r => r.Revision)
+                    .Template(Localizer["Governance_Votes_HistoryChoiceHeader"].Value, historyChoiceCell)
+                    .Template(Localizer["Governance_Votes_HistoryWhenHeader"].Value, historyWhenCell, sortBy: r => r.RecordedAt)
+                    .Build();
+                <partial name="_Table" model="historyTable" />
             }
         </div>
     </div>
@@ -246,7 +169,11 @@ else
             </dd>
 
             <dt class="col-sm-6">@Localizer["Governance_Votes_ClosingTimeLabel"]</dt>
-            <dd class="col-sm-6">@vote.ClosesAt.ToDateTime(orgZone)</dd>
+            <dd class="col-sm-6">
+                @(!isAgendaItem ? vote.ClosesAt.ToDateTime(orgZone)
+                    : vote.ClosedAt is { } closedAt ? closedAt.ToDateTime(orgZone)
+                    : Localizer["Governance_Votes_EndsDuringAssembly"].Value)
+            </dd>
         </dl>
     </div>
 </div>

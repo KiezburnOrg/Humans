@@ -18,9 +18,6 @@ internal static class AdminHumanListAssembler
         string? statusFilter,
         IReadOnlySet<Guid>? googleRejectedUserIds = null)
     {
-        ArgumentNullException.ThrowIfNull(allUsers);
-        ArgumentNullException.ThrowIfNull(notificationEmailsByUserId);
-
         IEnumerable<UserInfo> candidates = searchUserIds is null
             ? allUsers
             : allUsers.Where(u => searchUserIds.Contains(u.Id));
@@ -38,8 +35,8 @@ internal static class AdminHumanListAssembler
                 u.Id,
                 email,
                 u.BurnerName,
-                u.CreatedAt.ToDateTimeUtc(),
-                u.LastSignInAt?.ToDateTimeUtc(),
+                u.CreatedAt,
+                u.LastSignInAt,
                 u.State);
         }).ToList();
     }

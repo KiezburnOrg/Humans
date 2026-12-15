@@ -36,7 +36,7 @@ This section also surfaces your two core GDPR rights: a copy of everything the o
 - **Your consents** (`/Consent`) — any signed-in human reviews documents they've signed and re-signs when versions change.
 - **My Data** (`/Consent/MyData`) — Download my Data (Article 15) and Account Deletion (Article 17).
 - **Statutes** (`/Legal`) — anyone, including signed-out visitors, reads the association's current statutes (pulled directly from GitHub).
-- **Consent review queue** (`/Consent/ReviewQueue`) — [Consent Admin](Glossary.md#consent-admin), [Shifts Admin](Glossary.md#shifts-admin), [Board](Glossary.md#board), and [Admin](Glossary.md#admin) view new signups; only Consent Admin, Board, and Admin can clear, flag, or reject.
+- **Consent review queue** (`/Consent/ReviewQueue`) — [Consent Admin](Glossary.md#consent-admin), [Board](Glossary.md#board), and [Admin](Glossary.md#admin) view new signups and clear, flag, or reject them.
 - **Manage documents** (`/Legal/Admin/Documents`) — Board and Admin create, edit, archive, and publish legal documents.
 
 ## As a [Volunteer](Glossary.md#volunteer)
@@ -47,23 +47,23 @@ This section also surfaces your two core GDPR rights: a copy of everything the o
 
 **Viewing your consent history.** From `/Consent` you can see every document you've signed, its version, and whether it's still current. If a document has been updated, you'll see an "Action required" badge and will need to re-sign. There's a per-document grace period (seven days by default) before a missing re-consent affects your team membership.
 
-**Downloading your data (Article 15).** On the My Data page (`/Consent/MyData`, linked from your profile), use "Download my data" to get a JSON file containing everything the system holds about you: profile, contact fields, consents, team memberships, shift sign-ups, tickets, audit entries. Self-service, no request ticket.
+**Downloading your data (Article 15).** Open `/Consent/MyData` from your profile and choose **Download My Data**. The JSON file covers your account and may mask some fields. If the download fails, try again.
 
-**Requesting account deletion (Article 17).** On the same My Data page, use "Delete my account." Your team memberships are revoked immediately, so you stop showing up in rosters and Google Groups. The data purge runs as a background job once the 30-day grace period ends — or, if you hold a ticket for the current event, once its post-event hold date passes, whichever is later. A few records are kept as required by law (consent records, append-only audit entries), but personal identifiers on those are scrubbed or rewritten to a placeholder.
+**Requesting account deletion (Article 17).** Request deletion on My Data. Roles and team memberships end immediately and cancelling won’t restore them automatically. Cancel before the erase date shown. See [Your data & privacy](YourData.md#delete-your-account) for the earliest date, ticket holds and retained records.
 
 ## As a Coordinator (Consent Admin)
 
-Consent Admins review signed paperwork and keep an audit record of whether each human's consents look right. App access and Volunteers membership do not wait on this review — a human gets into the app once they've entered their legal name, and is admitted to the Volunteers team automatically once they've entered their name and signed all required documents.
+Consent Admins record their assessment of a human’s consents. [App access and Volunteers team membership](Onboarding.md) are evaluated separately.
 
-**Reviewing the queue.** Open `/Consent/ReviewQueue`. Every human who has entered their legal name and hasn't yet been cleared lands here in Pending state — including people who haven't finished signing their documents yet; a badge on each row shows how many of the required documents they've signed. Open a record to see their signed documents, versions, and timestamps.
+**Reviewing the queue.** Open `/Consent/ReviewQueue`. A pending review can appear before the human has signed every document. Check the signature count, then open the record to see the signed versions and timestamps.
 
 **Clearing, flagging, or rejecting.** From a record's detail page, three actions:
 
-- **Clear** — records that the consents look good (an audit annotation). The human is already a Volunteer with full app access; clearing does not grant access or add them to any team.
+- **Clear** — records a satisfactory review. It grants no access, adds nobody to a team and leaves outstanding signatures due.
 - **Flag** — records a concern for Board or Admin to follow up. It's annotation only — it does not remove the human from any team or affect their access.
 - **Reject** — the actual way to keep someone out. It blocks their signup and removes their access; flagging alone does not.
 
-Coordinators cannot edit legal documents or publish new versions — that's a Board or Admin function.
+Consent Admins cannot edit legal documents or publish new versions — that's a Board or Admin function.
 
 ## As a Board member / Admin
 

@@ -26,8 +26,8 @@ internal sealed class FinanceOverviewViewModel
 
 internal sealed class TicketingProjectionUpdateForm
 {
-    public DateTime? StartDate { get; init; }
-    public DateTime? EventDate { get; init; }
+    public LocalDate? StartDate { get; init; }
+    public LocalDate? EventDate { get; init; }
     [BindRequired]
     public int InitialSalesCount { get; init; }
     [BindRequired]
@@ -56,7 +56,6 @@ internal sealed class CategoryDetailViewModel
 {
     public required BudgetCategorySnapshot Category { get; init; }
     public bool CanEdit { get; init; }
-    public bool IsFinanceAdmin { get; init; }
     public required IReadOnlyList<TeamInfo> Teams { get; init; }
 }
 

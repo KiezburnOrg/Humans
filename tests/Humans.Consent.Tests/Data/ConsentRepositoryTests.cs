@@ -18,9 +18,7 @@ public sealed class ConsentRepositoryTests : IDisposable
 
     public ConsentRepositoryTests()
     {
-        var options = new DbContextOptionsBuilder<LegalDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<LegalDbContext>();
         _dbContext = new LegalDbContext(options);
         _clock = new FakeClock(Instant.FromUtc(2026, 3, 1, 12, 0));
         _repo = new ConsentRepository(new TestDbContextFactory<LegalDbContext>(options));
@@ -36,9 +34,9 @@ public sealed class ConsentRepositoryTests : IDisposable
     {
         var record = BuildRecord(Guid.NewGuid(), Guid.NewGuid());
 
-        await _repo.AddAsync(record, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(record);
 
-        var persisted = await _dbContext.ConsentRecords.AsNoTracking().FirstAsync(Xunit.TestContext.Current.CancellationToken);
+        var persisted = await _dbContext.ConsentRecords.AsNoTracking().FirstAsync();
         persisted.Id.Should().Be(record.Id);
         persisted.UserId.Should().Be(record.UserId);
         persisted.DocumentVersionId.Should().Be(record.DocumentVersionId);
@@ -50,39 +48,39 @@ public sealed class ConsentRepositoryTests : IDisposable
         // The repository saves each call, so a read from a different context sees the row immediately.
         var record = BuildRecord(Guid.NewGuid(), Guid.NewGuid());
 
-        await _repo.AddAsync(record, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(record);
 
-        var count = await _dbContext.ConsentRecords.CountAsync(Xunit.TestContext.Current.CancellationToken);
+        var count = await _dbContext.ConsentRecords.CountAsync();
         count.Should().Be(1);
     }
 
     [HumansFact]
-    public async Task ExistsForUserIdsAndVersionAsync_ReturnsTrue_WhenRecordExists()
+    public async Task ExistsForUserIdsAndVersionAsync_RecordExists_ReturnsTrue()
     {
         var userId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(userId, versionId), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userId, versionId));
 
-        var exists = await _repo.ExistsForVersionAsync([userId], versionId, Xunit.TestContext.Current.CancellationToken);
+        var exists = await _repo.ExistsForVersionAsync([userId], versionId);
 
         exists.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task ExistsForUserIdsAndVersionAsync_ReturnsFalse_WhenNoRecord()
+    public async Task ExistsForUserIdsAndVersionAsync_NoRecord_ReturnsFalse()
     {
-        var exists = await _repo.ExistsForVersionAsync([Guid.NewGuid()], Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var exists = await _repo.ExistsForVersionAsync([Guid.NewGuid()], Guid.NewGuid());
 
         exists.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task ExistsForUserIdsAndVersionAsync_ReturnsFalse_ForDifferentUser()
+    public async Task ExistsForUserIdsAndVersionAsync_DifferentUser_ReturnsFalse()
     {
         var versionId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(Guid.NewGuid(), versionId), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(Guid.NewGuid(), versionId));
 
-        var exists = await _repo.ExistsForVersionAsync([Guid.NewGuid()], versionId, Xunit.TestContext.Current.CancellationToken);
+        var exists = await _repo.ExistsForVersionAsync([Guid.NewGuid()], versionId);
 
         exists.Should().BeFalse();
     }
@@ -92,9 +90,9 @@ public sealed class ConsentRepositoryTests : IDisposable
     {
         var userId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(userId, versionId), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userId, versionId));
 
-        var record = await _repo.GetForVersionAsync([userId], versionId, Xunit.TestContext.Current.CancellationToken);
+        var record = await _repo.GetForVersionAsync([userId], versionId);
 
         record.Should().NotBeNull();
         record.UserId.Should().Be(userId);
@@ -104,13 +102,13 @@ public sealed class ConsentRepositoryTests : IDisposable
     [HumansFact]
     public async Task GetByUserIdsAndVersionAsync_ReturnsNull_WhenMissing()
     {
-        var record = await _repo.GetForVersionAsync([Guid.NewGuid()], Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var record = await _repo.GetForVersionAsync([Guid.NewGuid()], Guid.NewGuid());
 
         record.Should().BeNull();
     }
 
     [HumansFact]
-    public async Task GetAllForUserIdsAsync_ReturnsOnlyThoseUsersRecords_NewestFirst()
+    public async Task GetAllForUserIdsAsync_OtherUsers_AreExcluded()
     {
         var userId = Guid.NewGuid();
         var otherUserId = Guid.NewGuid();
@@ -121,11 +119,11 @@ public sealed class ConsentRepositoryTests : IDisposable
         var newer = BuildRecord(userId, v2, consentedAt: _clock.GetCurrentInstant() - Duration.FromMinutes(10));
         var otherUserRecord = BuildRecord(otherUserId, v1);
 
-        await _repo.AddAsync(older, Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(newer, Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(otherUserRecord, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(older);
+        await _repo.AddAsync(newer);
+        await _repo.AddAsync(otherUserRecord);
 
-        var results = await _repo.GetAllForUserIdsAsync([userId], Xunit.TestContext.Current.CancellationToken);
+        var results = await _repo.GetAllForUserIdsAsync([userId]);
 
         results.Should().HaveCount(2);
         results[0].Id.Should().Be(newer.Id);
@@ -133,14 +131,14 @@ public sealed class ConsentRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task GetAllForUserIdsAsync_IncludesDocumentVersionAndLegalDocumentNavs()
+    public async Task GetAllForUserIdsAsync_Records_IncludeDocumentNavs()
     {
         var userId = Guid.NewGuid();
         var versionId = await SeedVersionAsync("Privacy Policy");
 
-        await _repo.AddAsync(BuildRecord(userId, versionId), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userId, versionId));
 
-        var results = await _repo.GetAllForUserIdsAsync([userId], Xunit.TestContext.Current.CancellationToken);
+        var results = await _repo.GetAllForUserIdsAsync([userId]);
 
         results.Should().HaveCount(1);
         results[0].DocumentVersion.Should().NotBeNull();
@@ -151,13 +149,13 @@ public sealed class ConsentRepositoryTests : IDisposable
     [HumansFact]
     public async Task GetAllForUserIdsAsync_ReturnsEmpty_WhenNoRecords()
     {
-        var results = await _repo.GetAllForUserIdsAsync([Guid.NewGuid()], Xunit.TestContext.Current.CancellationToken);
+        var results = await _repo.GetAllForUserIdsAsync([Guid.NewGuid()]);
 
         results.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetAllForUserIdsAsync_UnionsRecordsAcrossIds_NewestFirst()
+    public async Task GetAllForUserIdsAsync_SeveralIds_UnionNewestFirst()
     {
         // Chain-follow: a fold target's history includes records that stayed
         // attributed to merged-source ids.
@@ -169,10 +167,10 @@ public sealed class ConsentRepositoryTests : IDisposable
         var sourceRecord = BuildRecord(sourceId, v1, consentedAt: _clock.GetCurrentInstant() - Duration.FromHours(2));
         var targetRecord = BuildRecord(targetId, v2, consentedAt: _clock.GetCurrentInstant() - Duration.FromMinutes(10));
 
-        await _repo.AddAsync(sourceRecord, Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(targetRecord, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(sourceRecord);
+        await _repo.AddAsync(targetRecord);
 
-        var results = await _repo.GetAllForUserIdsAsync([targetId, sourceId], Xunit.TestContext.Current.CancellationToken);
+        var results = await _repo.GetAllForUserIdsAsync([targetId, sourceId]);
 
         results.Should().HaveCount(2);
         results[0].Id.Should().Be(targetRecord.Id);
@@ -182,7 +180,7 @@ public sealed class ConsentRepositoryTests : IDisposable
     [HumansFact]
     public async Task GetAllForUserIdsAsync_ReturnsEmpty_WhenIdsEmpty()
     {
-        var results = await _repo.GetAllForUserIdsAsync([], Xunit.TestContext.Current.CancellationToken);
+        var results = await _repo.GetAllForUserIdsAsync([]);
 
         results.Should().BeEmpty();
     }
@@ -191,11 +189,11 @@ public sealed class ConsentRepositoryTests : IDisposable
     public async Task GetCountForUserIdsAsync_ReturnsCount()
     {
         var userId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(userId, Guid.NewGuid()), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(userId, Guid.NewGuid()), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(Guid.NewGuid(), Guid.NewGuid()), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userId, Guid.NewGuid()));
+        await _repo.AddAsync(BuildRecord(userId, Guid.NewGuid()));
+        await _repo.AddAsync(BuildRecord(Guid.NewGuid(), Guid.NewGuid()));
 
-        var count = await _repo.GetCountForUserIdsAsync([userId], Xunit.TestContext.Current.CancellationToken);
+        var count = await _repo.GetCountForUserIdsAsync([userId]);
 
         count.Should().Be(2);
     }
@@ -203,7 +201,7 @@ public sealed class ConsentRepositoryTests : IDisposable
     [HumansFact]
     public async Task GetCountForUserIdsAsync_ReturnsZero_WhenNoRecords()
     {
-        var count = await _repo.GetCountForUserIdsAsync([Guid.NewGuid()], Xunit.TestContext.Current.CancellationToken);
+        var count = await _repo.GetCountForUserIdsAsync([Guid.NewGuid()]);
 
         count.Should().Be(0);
     }
@@ -213,25 +211,25 @@ public sealed class ConsentRepositoryTests : IDisposable
     {
         var targetId = Guid.NewGuid();
         var sourceId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(targetId, Guid.NewGuid()), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(sourceId, Guid.NewGuid()), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(Guid.NewGuid(), Guid.NewGuid()), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(targetId, Guid.NewGuid()));
+        await _repo.AddAsync(BuildRecord(sourceId, Guid.NewGuid()));
+        await _repo.AddAsync(BuildRecord(Guid.NewGuid(), Guid.NewGuid()));
 
-        var count = await _repo.GetCountForUserIdsAsync([targetId, sourceId], Xunit.TestContext.Current.CancellationToken);
+        var count = await _repo.GetCountForUserIdsAsync([targetId, sourceId]);
 
         count.Should().Be(2);
     }
 
     [HumansFact]
-    public async Task GetExplicitlyConsentedVersionIdsForUserIdsAsync_ReturnsOnlyExplicitConsents()
+    public async Task GetExplicitlyConsentedVersionIdsForUserIdsAsync_Implicit_Excluded()
     {
         var userId = Guid.NewGuid();
         var explicitId = Guid.NewGuid();
         var implicitId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(userId, explicitId, explicitConsent: true), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(userId, implicitId, explicitConsent: false), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userId, explicitId, explicitConsent: true));
+        await _repo.AddAsync(BuildRecord(userId, implicitId, explicitConsent: false));
 
-        var ids = await _repo.GetConsentedVersionIdsAsync([userId], Xunit.TestContext.Current.CancellationToken);
+        var ids = await _repo.GetConsentedVersionIdsAsync([userId]);
 
         ids.Should().HaveCount(1);
         ids.Should().Contain(explicitId);
@@ -239,24 +237,24 @@ public sealed class ConsentRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task GetExplicitlyConsentedVersionIdsForUserIdsAsync_ReturnsEmpty_WhenNone()
+    public async Task GetExplicitlyConsentedVersionIdsForUserIdsAsync_None_Empty()
     {
-        var ids = await _repo.GetConsentedVersionIdsAsync([Guid.NewGuid()], Xunit.TestContext.Current.CancellationToken);
+        var ids = await _repo.GetConsentedVersionIdsAsync([Guid.NewGuid()]);
 
         ids.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetExplicitlyConsentedVersionIdsForUserIdsAsync_UnionsAcrossIds()
+    public async Task GetExplicitlyConsentedVersionIdsForUserIdsAsync_Ids_Unioned()
     {
         var targetId = Guid.NewGuid();
         var sourceId = Guid.NewGuid();
         var targetVersion = Guid.NewGuid();
         var sourceVersion = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(targetId, targetVersion, explicitConsent: true), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(sourceId, sourceVersion, explicitConsent: true), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(targetId, targetVersion, explicitConsent: true));
+        await _repo.AddAsync(BuildRecord(sourceId, sourceVersion, explicitConsent: true));
 
-        var ids = await _repo.GetConsentedVersionIdsAsync([targetId, sourceId], Xunit.TestContext.Current.CancellationToken);
+        var ids = await _repo.GetConsentedVersionIdsAsync([targetId, sourceId]);
 
         ids.Should().HaveCount(2);
         ids.Should().Contain(targetVersion);
@@ -264,24 +262,24 @@ public sealed class ConsentRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task GetExplicitlyConsentedVersionIdsForUsersAsync_EmptyInput_ReturnsEmpty()
+    public async Task GetExplicitlyConsentedVersionIdsForUsersAsync_NoInput_Empty()
     {
-        var map = await _repo.GetConsentedVersionIdsByUserAsync([], Xunit.TestContext.Current.CancellationToken);
+        var map = await _repo.GetConsentedVersionIdsByUserAsync([]);
 
         map.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetExplicitlyConsentedVersionIdsForUsersAsync_IncludesEveryInputUser()
+    public async Task GetExplicitlyConsentedVersionIdsForUsersAsync_Users_AllIncluded()
     {
         // Every input user appears in the result, with an empty set when no consents.
         var userWithConsents = Guid.NewGuid();
         var userWithoutConsents = Guid.NewGuid();
         var versionId = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(userWithConsents, versionId, explicitConsent: true), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userWithConsents, versionId, explicitConsent: true));
 
         var map = await _repo.GetConsentedVersionIdsByUserAsync(
-            new List<Guid> { userWithConsents, userWithoutConsents }, Xunit.TestContext.Current.CancellationToken);
+            new List<Guid> { userWithConsents, userWithoutConsents });
 
         map.Should().ContainKey(userWithConsents);
         map.Should().ContainKey(userWithoutConsents);
@@ -295,10 +293,10 @@ public sealed class ConsentRepositoryTests : IDisposable
         var userId = Guid.NewGuid();
         var explicitVersion = Guid.NewGuid();
         var implicitVersion = Guid.NewGuid();
-        await _repo.AddAsync(BuildRecord(userId, explicitVersion, explicitConsent: true), Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(BuildRecord(userId, implicitVersion, explicitConsent: false), Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(BuildRecord(userId, explicitVersion, explicitConsent: true));
+        await _repo.AddAsync(BuildRecord(userId, implicitVersion, explicitConsent: false));
 
-        var map = await _repo.GetConsentedVersionIdsByUserAsync(new List<Guid> { userId }, Xunit.TestContext.Current.CancellationToken);
+        var map = await _repo.GetConsentedVersionIdsByUserAsync(new List<Guid> { userId });
 
         map[userId].Should().Contain(explicitVersion);
         map[userId].Should().NotContain(implicitVersion);
@@ -333,7 +331,7 @@ public sealed class ConsentRepositoryTests : IDisposable
             EffectiveFrom = now,
             CreatedAt = now
         });
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         return versionId;
     }
 

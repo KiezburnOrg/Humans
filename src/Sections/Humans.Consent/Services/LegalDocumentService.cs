@@ -11,8 +11,8 @@ internal sealed class LegalDocumentService(
 {
     private static readonly IReadOnlyList<LegalDocumentDefinition> Documents =
     [
-        new("statutes", "Statutes", "Estatutos", "ESTATUTOS"),
-        new("agent-chat", "Agent Chat Terms", "AgentChat", "AGENTCHAT"),
+        new("statutes", "Estatutos", "ESTATUTOS"),
+        new("agent-chat", "AgentChat", "AGENTCHAT"),
     ];
 
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(1);
@@ -22,7 +22,6 @@ internal sealed class LegalDocumentService(
 
     public async Task<Dictionary<string, string>> GetDocumentContentAsync(string slug, CancellationToken ct = default)
     {
-        ct.ThrowIfCancellationRequested();
         var cacheKey = CacheKeys.LegalDocument(slug);
         if (cache.TryGetValue<Dictionary<string, string>>(cacheKey, out var cachedContent) &&
             cachedContent is not null)
@@ -43,15 +42,10 @@ internal sealed class LegalDocumentService(
 
             var contentDict = await gitHub.GetFolderContentByPrefixAsync(
                 definition.RepoFolder, definition.FilePrefix, ct);
-            ct.ThrowIfCancellationRequested();
 
             var content = new Dictionary<string, string>(contentDict, StringComparer.Ordinal);
             cache.Set(cacheKey, content, CacheTtl);
             return content;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
         }
         catch (GitHubApiException ex) when (!ct.IsCancellationRequested)
         {

@@ -22,12 +22,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Humans.Base\Humans.Base.csproj" />
-    <ProjectReference Include="..\Humans.Governance.Contracts\Humans.Governance.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Problems\Humans.Problems.csproj" />
     <ProjectReference Include="..\Humans.Auth\Humans.Auth.csproj" />
-    <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Settings\Humans.Settings.csproj" />
-    <ProjectReference Include="..\Humans.Notifications.Contracts\Humans.Notifications.Contracts.csproj" />
-    <ProjectReference Include="..\Humans.Email.Contracts\Humans.Email.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Notifications\Humans.Notifications.csproj" />
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
     <ProjectReference Include="..\Humans.Finance.Contracts\Humans.Finance.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Holded\Humans.Holded.csproj" />
     <ProjectReference Include="..\Humans.Google\Humans.Google.csproj" />
@@ -37,8 +36,8 @@
       Shifts and Events do the same.
     -->
     <ProjectReference Include="..\Humans.Calendar\Humans.Calendar.csproj" />
-    <!-- ISurveyAnalysisRead lives in the Surveys project's Contracts folder (no .Contracts leaf),
-         the same way Backdoor consumes it. LinkSurveyAsync uses it to check the posted survey. -->
+    <!-- SurveysPermissions lives in the Surveys project's Contracts folder (no .Contracts leaf):
+         work group members hold Surveys.Run on their group. -->
     <ProjectReference Include="..\Humans.Surveys\Humans.Surveys.csproj" />
   </ItemGroup>
 

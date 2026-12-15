@@ -1,5 +1,4 @@
 using Humans.Calendar.Contracts;
-using Humans.Governance.Contracts;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using Humans.Holded.Contracts;
@@ -96,14 +95,8 @@ internal sealed class WorkgroupPageViewModel
 
     public required IReadOnlyDictionary<Guid, UserInfo> People { get; init; }
 
-    /// <summary>Non-Volunteer tiers only.</summary>
-    public IReadOnlyDictionary<Guid, MembershipTier> Tiers { get; init; } = new Dictionary<Guid, MembershipTier>();
-
-    public required IReadOnlySet<Guid> BoardUserIds { get; init; }
 
     public required bool IsMember { get; init; }
-
-    public required bool IsCoordinator { get; init; }
 
     public required bool IsPendingMember { get; init; }
 
@@ -323,7 +316,7 @@ internal sealed class DocumentFormViewModel
     public WorkgroupDocumentKind Kind { get; set; }
 
     /// <summary>Markdown, sanitized on render.</summary>
-    public string Body { get; set; } = string.Empty;
+    public string? Body { get; set; }
 
     public static DocumentFormViewModel FromDocument(string slug, WorkgroupDocumentInfo d) => new()
     {
@@ -334,7 +327,7 @@ internal sealed class DocumentFormViewModel
         Body = d.Body
     };
 
-    public WorkgroupDocumentSave ToSave() => new(Title, Kind, Body);
+    public WorkgroupDocumentSave ToSave() => new(Title, Kind, Body ?? string.Empty);
 }
 
 internal sealed class DocumentPageViewModel

@@ -29,14 +29,14 @@ public class GdprExportDependencyInjectionTests
     }
 
     [HumansFact]
-    public void ContributorsAreDiscoverable()
+    public void Contributors_Scan_AreDiscovered()
     {
         DiscoverContributorTypes().Should().NotBeEmpty(
             "GDPR export DI coverage is enforced by reflecting over the composed section assemblies");
     }
 
     [HumansFact]
-    public void EveryDiscoveredContributorIsRegisteredInInfrastructure()
+    public void Contributors_Each_IsRegistered()
     {
         // Reads the ServiceDescriptors directly, so no DbContext, Postgres or config is needed.
         var expectedContributorTypes = DiscoverContributorTypes();
@@ -46,8 +46,7 @@ public class GdprExportDependencyInjectionTests
         Extensions.InfrastructureServiceCollectionExtensions
             .AddHumansInfrastructure(
                 services,
-                config,
-                new StubHostEnvironment());
+                config);
 
         var contributorDescriptors = services
             .Where(d => d.ServiceType == typeof(IUserDataContributor))
@@ -66,21 +65,20 @@ public class GdprExportDependencyInjectionTests
     }
 
     [HumansFact]
-    public void GdprServiceIsRegistered()
+    public void GdprService_Container_IsRegistered()
     {
         var services = new ServiceCollection();
         Extensions.InfrastructureServiceCollectionExtensions
             .AddHumansInfrastructure(
                 services,
-                BuildMinimalConfiguration(),
-                new StubHostEnvironment());
+                BuildMinimalConfiguration());
 
         services.Should().ContainSingle(d => d.ServiceType == typeof(IGdprService),
             "the GDPR subject-rights orchestrator must be registered exactly once");
     }
 
     [HumansFact]
-    public void EveryIUserDataContributorFactoryForwardsToADistinctDiscoveredConcreteType()
+    public void ContributorFactories_Each_ForwardsDistinctType()
     {
         // Counting descriptors misses one factory duplicated and another omitted, so invoke the real factories against
         // uninitialized fakes and compare the resolved types with the roster.
@@ -91,8 +89,7 @@ public class GdprExportDependencyInjectionTests
         Extensions.InfrastructureServiceCollectionExtensions
             .AddHumansInfrastructure(
                 services,
-                config,
-                new StubHostEnvironment());
+                config);
 
         // GetUninitializedObject skips the constructor, so no runtime dependency is touched.
         foreach (var type in expectedContributorTypes)
@@ -139,14 +136,5 @@ public class GdprExportDependencyInjectionTests
         var builder = new ConfigurationBuilder();
         builder.Add(new MemoryConfigurationSource { InitialData = inMemory });
         return builder.Build();
-    }
-
-    private sealed class StubHostEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment
-    {
-        public string EnvironmentName { get; set; } = "Development";
-        public string ApplicationName { get; set; } = "Humans.Web";
-        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
-        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; }
-            = new Microsoft.Extensions.FileProviders.NullFileProvider();
     }
 }

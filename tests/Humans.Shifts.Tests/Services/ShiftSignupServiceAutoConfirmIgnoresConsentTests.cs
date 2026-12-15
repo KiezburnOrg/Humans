@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Humans.Permissions.Contracts;
 using System.Globalization;
 using System.Resources;
@@ -55,7 +54,6 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
             .With(teamService)
             .With(systemRoleService)
             .With(_users)
-            .With<IPermissionService>()
             .Build();
 
         var shiftRepo = new ShiftRepository(ShiftsDbFactory, ShiftsDb, Clock);
@@ -63,6 +61,7 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
         var shiftMgmt = new ShiftManagementService(
             shiftRepo,
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
@@ -78,7 +77,6 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
         _service = new ShiftSignupService(
             repo,
             Substitute.For<IVolunteerTrackingRepository>(),
-            shiftMgmt,
             NewCalendarResolver(),
             AuditLog,
             Substitute.For<INotificationEmitter>(),
@@ -86,17 +84,19 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
             Clock,
             NullLogger<ShiftSignupService>.Instance,
             _users,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
+            Substitute.For<IPermissionLookup>(),
             localizer);
     }
 
     [HumansFact]
-    public async Task SignUp_PublicRota_UserMissingConsents_ReturnsConfirmed()
+    public async Task SignUp_MissingConsents_ReturnsConfirmed()
     {
         // Shifts never reads the Consent Coordinator review (it is Consent's, and Shifts does not
         // reference it), so the review's approval cannot change this outcome either way.
         Assert.True(_userInfo.HasRequiredNameFields);
         var (_, shift) = SeedShiftScenario(SignupPolicy.Public);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.SignUpAsync(_userId, shift.Id, _userId);
 
@@ -105,10 +105,10 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
     }
 
     [HumansFact]
-    public async Task SignUp_RequireApprovalRota_UserMissingConsents_StaysPending()
+    public async Task SignUp_ApprovalRotaMissingConsents_StaysPending()
     {
         var (_, shift) = SeedShiftScenario(SignupPolicy.RequireApproval);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.SignUpAsync(_userId, shift.Id, _userId);
 
@@ -117,7 +117,7 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
     }
 
     [HumansFact]
-    public async Task SignUpRange_PublicBuildRota_UserMissingConsents_AllBlockShiftsConfirmed()
+    public async Task SignUpRange_MissingConsents_ConfirmsAllShifts()
     {
         var (rota, _) = SeedShiftScenario(SignupPolicy.Public);
         rota.Period = RotaPeriod.Build;
@@ -125,14 +125,14 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
         {
             SeedAllDayShift(rota, day);
         }
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.SignUpRangeAsync(_userId, rota.Id, -3, -1, _userId);
 
         Assert.True(result.Success);
         var blockSignups = await ShiftsDb.ShiftSignups
             .Where(s => s.UserId == _userId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         Assert.Equal(3, blockSignups.Count);
         Assert.All(blockSignups, s => Assert.Equal(SignupStatus.Confirmed, s.Status));
         Assert.NotNull(blockSignups[0].SignupBlockId);
@@ -144,16 +144,20 @@ public sealed class ShiftSignupServiceAutoConfirmIgnoresConsentTests : ShiftsTes
         var es = new EventSettings
         {
             Id = Guid.NewGuid(),
+            IsShiftBrowsingOpen = true,
+            CreatedAt = TestNow,
+            UpdatedAt = TestNow,
+        };
+        Calendars[es.Id] = new TestEventCalendar
+        {
+            Id = es.Id,
             EventName = "Test Event 2026",
             TimeZoneId = "Europe/Madrid",
             GateOpeningDate = new LocalDate(2026, 7, 1),
             BuildStartOffset = -14,
             EventEndOffset = 6,
             StrikeEndOffset = 9,
-            IsShiftBrowsingOpen = true,
             IsActive = true,
-            CreatedAt = TestNow,
-            UpdatedAt = TestNow
         };
         ShiftsDb.EventSettings.Add(es);
 

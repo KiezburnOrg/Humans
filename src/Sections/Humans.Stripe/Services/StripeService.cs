@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Humans.Base.Extensions;
-using Humans.Base.Helpers;
 using Humans.Stripe.Contracts;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -14,7 +13,7 @@ namespace Humans.Stripe.Services;
 
 internal sealed class StripeSettings
 {
-    /// <summary>STRIPE_TICKETS_KEY: PaymentIntent and BalanceTransaction reads.</summary>
+    /// <summary>STRIPE_TICKETS_KEY: fee reads and Box Office checkout/refunds.</summary>
     public string TicketsKey { get; set; } = string.Empty;
 
     /// <summary>STRIPE_STORE_KEY: <c>checkout_session:write</c>, which includes read, so it can also list sessions.</summary>
@@ -25,16 +24,13 @@ internal sealed class StripeSettings
     /// <summary>STRIPE_STORE_WEBHOOK_REGISTRAR_KEY (<c>webhook_endpoint:read/write</c>). PR previews only; never QA or production.</summary>
     public string WebhookRegistrarKey { get; set; } = string.Empty;
 
-    public bool IsConfigured => IsUsableApiKey(TicketsKey);
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(TicketsKey);
 
-    public bool IsStoreCheckoutConfigured => IsUsableApiKey(StoreKey);
+    public bool IsStoreCheckoutConfigured => !string.IsNullOrWhiteSpace(StoreKey);
 
     public bool IsStoreWebhookConfigured => !string.IsNullOrEmpty(StoreWebhookSecret);
 
-    public bool IsWebhookRegistrarConfigured => IsUsableApiKey(WebhookRegistrarKey);
-
-    internal static bool IsUsableApiKey(string? key) =>
-        !string.IsNullOrEmpty(key) && !key.Any(char.IsWhiteSpace);
+    public bool IsWebhookRegistrarConfigured => !string.IsNullOrWhiteSpace(WebhookRegistrarKey);
 
     /// <summary>GitHub owner whose open-PR list the registrar's sweep reads.</summary>
     public string WebhookCleanupGitHubOwner { get; set; } = string.Empty;
@@ -46,7 +42,7 @@ internal sealed class StripeSettings
 
 }
 
-internal sealed partial class StripeService(
+internal sealed class StripeService(
     IOptions<StripeSettings> settings,
     ILogger<StripeService> logger,
     IHttpClient? httpClient = null,
@@ -57,9 +53,6 @@ internal sealed partial class StripeService(
     internal const string StoreAccountName = "Store";
 
     private readonly StripeSettings _settings = settings.Value;
-
-    private StripeMirrorAccount? StoreAccount => mirrorOptions?.Value.Accounts
-        .FirstOrDefault(a => string.Equals(a.Name, StoreAccountName, StringComparison.Ordinal));
 
     public bool IsConfigured => _settings.IsConfigured;
 
@@ -378,15 +371,13 @@ internal sealed partial class StripeService(
         string paymentIntentId, CancellationToken ct = default)
     {
         using var _ = logger.TimeOperation();
-        if (StoreAccount is not { IsConfigured: true } account)
+        if (Reader(StoreAccountName) is not var (client, request))
         {
             logger.LogWarning("Store refunds for {PaymentIntentId} requested without a configured Store mirror account; Stripe not queried.",
                 paymentIntentId);
             return null;
         }
 
-        var client = new StripeClient(account.ApiKey, httpClient: httpClient);
-        var request = account.UsesOrgKey ? new RequestOptions { StripeContext = account.Id } : new RequestOptions();
         var results = new List<StoreRefundData>();
         try
         {
@@ -400,7 +391,7 @@ internal sealed partial class StripeService(
                     paymentIntentId,
                     FromStripeMinorUnits(r.Amount),
                     r.Status ?? "",
-                    Instant.FromDateTimeUtc(DateTime.SpecifyKind(r.Created, DateTimeKind.Utc))));
+                    InstantOf(r.Created)));
             }
         }
         catch (StripeException ex) when (StripeStartupSmokeService.IsPermissionError(ex))
@@ -417,15 +408,13 @@ internal sealed partial class StripeService(
     public async Task<StoreChargeData?> GetStoreChargeAsync(string paymentIntentId, CancellationToken ct = default)
     {
         using var _ = logger.TimeOperation();
-        if (StoreAccount is not { IsConfigured: true } account)
+        if (Reader(StoreAccountName) is not var (client, request))
         {
             logger.LogWarning("Store charge for {PaymentIntentId} requested without a configured Store mirror account; Stripe not queried.",
                 paymentIntentId);
             return null;
         }
 
-        var client = new StripeClient(account.ApiKey, httpClient: httpClient);
-        var request = account.UsesOrgKey ? new RequestOptions { StripeContext = account.Id } : new RequestOptions();
         try
         {
             var pi = await new PaymentIntentService(client).GetAsync(
@@ -435,7 +424,7 @@ internal sealed partial class StripeService(
                 throw new InvalidOperationException($"Stripe charge {charge.Id} does not declare EUR currency.");
             return new StoreChargeData(
                 FromStripeMinorUnits(charge.Amount),
-                Instant.FromDateTimeUtc(DateTime.SpecifyKind(charge.Created, DateTimeKind.Utc)));
+                InstantOf(charge.Created));
         }
         catch (StripeException ex) when (StripeStartupSmokeService.IsPermissionError(ex))
         {
@@ -449,7 +438,7 @@ internal sealed partial class StripeService(
     public string StorePaymentDashboardUrl(string paymentIntentId)
     {
         var id = Uri.EscapeDataString(paymentIntentId);
-        return StoreAccount is { Id: { Length: > 0 } accountId }
+        return Account(StoreAccountName) is { Id: { Length: > 0 } accountId }
             ? $"https://dashboard.stripe.com/{Uri.EscapeDataString(accountId)}/payments/{id}"
             : $"https://dashboard.stripe.com/payments/{id}";
     }
@@ -461,7 +450,7 @@ internal sealed partial class StripeService(
         {
             logger.LogWarning(
                 "Rejected Stripe Checkout session {SessionId} with unsupported currency {Currency}; EUR is required",
-                IbanFormatter.MaskAllIn(s.Id), IbanFormatter.MaskAllIn(s.Currency ?? "(missing)"));
+                s.Id, s.Currency ?? "(missing)");
             return null;
         }
 
@@ -479,8 +468,232 @@ internal sealed partial class StripeService(
             PaymentIntentId: string.IsNullOrEmpty(s.PaymentIntentId) ? null : s.PaymentIntentId,
             AmountEur: s.AmountTotal.HasValue ? FromStripeMinorUnits(s.AmountTotal.Value) : null,
             PaymentStatus: s.PaymentStatus,
-            CreatedAt: Instant.FromDateTimeUtc(DateTime.SpecifyKind(s.Created, DateTimeKind.Utc)),
+            CreatedAt: InstantOf(s.Created),
             Status: s.Status,
             Url: string.IsNullOrEmpty(s.Url) ? null : s.Url);
     }
+
+    // Live reads of a named mirror account, for a ticketing platform that charges into its own Stripe account.
+    private static readonly Duration SearchLag = Duration.FromHours(2);
+
+    private StripeMirrorAccount? Account(string name) => mirrorOptions?.Value.Accounts
+        .FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.Ordinal));
+
+    private (StripeClient Client, RequestOptions Request)? Reader(string name) => Account(name) is { IsConfigured: true } account
+        ? (new StripeClient(account.ApiKey, httpClient: httpClient),
+            account.UsesOrgKey ? new RequestOptions { StripeContext = account.Id } : new RequestOptions())
+        : null;
+
+    public async Task<StripeAccountLedger?> GetAccountLedgerAsync(
+        string accountName, Instant from, Instant to, CancellationToken ct = default)
+    {
+        using var _ = logger.TimeOperation();
+        if (Reader(accountName) is not var (client, request))
+            return null;
+        try
+        {
+            var period = new DateRangeOptions { GreaterThanOrEqual = from.ToDateTimeUtc(), LessThan = to.ToDateTimeUtc() };
+            var transactions = new List<BalanceTransaction>();
+            await foreach (var t in new BalanceTransactionService(client).ListAutoPagingAsync(
+                               new BalanceTransactionListOptions { Created = period, Limit = 100, Expand = ["data.source"] },
+                               request, ct))
+                transactions.Add(t);
+
+            // A refund or dispute usually names an intent from before the period: list from a day earlier, read the rest.
+            var intents = new Dictionary<string, PaymentIntent>(StringComparer.Ordinal);
+            await foreach (var intent in new PaymentIntentService(client).ListAutoPagingAsync(
+                               new PaymentIntentListOptions
+                               {
+                                   Created = new DateRangeOptions
+                                   {
+                                       GreaterThanOrEqual = (from - Duration.FromDays(1)).ToDateTimeUtc(),
+                                       LessThan = to.ToDateTimeUtc(),
+                                   },
+                                   Limit = 100,
+                               },
+                               request, ct))
+                intents[intent.Id] = intent;
+
+            var lines = new List<StripeLedgerLine>();
+            foreach (var t in transactions)
+            {
+                var (intentId, sourceMetadata) = t.Source switch
+                {
+                    Charge c => (c.PaymentIntentId, c.Metadata),
+                    Refund r => (r.PaymentIntentId, r.Metadata),
+                    Dispute d => (d.PaymentIntentId, d.Metadata),
+                    _ => (null, null),
+                };
+                StripeLedgerPayment? payment = null;
+                if (intentId is not null)
+                {
+                    if (!intents.TryGetValue(intentId, out var intent))
+                        intents[intentId] = intent = await new PaymentIntentService(client).GetAsync(intentId, null, request, ct);
+                    var metadata = new Dictionary<string, string>(intent.Metadata ?? [], StringComparer.Ordinal);
+                    // A movement can carry its order reference even when the older intent does not.
+                    if (sourceMetadata is not null)
+                        foreach (var pair in sourceMetadata)
+                            metadata[pair.Key] = pair.Value;
+                    payment = new StripeLedgerPayment(intent.Id, intent.Description, metadata);
+                }
+
+                lines.Add(new StripeLedgerLine(t.Id, InstantOf(t.Created), t.ReportingCategory ?? "", t.Amount, t.Fee,
+                    t.Description, payment));
+            }
+
+            var payouts = new List<StripeLedgerPayout>();
+            await foreach (var payout in new PayoutService(client).ListAutoPagingAsync(
+                               new PayoutListOptions { Created = period, Limit = 100 }, request, ct))
+            {
+                long? contentsNet = null;
+                var contentsCount = 0;
+                // Stripe lists a payout's contents only for automatic payouts, and in full only once it has finished
+                // reconciling them; a partial list would read as a mismatch.
+                if (payout.Automatic && string.Equals(payout.ReconciliationStatus, "completed", StringComparison.Ordinal))
+                {
+                    contentsNet = 0;
+                    await foreach (var t in new BalanceTransactionService(client).ListAutoPagingAsync(
+                                       new BalanceTransactionListOptions { Payout = payout.Id, Limit = 100 }, request, ct))
+                    {
+                        if (string.Equals(t.Type, "payout", StringComparison.Ordinal))
+                            continue;
+                        contentsNet += t.Net;
+                        contentsCount++;
+                    }
+                }
+
+                payouts.Add(new StripeLedgerPayout(payout.Id, InstantOf(payout.Created), InstantOf(payout.ArrivalDate),
+                    payout.Amount, payout.Status ?? "", contentsNet, contentsCount));
+            }
+
+            return new StripeAccountLedger(lines, payouts);
+        }
+        catch (StripeException ex)
+        {
+            throw new InvalidOperationException($"Stripe refused reading the {accountName} account: {ex.Message}", ex);
+        }
+    }
+
+    public Task<long?> GetAccountPaymentFeeAsync(string accountName, string paymentIntentId, CancellationToken ct = default) =>
+        FeeAsync(accountName, paymentIntentId, async (client, request) => await new PaymentIntentService(client).GetAsync(
+            paymentIntentId, new PaymentIntentGetOptions { Expand = ["latest_charge.balance_transaction"] }, request, ct), ct);
+
+    public Task<long?> FindAccountPaymentFeeAsync(
+        string accountName, IReadOnlyDictionary<string, string> metadata, Instant createdSince, CancellationToken ct = default) =>
+        FeeAsync(accountName, string.Join(", ", metadata.Select(m => $"{m.Key}={m.Value}")), async (client, request) =>
+        {
+            var service = new PaymentIntentService(client);
+            var query = string.Join(" AND ", metadata.Select(m => $"metadata['{Quoted(m.Key)}']:'{Quoted(m.Value)}'"));
+            var found = (await service.SearchAsync(new PaymentIntentSearchOptions
+            {
+                Query = $"{query} AND status:'succeeded'",
+                Expand = ["data.latest_charge.balance_transaction"],
+            }, request, ct)).Data.FirstOrDefault();
+            if (found is not null || (clock ?? SystemClock.Instance).GetCurrentInstant() - createdSince > SearchLag)
+                return found;
+
+            await foreach (var intent in service.ListAutoPagingAsync(new PaymentIntentListOptions
+            {
+                Created = new DateRangeOptions { GreaterThanOrEqual = (createdSince - Duration.FromMinutes(1)).ToDateTimeUtc() },
+                Limit = 100,
+                Expand = ["data.latest_charge.balance_transaction"],
+            }, request, ct))
+            {
+                if (string.Equals(intent.Status, "succeeded", StringComparison.Ordinal)
+                    && metadata.All(m => intent.Metadata is not null && intent.Metadata.TryGetValue(m.Key, out var v)
+                        && string.Equals(v, m.Value, StringComparison.Ordinal)))
+                    return intent;
+            }
+
+            return null;
+        }, ct);
+
+    private async Task<long?> FeeAsync(
+        string accountName, string what, Func<StripeClient, RequestOptions, Task<PaymentIntent?>> read, CancellationToken ct)
+    {
+        using var _ = logger.TimeOperation();
+        if (Reader(accountName) is not var (client, request))
+            return null;
+        try
+        {
+            return (await read(client, request))?.LatestCharge?.BalanceTransaction?.Fee;
+        }
+        catch (Exception ex) when (ex is StripeException or HttpRequestException
+                                       || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            logger.LogWarning(ex, "Could not read the Stripe fee of {What} on the {Account} account", what, accountName);
+            return null;
+        }
+    }
+
+    public async Task<IReadOnlyList<StripeAccountCheck>> CheckAccountAsync(
+        string accountName, CancellationToken ct = default, bool includeCheckout = false)
+    {
+        var findings = new List<StripeAccountCheck>();
+        if (includeCheckout)
+        {
+            findings.Add(_settings.IsConfigured
+                ? await ProbeAsync("STRIPE_TICKETS_KEY", $"Checkout Sessions ({ModeOf(_settings.TicketsKey)})",
+                    () => new SessionService(new StripeClient(_settings.TicketsKey, httpClient: httpClient))
+                        .ListAsync(new SessionListOptions { Limit = 1 }, cancellationToken: ct), ct)
+                : new(false, "STRIPE_TICKETS_KEY is unset: checkout cannot be read."));
+        }
+        var account = Account(accountName);
+        if (account is null)
+        {
+            findings.Add(new(false, $"Stripe:MirrorAccounts has no {accountName} entry: its Stripe fees and payouts are not reconciled."));
+            return findings;
+        }
+        var keyName = account.UsesOrgKey ? StripeMirrorConfiguration.OrgKeyVariable : account.KeyVariable!;
+        if (Reader(accountName) is not var (client, request))
+        {
+            findings.Add(new(false, $"{keyName} is unset: the {accountName} account's Stripe fees and payouts are not reconciled."));
+            return findings;
+        }
+
+        // memory/code/stripe-restricted-keys.md: a probe can only confirm scopes are present, not that nothing else is.
+        if (account.ApiKey.StartsWith("sk_live_", StringComparison.Ordinal))
+            findings.Add(new(false, $"{keyName} is a full secret key that can move money: use a read-only restricted key (rk_live_)."));
+        findings.AddRange(
+        [
+            await ProbeAsync(keyName, $"Balance transactions ({ModeOf(account.ApiKey)})",
+                () => new BalanceTransactionService(client).ListAsync(new BalanceTransactionListOptions { Limit = 1 }, request, ct), ct),
+            await ProbeAsync(keyName, "Payouts",
+                () => new PayoutService(client).ListAsync(new PayoutListOptions { Limit = 1 }, request, ct), ct),
+            await ProbeAsync(keyName, "PaymentIntents",
+                () => new PaymentIntentService(client).ListAsync(new PaymentIntentListOptions { Limit = 1 }, request, ct), ct),
+            // The ledger expands each movement's charge, refund or dispute, and a fee read its payment's charge.
+            await ProbeAsync(keyName, "Charges",
+                () => new ChargeService(client).ListAsync(new ChargeListOptions { Limit = 1 }, request, ct), ct),
+            await ProbeAsync(keyName, "Refunds",
+                () => new RefundService(client).ListAsync(new RefundListOptions { Limit = 1 }, request, ct), ct),
+            await ProbeAsync(keyName, "Disputes",
+                () => new DisputeService(client).ListAsync(new DisputeListOptions { Limit = 1 }, request, ct), ct),
+        ]);
+        return findings;
+    }
+
+    private static async Task<StripeAccountCheck> ProbeAsync(string keyName, string what, Func<Task> read, CancellationToken ct)
+    {
+        try
+        {
+            await read();
+            return new(true, $"{keyName} reads {what}.");
+        }
+        catch (StripeException ex)
+        {
+            return new(false, $"Stripe refused {keyName} reading {what} ({(int)ex.HttpStatusCode} {ex.StripeError?.Code ?? ex.StripeError?.Type ?? "error"}).");
+        }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return new(false, $"Stripe could not be reached: {ex.Message}");
+        }
+    }
+
+    private static string ModeOf(string key) =>
+        key.StartsWith("sk_test_", StringComparison.Ordinal) || key.StartsWith("rk_test_", StringComparison.Ordinal) ? "test mode" : "live mode";
+
+    private static string Quoted(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "\\'", StringComparison.Ordinal);
+
+    private static Instant InstantOf(DateTime utc) => Instant.FromDateTimeUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc));
 }

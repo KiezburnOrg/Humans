@@ -22,14 +22,15 @@ internal sealed class BackdoorNotificationsController(INotificationInboxRead inb
 {
     /// <summary>Unread rows newest first and meters highest priority first, for the key's owner.</summary>
     [HttpGet]
-    public async Task<IActionResult> Get(CancellationToken ct)
+    public async Task<IActionResult> Get()
     {
-        var snapshot = await inbox.GetUnreadInboxAsync(User, ct);
+        var snapshot = await inbox.GetUnreadInboxAsync();
+        if (snapshot.Incomplete) return StatusCode(503, "Inbox incomplete. Try again.");
         return Ok(new
         {
             notifications = snapshot.Notifications.OrderByDescending(n => n.CreatedAt).Select(n => new
             {
-                date = n.CreatedAt,
+                date = n.CreatedAt.ToDateTimeUtc(),
                 source = n.Source,
                 subject = n.Title,
                 link = n.ActionUrl,

@@ -10,27 +10,24 @@ public class User : IdentityUser<Guid>
     [Obsolete("Rendering callers must use UserInfo.BurnerName / <vc:human> per memory/architecture/burnername-is-the-display-name.md. Legitimate consumers: creation-time BurnerName fallback, repository merge/purge/delete labels, GDPR export, debug screens.", DiagnosticId = "HUM_USER_DISPLAYNAME", UrlFormat = "https://github.com/nobodies-collective/Humans/issues/691")]
     public string DisplayName { get; set; } = string.Empty;
 
-    /// <summary>
-    /// The name we render, and the sole source for <c>UserInfo.BurnerName</c>. Dual-written from Profile; null until
-    /// backfilled.
-    /// </summary>
     [PersonalData]
     public string? BurnerName { get; set; }
 
-    /// <summary>Dual-written from Profile; null until backfilled.</summary>
     [PersonalData]
     public string? FirstName { get; set; }
 
-    /// <summary>Dual-written from Profile; null until backfilled.</summary>
     [PersonalData]
     public string? LastName { get; set; }
 
-    /// <summary>Defaults to English.</summary>
     [PersonalData]
     public string PreferredLanguage { get; set; } = "en";
 
+    /// <summary>
+    /// Black-and-white display. Null follows the device's "increase contrast" setting. A display preference,
+    /// never a statement about the member's eyesight.
+    /// </summary>
     [PersonalData]
-    public string? ProfilePictureUrl { get; set; }
+    public bool? HighContrast { get; set; }
 
     public Instant CreatedAt { get; init; }
 
@@ -97,7 +94,7 @@ public class User : IdentityUser<Guid>
 
     public Instant? DeletionRequestedAt { get; set; }
 
-    /// <summary>DeletionRequestedAt + 30 days.</summary>
+    /// <summary>DeletionRequestedAt plus <see cref="Humans.Gdpr.Contracts.DeletionGracePeriod"/>.</summary>
     public Instant? DeletionScheduledFor { get; set; }
 
     /// <summary>Event hold for ticket holders: deletion waits past it too.</summary>

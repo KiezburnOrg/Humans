@@ -1,5 +1,7 @@
+using JetBrains.Annotations;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Humans.Surveys.Contracts;
+using Humans.Teams.Contracts;
 using Humans.Base.Attributes;
 using Humans.Base.Extensions;
 using Humans.Surveys.Services;
@@ -16,9 +18,43 @@ internal sealed class SurveyAdminIndexViewModel
     public bool ManagesEverySurvey { get; init; }
 }
 
-internal sealed class SurveyPendingApprovalViewModel
+/// <summary>The wording check page: which moves out of Draft or the queue the viewer may make from it.</summary>
+internal sealed class SurveyWordingCheckViewModel
 {
-    public IReadOnlyList<SurveyPendingApprovalItem> Items { get; init; } = [];
+    public Guid Id { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public bool IsAsociadoVote { get; init; }
+    public bool CanSubmit { get; init; }
+    public bool CanOpen { get; init; }
+    public bool CanApprove { get; init; }
+    public bool CanTranslate { get; init; }
+}
+
+/// <summary>The Translate page: one language at a time beside the default-language text.</summary>
+internal sealed class SurveyTranslateViewModel
+{
+    public Guid Id { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string DefaultCulture { get; init; } = string.Empty;
+    public string Culture { get; init; } = string.Empty;
+    public bool CanCheck { get; init; }
+
+    /// <summary>Every language but the default, with how many texts it still lacks.</summary>
+    public IReadOnlyList<(string Culture, int Missing)> Cultures { get; init; } = [];
+
+    /// <summary>Texts with default-language words, in the order a respondent meets them.</summary>
+    public IReadOnlyList<SurveyTranslateField> Fields { get; init; } = [];
+}
+
+internal sealed record SurveyTranslateField(
+    string Key, SurveyTextKind Kind, int? QuestionNumber, string Source, string Translation);
+
+/// <summary>The wording check's answer, loaded into the check page after it renders.</summary>
+internal sealed class SurveyWordingCheckResultViewModel
+{
+    public Guid Id { get; init; }
+    public required Services.WordingCheck.WordingCheckResult Result { get; init; }
+    public bool CanAccept { get; init; }
 }
 
 /// <summary>Side-effect-free.</summary>
@@ -29,8 +65,6 @@ internal sealed class SurveyEmailPreviewViewModel
     public string Subject { get; init; } = string.Empty;
     public string HtmlBody { get; init; } = string.Empty;
 }
-
-internal sealed record SurveyTeamOption(Guid Id, string Name);
 
 /// <summary>The wizard intro/privacy step. Carries the token through to the Start POST.</summary>
 internal sealed class SurveyIntroViewModel
@@ -72,12 +106,6 @@ internal sealed class SurveyStartViewModel
     [BindRequired]
     public ResponseAnonymity Anonymity { get; set; } = ResponseAnonymity.Identified;
     public string Culture { get; set; } = CultureCatalog.DefaultCultureCode;
-}
-
-/// <summary><see cref="Reason"/> is a friendly explanation key.</summary>
-internal sealed class SurveyClosedViewModel
-{
-    public string? Reason { get; init; }
 }
 
 /// <summary>Invite rows are sorted in the controller.</summary>
@@ -161,12 +189,28 @@ internal sealed class SurveyBuilderViewModel
     public LocalDate? AudienceLoggedInSince { get; set; }
     public string? PublicSlug { get; set; }
 
+    /// <summary>The work group the survey is made for; null for a survey made for no group.</summary>
+    public Guid? MadeForId { get; set; }
+
+    /// <summary>Not posted outside Draft (the box is disabled); the service keeps the stored value then.</summary>
+    public bool ShareResults { get; set; }
+
     public List<SurveyQuestionBuilderViewModel> Questions { get; set; } = [];
 
     // Render-only (not bound back).
     public IReadOnlyList<string> Cultures { get; } = CultureCatalog.SupportedCultureCodes;
-    public IReadOnlyList<SurveyTeamOption> Teams { get; set; } = [];
+    public IReadOnlyList<TeamInfo> Teams { get; set; } = [];
     public bool HasSavedAnswers { get; set; }
+
+    /// <summary>The work groups the viewer may make surveys for, plus the survey's own group.</summary>
+    [BindNever]
+    public IReadOnlyList<SurveyMadeForChoice> MadeForChoices { get; set; } = [];
+
+    /// <summary>
+    /// "No group" is offered for a new survey, a survey already made for no group, and to Surveys Admin: taking a
+    /// survey out of its group would hand it to whoever made it.
+    /// </summary>
+    public bool OffersNoGroup => IsNew || ManagesEverySurvey || MadeForId is null;
 
     /// <summary>
     /// Opening, closing and reviewing recipients are Surveys Admin actions, though any approved human may author:
@@ -208,7 +252,9 @@ internal sealed class SurveyBuilderViewModel
         AudienceType == SurveyAudienceType.LoggedInSince ? ToStartOfDayInstant(AudienceLoggedInSince, zone) : null,
         string.IsNullOrWhiteSpace(PublicSlug) ? null : PublicSlug,
         ToQuestionInputsInPageOrder(),
-        IsAsociadoVote);
+        IsAsociadoVote,
+        MadeForId,
+        ShareResults);
 
     private IReadOnlyList<QuestionInput> ToQuestionInputsInPageOrder()
     {
@@ -222,7 +268,7 @@ internal sealed class SurveyBuilderViewModel
         }).ToList();
     }
 
-    public static SurveyBuilderViewModel FromDetail(SurveyDetail detail, IReadOnlyList<SurveyTeamOption> teams, DateTimeZone zone)
+    public static SurveyBuilderViewModel FromDetail(SurveyDetail detail, IReadOnlyList<TeamInfo> teams, DateTimeZone zone)
     {
         var e = detail.Editable;
         return new SurveyBuilderViewModel
@@ -244,6 +290,8 @@ internal sealed class SurveyBuilderViewModel
             AudienceTeamId = e.AudienceTeamId,
             AudienceLoggedInSince = e.AudienceLoggedInSince?.InZone(zone).Date,
             PublicSlug = e.PublicSlug,
+            MadeForId = e.MadeForId,
+            ShareResults = e.ShareResults,
             Questions = e.Questions.Select(SurveyQuestionBuilderViewModel.FromInput).ToList(),
             Teams = teams,
         };
@@ -360,6 +408,7 @@ internal sealed class SurveyQuestionBuilderViewModel
     }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class SurveyInformationImageBuilderViewModel
 {
     public Guid? Id { get; set; }

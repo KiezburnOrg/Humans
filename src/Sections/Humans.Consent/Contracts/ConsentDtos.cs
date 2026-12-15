@@ -13,7 +13,6 @@ public sealed record ConsentReviewDetail(
     string DocumentName,
     string VersionNumber,
     IReadOnlyDictionary<string, string> Content,
-    Instant EffectiveFrom,
     string? ChangesSummary,
     bool HasAlreadyConsented,
     Instant? ConsentedAt,
@@ -24,4 +23,5 @@ public sealed record RequiredConsentRow(Guid DocumentVersionId, string Title, bo
 public sealed record ConsentProgress(int RequiredCount, IReadOnlyList<Guid> MissingVersionIds)
 {
     public int PendingCount => MissingVersionIds.Count;
+    public int SignedCount => RequiredCount - PendingCount;
 }

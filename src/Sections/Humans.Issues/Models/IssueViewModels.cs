@@ -1,3 +1,4 @@
+using JetBrains.Annotations;
 using Microsoft.Extensions.Localization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using System.ComponentModel.DataAnnotations;
@@ -56,7 +57,7 @@ internal enum IssueViewMode
 
 internal sealed class IssuePageViewModel
 {
-    public List<IssueListItemViewModel> Issues { get; set; } = [];
+    public IReadOnlyList<IssueListSnapshot> Issues { get; set; } = [];
 
     public IssueViewMode View { get; set; } = IssueViewMode.All;
     public IssueCategory? CategoryFilter { get; set; }
@@ -86,20 +87,6 @@ internal sealed class SectionOption
     public string Label { get; set; } = string.Empty;
 }
 
-internal sealed class IssueListItemViewModel
-{
-    public Guid Id { get; set; }
-    public IssueStatus Status { get; set; }
-    public IssueCategory Category { get; set; }
-    public string AreaLabel { get; set; } = string.Empty;
-    public string Title { get; set; } = string.Empty;
-    public Guid ReporterUserId { get; set; }
-    public DateTime LastUpdate { get; set; }
-    public int CommentCount { get; set; }
-    public Guid? AssigneeUserId { get; set; }
-    public int? GitHubIssueNumber { get; set; }
-}
-
 internal sealed class IssueDetailViewModel
 {
     public Guid Id { get; set; }
@@ -109,9 +96,6 @@ internal sealed class IssueDetailViewModel
     public string AreaLabel { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
-    public string? PageUrl { get; set; }
-    public string? UserAgent { get; set; }
-    public string? AdditionalContext { get; set; }
     public string? ScreenshotUrl { get; set; }
 
     public Guid ReporterUserId { get; set; }
@@ -119,9 +103,9 @@ internal sealed class IssueDetailViewModel
     public int? GitHubIssueNumber { get; set; }
     public LocalDate? DueDate { get; set; }
 
-    public DateTime CreatedAt { get; set; }
-    public DateTime UpdatedAt { get; set; }
-    public DateTime? ResolvedAt { get; set; }
+    public Instant CreatedAt { get; set; }
+    public Instant UpdatedAt { get; set; }
+    public Instant? ResolvedAt { get; set; }
     public Guid? ResolvedByUserId { get; set; }
 
     public bool IsHandler { get; set; }
@@ -137,7 +121,7 @@ internal sealed class IssueThreadEventViewModel
 {
     /// <summary>"comment" or "audit".</summary>
     public string Type { get; set; } = string.Empty;
-    public DateTime At { get; set; }
+    public Instant At { get; set; }
     public Guid? ActorUserId { get; set; }
 
     public string? Content { get; set; }
@@ -148,6 +132,7 @@ internal sealed class IssueThreadEventViewModel
     public bool ActorIsReporter { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class PostIssueCommentModel
 {
     [Required]
@@ -166,6 +151,7 @@ internal sealed class UpdateIssueStatusModel
     public IssueStatus Status { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class UpdateIssueAssigneeModel
 {
     public Guid? AssigneeUserId { get; set; }
@@ -178,6 +164,7 @@ internal sealed class UpdateIssueSectionModel
     public string? Section { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class SetIssueGitHubIssueModel
 {
     public int? GitHubIssueNumber { get; set; }

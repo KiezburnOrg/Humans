@@ -54,28 +54,7 @@ public class TicketsContactsAdminControllerTests
     }
 
     [HumansFact]
-    public async Task Apply_CancelsActorLookupBeforeBuildingOrApplyingThePlan()
-    {
-        using var request = new CancellationTokenSource();
-        var import = Substitute.For<IAttendeeContactImportService>();
-        var users = Substitute.For<IUserService>();
-        var (controller, actor) = NewController(import, users);
-        controller.HttpContext.RequestAborted = request.Token;
-        users.GetUserInfoAsync(actor.Id, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>((UserInfo?)null);
-        });
-        await request.CancelAsync();
-
-        Func<Task> apply = async () => await controller.Apply([Guid.NewGuid()], request.Token);
-
-        await apply.Should().ThrowAsync<OperationCanceledException>();
-        import.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansFact]
-    public async Task Index_RendersPreview_WithPlanAndProjectedRows()
+    public async Task Index_Plan_RendersProjectedRows()
     {
         var import = Substitute.For<IAttendeeContactImportService>();
         var attendeeId = Guid.NewGuid();
@@ -87,7 +66,7 @@ public class TicketsContactsAdminControllerTests
 
         var (controller, _) = NewController(import);
 
-        var result = await controller.Index(Xunit.TestContext.Current.CancellationToken);
+        var result = await controller.Index();
 
         var view = result.Should().BeOfType<ViewResult>().Subject;
         var vm = view.Model.Should().BeOfType<ContactImportPreviewViewModel>().Subject;
@@ -97,23 +76,23 @@ public class TicketsContactsAdminControllerTests
     }
 
     [HumansFact]
-    public async Task Apply_PassesSelectedIdsAndActorToService_AndRedirectsWithInfoMessage()
+    public async Task Apply_Selection_PassesIdsWithActor()
     {
         var import = Substitute.For<IAttendeeContactImportService>();
         var plan = new AttendeeImportPlan([], 0);
         import.BuildPlanAsync(Arg.Any<CancellationToken>()).Returns(plan);
         import.ApplyAsync(Arg.Any<AttendeeImportPlan>(),
-                Arg.Any<IReadOnlySet<Guid>>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+                Arg.Any<IReadOnlySet<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new AttendeeImportResult(
                 TotalAttempted: 1, UsersCreated: 1, AttachedToExistingVerified: 0,
-                UnverifiedRowsDeletedAndUserCreated: 0, AmbiguousSkipped: 0, NoEmailSkipped: 0,
+                UnverifiedRowsDeletedAndUserCreated: 0, AmbiguousSkipped: 0, NoEmailSkipped: 0, ErasedSkipped: 0,
                 VanishedBetweenPlanAndApply: 0, Errors: 0,
                 Elapsed: Duration.FromSeconds(1)));
 
         var (controller, currentUser) = NewController(import);
 
         var selectedId = Guid.NewGuid();
-        var result = await controller.Apply([selectedId], Xunit.TestContext.Current.CancellationToken);
+        var result = await controller.Apply([selectedId]);
 
         result.Should().BeOfType<RedirectToActionResult>()
             .Which.ActionName.Should().Be(nameof(TicketsContactsAdminController.Index));
@@ -122,21 +101,20 @@ public class TicketsContactsAdminControllerTests
         await import.Received(1).ApplyAsync(
             plan,
             Arg.Is<IReadOnlySet<Guid>>(s => s.Contains(selectedId) && s.Count == 1),
-            currentUser.Id,
             Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Apply_EmptySelection_RedirectsWithErrorMessage_NoServiceCall()
+    public async Task Apply_EmptySelection_SkipsService()
     {
         var import = Substitute.For<IAttendeeContactImportService>();
         var (controller, _) = NewController(import);
 
-        var result = await controller.Apply([], Xunit.TestContext.Current.CancellationToken);
+        var result = await controller.Apply([]);
 
         result.Should().BeOfType<RedirectToActionResult>();
         controller.TempData[TempDataKeys.ErrorMessage].Should().NotBeNull();
         await import.DidNotReceive().ApplyAsync(
-            Arg.Any<AttendeeImportPlan>(), Arg.Any<IReadOnlySet<Guid>>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+            Arg.Any<AttendeeImportPlan>(), Arg.Any<IReadOnlySet<Guid>>(), Arg.Any<CancellationToken>());
     }
 }

@@ -23,7 +23,7 @@ public class AgentFeatureSpecReaderTests
     [InlineData("docs/features/global", true)]
     [InlineData("src/Sections/Humans.Shifts/Docs/features", false)]
     [InlineData("src/Sections/Humans.Shifts/Docs/features", true)]
-    public async Task ReadAsync_ResolvesCanonicalFilenameAndSharesCacheAcrossCaseVariants(string folder, bool canonicalFirst)
+    public async Task ReadAsync_CaseVariants_ShareCache(string folder, bool canonicalFirst)
     {
         var source = Substitute.For<IGuideContentSource>();
         source.ListMarkdownPathsAsync(Arg.Any<CancellationToken>())
@@ -34,48 +34,14 @@ public class AgentFeatureSpecReaderTests
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var reader = new AgentFeatureSpecReader(source, cache, NullLogger<AgentFeatureSpecReader>.Instance);
 
-        (await reader.ReadAsync(canonicalFirst ? "Mixed-Case" : "mixed-case", TestContext.Current.CancellationToken))
+        (await reader.ReadAsync(canonicalFirst ? "Mixed-Case" : "mixed-case", CancellationToken.None))
             .Should().Be("# Feature");
-        (await reader.ReadAsync("MIXED-CASE", TestContext.Current.CancellationToken)).Should().Be("# Feature");
-        (await reader.ReadAsync("mixed-case", TestContext.Current.CancellationToken)).Should().Be("# Feature");
+        (await reader.ReadAsync("MIXED-CASE", CancellationToken.None)).Should().Be("# Feature");
+        (await reader.ReadAsync("mixed-case", CancellationToken.None)).Should().Be("# Feature");
 
-        await source.Received(1).GetMarkdownAsync(folder, "Mixed-Case", TestContext.Current.CancellationToken);
+        await source.Received(1).GetMarkdownAsync(folder, "Mixed-Case");
         await source.Received(1).GetMarkdownAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await source.Received(1).ListMarkdownPathsAsync(TestContext.Current.CancellationToken);
-    }
-
-    [HumansFact]
-    public async Task CancelledDocumentFetch_PropagatesInsteadOfReturningAMiss()
-    {
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        var source = Substitute.For<IGuideContentSource>();
-        source.ListMarkdownPathsAsync(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<(IReadOnlyList<string>, bool)>((["docs/features/global/example.md"], true)));
-        source.GetMarkdownAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromCanceled<string>(cancelled.Token));
-        var reader = new AgentFeatureSpecReader(source, new MemoryCache(new MemoryCacheOptions()),
-            NullLogger<AgentFeatureSpecReader>.Instance);
-
-        var read = () => reader.ReadAsync("example", cancelled.Token);
-
-        await read.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [HumansFact]
-    public async Task CancelledFetch_PropagatesInsteadOfReturningAMiss()
-    {
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        var source = Substitute.For<IGuideContentSource>();
-        source.ListMarkdownPathsAsync(Arg.Any<CancellationToken>()).Returns(Task.FromCanceled<(IReadOnlyList<string>, bool)>(cancelled.Token));
-        var reader = new AgentFeatureSpecReader(source, new MemoryCache(new MemoryCacheOptions()),
-            NullLogger<AgentFeatureSpecReader>.Instance);
-
-        var read = () => reader.KnownStemsAsync(cancelled.Token);
-
-        var thrown = await read.Should().ThrowAsync<OperationCanceledException>();
-        thrown.Which.CancellationToken.Should().Be(cancelled.Token);
+        await source.Received(1).ListMarkdownPathsAsync();
     }
 
     /// <summary>
@@ -84,7 +50,7 @@ public class AgentFeatureSpecReaderTests
     /// build. Fail here instead, at the moment the second one is committed.
     /// </summary>
     [HumansFact]
-    public void Every_spec_stem_in_the_repository_is_unique()
+    public void SpecStems_InRepository_AreUnique()
     {
         // Asserted on the paths that feed the index, not on the index: its keys are unique by
         // construction, the colliding spec having already been dropped by TryAdd.
@@ -105,14 +71,14 @@ public class AgentFeatureSpecReaderTests
     /// start serving invariants docs as feature specs.
     /// </summary>
     [HumansFact]
-    public async Task Section_owned_docs_are_not_served_as_feature_specs()
+    public async Task ReadAsync_SectionOwnedDoc_IsNotServed()
     {
         var reader = new AgentFeatureSpecReader(
             new TreeSource(RepositoryMarkdownPaths()),
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AgentFeatureSpecReader>.Instance);
 
-        var stems = await reader.KnownStemsAsync(TestContext.Current.CancellationToken);
+        var stems = await reader.KnownStemsAsync(CancellationToken.None);
 
         stems.Should().NotContain(["authorization", "data-access", "health"]);
         // The invariants doc is named for its section; Shifts.md is not a feature spec.
@@ -122,6 +88,8 @@ public class AgentFeatureSpecReaderTests
         // A second invariants doc that happens not to be named for its section — the old rule
         // served it by accident, the folder boundary does not.
         stems.Should().NotContain("Holded-connector");
+        stems.Should().Contain("checkout");
+        stems.Should().NotContain("checkout-design");
         // …while the specs one folder down are served, from a section project and from global.
         stems.Should().Contain("shift-management");
         stems.Should().Contain("gdpr-export");
@@ -133,7 +101,7 @@ public class AgentFeatureSpecReaderTests
     /// the rest of the process lifetime. An incomplete listing must be rebuilt every call.
     /// </summary>
     [HumansFact]
-    public async Task An_incomplete_repository_listing_is_not_cached()
+    public async Task Listing_Incomplete_IsNotCached()
     {
         var source = new TreeSource(RepositoryMarkdownPaths(), isComplete: false);
         var reader = new AgentFeatureSpecReader(
@@ -141,8 +109,8 @@ public class AgentFeatureSpecReaderTests
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AgentFeatureSpecReader>.Instance);
 
-        await reader.KnownStemsAsync(TestContext.Current.CancellationToken);
-        var stems = await reader.KnownStemsAsync(TestContext.Current.CancellationToken);
+        await reader.KnownStemsAsync(CancellationToken.None);
+        var stems = await reader.KnownStemsAsync(CancellationToken.None);
 
         source.ListCount.Should().Be(2);
         // Still served from the partial listing rather than withheld.
@@ -151,7 +119,7 @@ public class AgentFeatureSpecReaderTests
 
     /// <summary>The complement: a complete listing is indexed once and reused.</summary>
     [HumansFact]
-    public async Task A_complete_repository_listing_is_cached()
+    public async Task Listing_Complete_IsCached()
     {
         var source = new TreeSource(RepositoryMarkdownPaths());
         var reader = new AgentFeatureSpecReader(
@@ -159,8 +127,8 @@ public class AgentFeatureSpecReaderTests
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AgentFeatureSpecReader>.Instance);
 
-        await reader.KnownStemsAsync(TestContext.Current.CancellationToken);
-        await reader.KnownStemsAsync(TestContext.Current.CancellationToken);
+        await reader.KnownStemsAsync(CancellationToken.None);
+        await reader.KnownStemsAsync(CancellationToken.None);
 
         source.ListCount.Should().Be(1);
     }

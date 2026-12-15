@@ -1,6 +1,6 @@
 using System.Transactions;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Grants.Services;
 using Humans.Grants.Data;
@@ -32,13 +32,13 @@ public sealed class GdprTests : GrantsTestHarness
         await SeedGrantAsync(await SeedProgramAsync(), person);
         IUserDataContributor contributor = NewService();
 
-        var slices = await contributor.ContributeForUserAsync(person, Ct);
+        var slices = await contributor.ContributeForUserAsync(person, CancellationToken.None);
 
         slices.Select(s => s.SectionName).Should().Equal(GrantService.Grants, GrantService.GrantDecisions);
         ((System.Collections.IEnumerable)slices[0].Data!).Cast<object>().Should().HaveCount(1);
         slices[1].Data.Should().BeNull();
 
-        var nobody = await contributor.ContributeForUserAsync(SeedUser("Nobody"), Ct);
+        var nobody = await contributor.ContributeForUserAsync(SeedUser("Nobody"), CancellationToken.None);
         ((System.Collections.IEnumerable)nobody[0].Data!).Cast<object>().Should().BeEmpty();
     }
 
@@ -51,17 +51,17 @@ public sealed class GdprTests : GrantsTestHarness
         var program = await SeedProgramAsync();
         await using (var db = OpenContext())
         {
-            var row = await db.Programs.SingleAsync(Ct);
+            var row = await db.Programs.SingleAsync();
             row.EventSettingsId = Event2027.Id;
             row.CreatedByUserId = person;
-            await db.SaveChangesAsync(Ct);
+            await db.SaveChangesAsync();
         }
         await SeedGrantAsync(program, person);
         var movedEvent = BurnFixtures.Burn(year: 2028) with { Id = Event2027.Id };
         Settings.GetAllEventSettingsAsync(Arg.Any<CancellationToken>())
             .Returns(eventAvailable ? [movedEvent] : []);
 
-        var slices = await NewService().ContributeForUserAsync(person, Ct);
+        var slices = await NewService().ContributeForUserAsync(person, CancellationToken.None);
 
         var grants = System.Text.Json.JsonSerializer.SerializeToElement(slices[0].Data);
         grants.EnumerateArray().Single().GetProperty("Year").GetInt32().Should().Be(expectedYear);
@@ -71,38 +71,39 @@ public sealed class GdprTests : GrantsTestHarness
     }
 
     [HumansFact]
-    public async Task Export_DecisionsSlice_ForManagerAndIssuer()
+    public async Task Export_ManagerOrIssuer_GetsDecisions()
     {
         var manager = SeedUser("Manager");
         var program = await SeedProgramAsync(managers: manager);
-        (await NewService().IssueToAsync(program.Id, [SeedUser()], null, manager, Ct)).Refusal.Should().BeNull();
+        ActAs(manager);
+        (await NewService().IssueToAsync(program.Id, [SeedUser()], null)).Refusal.Should().BeNull();
 
-        var slices = await NewService().ContributeForUserAsync(manager, Ct);
+        var slices = await NewService().ContributeForUserAsync(manager, CancellationToken.None);
 
         var text = System.Text.Json.JsonSerializer.Serialize(slices[1].Data);
         text.Should().Contain("\"ManagerOf\":[{").And.Contain("\"GrantsIssued\":[{");
     }
 
     [HumansFact]
-    public async Task Export_DecisionsSlice_ListsManagersTheyNamed_ErasureKeepsTheActorId()
+    public async Task Export_NamedManagers_AreListed()
     {
         var program = await SeedProgramAsync(managers: SeedUser("Manager"));
         Guid namer;
         await using (var db = OpenContext())
-            namer = (await db.Managers.SingleAsync(Ct)).AddedByUserId;
+            namer = (await db.Managers.SingleAsync()).AddedByUserId;
 
-        var slices = await NewService().ContributeForUserAsync(namer, Ct);
+        var slices = await NewService().ContributeForUserAsync(namer, CancellationToken.None);
         System.Text.Json.JsonSerializer.Serialize(slices[1].Data)
             .Should().Contain("\"ManagersNamed\":[{\"Program\":\"" + program.Name + "\"");
 
-        await NewService().EraseForUserAsync(namer, Ct);
+        await NewService().EraseForUserAsync(namer, CancellationToken.None);
         await using var read = OpenContext();
-        (await read.Managers.SingleAsync(Ct)).AddedByUserId.Should().Be(namer);
+        (await read.Managers.SingleAsync()).AddedByUserId.Should().Be(namer);
         NewService().ErasureDeclaration[GrantService.GrantDecisions].Should().Contain("managers they named");
     }
 
     [HumansFact]
-    public async Task Erase_DeletesTheirGrantsAndManagerRows_KeepsGrantsTheyIssued()
+    public async Task Erase_OwnRows_AreDeleted()
     {
         var person = SeedUser("Person");
         var program = await SeedProgramAsync(managers: person);
@@ -111,41 +112,41 @@ public sealed class GdprTests : GrantsTestHarness
         var other = await SeedGrantAsync(program, SeedUser("Other"));
         await using (var db = OpenContext())
         {
-            (await db.Grants.SingleAsync(g => g.Id == other.Id, Ct)).IssuedByUserId = person;
-            await db.SaveChangesAsync(Ct);
+            (await db.Grants.SingleAsync(g => g.Id == other.Id)).IssuedByUserId = person;
+            await db.SaveChangesAsync();
         }
 
-        await NewService().EraseForUserAsync(person, Ct);
+        await NewService().EraseForUserAsync(person, CancellationToken.None);
 
         await using var read = OpenContext();
-        (await read.Grants.Select(g => g.Id).ToListAsync(Ct)).Should().Equal(other.Id);
-        (await read.Managers.CountAsync(Ct)).Should().Be(0);
+        (await read.Grants.Select(g => g.Id).ToListAsync()).Should().Equal(other.Id);
+        (await read.Managers.CountAsync()).Should().Be(0);
     }
 
     [HumansFact]
-    public async Task Merge_ReKeysAManagerRowTheMergedAccountBothHoldsAndAdded()
+    public async Task Merge_ManagerRow_IsReKeyed()
     {
         var from = SeedUser("From");
         var to = SeedUser("To");
         var program = await SeedProgramAsync(managers: from);
         await using (var db = OpenContext())
         {
-            (await db.Managers.SingleAsync(Ct)).AddedByUserId = from;
-            await db.SaveChangesAsync(Ct);
+            (await db.Managers.SingleAsync()).AddedByUserId = from;
+            await db.SaveChangesAsync();
         }
 
         IUserMerge merge = NewService();
-        await merge.ReassignAsync(from, to, SeedUser("Admin"), Clock.GetCurrentInstant(), Ct);
+        await merge.ReassignAsync(from, to, SeedUser("Admin"), Clock.GetCurrentInstant(), CancellationToken.None);
 
         await using var read = OpenContext();
-        var row = await read.Managers.SingleAsync(Ct);
+        var row = await read.Managers.SingleAsync();
         (row.ProgramId, row.UserId, row.AddedByUserId).Should().Be((program.Id, to, to));
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Merge_StagesShareATransaction_ThatCommitsOnlyWhenBothSucceed(bool failSecondSave)
+    public async Task Merge_OneStageFails_CommitsNothing(bool failSecondSave)
     {
         var from = SeedUser("From");
         var to = SeedUser("To");
@@ -159,17 +160,17 @@ public sealed class GdprTests : GrantsTestHarness
             .AddInterceptors(probe).Options;
         var service = new GrantService(
             FixedOrgTimeZone.Madrid, new GrantRepository(new TestDbContextFactory<GrantsDbContext>(options)),
-            Users, Notifications, Email, EmailFactory, AuditLog, Settings, Clock, Logger);
+            Users, Notifications, Email, EmailFactory, AuditLog, Settings, NewCaller(), Clock, Logger);
 
         if (failSecondSave)
         {
-            Func<Task> merge = () => service.ReassignAsync(from, to, actor, Clock.GetCurrentInstant(), Ct);
+            Func<Task> merge = () => service.ReassignAsync(from, to, actor, Clock.GetCurrentInstant(), CancellationToken.None);
             await merge.Should().ThrowAsync<IOException>();
             AuditLog.ReceivedCalls().Should().BeEmpty();
         }
         else
         {
-            await service.ReassignAsync(from, to, actor, Clock.GetCurrentInstant(), Ct);
+            await service.ReassignAsync(from, to, actor, Clock.GetCurrentInstant(), CancellationToken.None);
         }
 
         probe.TransactionIds.Should().HaveCount(2).And.NotContainNulls();
@@ -198,7 +199,7 @@ public sealed class GdprTests : GrantsTestHarness
     }
 
     [HumansFact]
-    public async Task Merge_ReKeysGrants_RevokesTheDuplicateLiveGrant_Audits()
+    public async Task Merge_DuplicateLiveGrant_IsRevoked()
     {
         var from = SeedUser("From");
         var to = SeedUser("To");
@@ -210,7 +211,7 @@ public sealed class GdprTests : GrantsTestHarness
         var moved = await SeedGrantAsync(onlyFrom, from);
 
         IUserMerge merge = NewService();
-        await merge.ReassignAsync(from, to, actor, Clock.GetCurrentInstant(), Ct);
+        await merge.ReassignAsync(from, to, actor, Clock.GetCurrentInstant(), CancellationToken.None);
 
         var grants = await ReadGrantsAsync();
         grants.Should().OnlyContain(g => g.UserId == to);
@@ -219,7 +220,7 @@ public sealed class GdprTests : GrantsTestHarness
         var revoked = grants.Single(g => g.Id == duplicate.Id);
         revoked.RevokedAt.Should().NotBeNull();
         revoked.RevokedByUserId.Should().Be(actor);
-        await AuditLog.Received(1).LogAsync(GrantsAuditActions.GrantRevoked, AuditEntityTypes.Grant, duplicate.Id,
+        await AuditLog.Received(1).LogAsync(GrantsAuditActions.GrantRevoked, GrantsAuditSubjectTypes.Grant, duplicate.Id,
             Arg.Any<string>(), actor, to, AuditSubjectTypes.User);
     }
 }

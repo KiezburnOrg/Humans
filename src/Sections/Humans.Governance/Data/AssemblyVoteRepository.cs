@@ -1,3 +1,4 @@
+using Humans.Base.Data;
 using Humans.Governance.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -6,7 +7,7 @@ using NodaTime;
 namespace Humans.Governance.Data;
 
 internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbContext> factory)
-    : IAssemblyVoteRepository
+    : SectionRepository<GovernanceDbContext>(factory), IAssemblyVoteRepository
 {
     public Task<AssemblyVote?> GetByIdAsync(Guid voteId, CancellationToken ct = default) =>
         WithContextAsync(ctx => ctx.AssemblyVotes
@@ -19,12 +20,8 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
             .Include(v => v.Options)
             .ToListAsync(ct), ct);
 
-    public async Task AddAsync(AssemblyVote vote, CancellationToken ct = default)
-    {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
-        ctx.AssemblyVotes.Add(vote);
-        await ctx.SaveChangesAsync(ct);
-    }
+    public async Task AddAsync(AssemblyVote vote, CancellationToken ct = default) =>
+        await InsertAsync(vote, ct);
 
     public async Task<bool> UpdateAsync(
         AssemblyVote vote,
@@ -32,14 +29,12 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         Instant? expectedUpdatedAt = null,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(vote);
-
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
         await using var tx = await BeginLockedWriteAsync(ctx, vote.Id, ct);
 
         var persisted = await ctx.AssemblyVotes.AsNoTracking()
             .Where(v => v.Id == vote.Id)
-            .Select(v => new { v.Status, v.ClosesAt, v.UpdatedAt })
+            .Select(v => new { v.Status, v.UpdatedAt })
             .FirstOrDefaultAsync(ct);
         if (persisted is null) return false;
 
@@ -53,34 +48,6 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         // else's transition would silently undo it. If the row has moved on — including to the
         // very state this write sets, as when two Stops race — nothing is written.
         if (persisted.Status != expectedStatus) return false;
-
-        // The deadline of an open vote only ever moves later. Two concurrent Extends both
-        // validate against the deadline they read, so the shorter could arrive second and pull
-        // the deadline back; checked here, where the row is locked.
-        if (persisted.Status == AssemblyVoteStatus.Open
-            && vote.Status == AssemblyVoteStatus.Open
-            && vote.ClosesAt < persisted.ClosesAt)
-        {
-            return false;
-        }
-
-        // An automatic close decided from the deadline it read. If the deadline has moved
-        // later since, an Extend committed in between and is the newer fact: the vote is
-        // still open, and this close is working from a deadline that no longer exists.
-        if (vote.Status == AssemblyVoteStatus.Closed
-            && vote.ClosedByUserId is null
-            && persisted.ClosesAt > vote.ClosesAt)
-        {
-            return false;
-        }
-
-        // A Stop or Cancel built before an Extend committed carries the pre-extension deadline.
-        // The extension is the newer fact and the deadline is part of the legal record, so the
-        // locked row's deadline is kept rather than the terminal write being refused.
-        if (persisted.Status == AssemblyVoteStatus.Open && vote.ClosesAt < persisted.ClosesAt)
-        {
-            vote.ClosesAt = persisted.ClosesAt;
-        }
 
         ctx.AssemblyVotes.Update(vote);
         await ctx.SaveChangesAsync(ct);
@@ -107,9 +74,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
     public async Task<bool> ReplaceOptionsAsync(
         AssemblyVote vote, IReadOnlyList<AssemblyVoteOption> options, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(vote);
-
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
         await using var tx = await BeginLockedWriteAsync(ctx, vote.Id, ct);
 
         // Read under the lock, not from the caller's snapshot: an Open that committed since
@@ -140,7 +105,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
 
     public async Task<bool> DeleteAsync(Guid voteId, CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
         await using var tx = await BeginLockedWriteAsync(ctx, voteId, ct);
 
         // Status re-read under the lock, for the same reason every other write re-reads it:
@@ -175,9 +140,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
     public async Task<bool> OpenWithRosterAsync(
         AssemblyVote vote, IReadOnlyList<AssemblyVoteRoster> roster, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(vote);
-
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
         await using var tx = await BeginLockedWriteAsync(ctx, vote.Id, ct);
 
         var persisted = await ctx.AssemblyVotes.FirstOrDefaultAsync(v => v.Id == vote.Id, ct);
@@ -216,24 +179,15 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
             .FirstOrDefaultAsync(r => r.VoteId == voteId && r.UserId == userId, ct), ct);
 
     public Task StampNotifiedAsync(
-        IReadOnlyCollection<Guid> rosterIds, Instant at, Instant announcedClosesAt,
-        CancellationToken ct = default) =>
-        StampAsync(rosterIds, announcedClosesAt, (row, stampedAt) => row.NotifiedAt = stampedAt, at, ct);
+        IReadOnlyCollection<Guid> rosterIds, Instant at, CancellationToken ct = default) =>
+        StampAsync(rosterIds, (row, stampedAt) => row.NotifiedAt = stampedAt, at, ct);
 
     public Task StampReminderSentAsync(
-        IReadOnlyCollection<Guid> rosterIds, Instant at, Instant announcedClosesAt,
-        CancellationToken ct = default) =>
-        StampAsync(rosterIds, announcedClosesAt, (row, stampedAt) => row.ReminderSentAt = stampedAt, at, ct);
+        IReadOnlyCollection<Guid> rosterIds, Instant at, CancellationToken ct = default) =>
+        StampAsync(rosterIds, (row, stampedAt) => row.ReminderSentAt = stampedAt, at, ct);
 
-    /// <summary>
-    /// Writes a "this member was told" stamp only while the vote still closes at the deadline the
-    /// message named: each stamp is an idempotency anchor, so one standing for a deadline the
-    /// recipient was never told silently disenfranchises them. The deadline is re-read under the
-    /// write, because an Extend between send and stamp clears only the stamps that existed then.
-    /// </summary>
     private async Task StampAsync(
         IReadOnlyCollection<Guid> rosterIds,
-        Instant announcedClosesAt,
         Action<AssemblyVoteRoster, Instant> stamp,
         Instant at,
         CancellationToken ct)
@@ -241,10 +195,9 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         if (rosterIds.Count == 0)
             return;
 
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
         var rows = await ctx.AssemblyVoteRosterEntries
-            .Where(r => rosterIds.Contains(r.Id)
-                && ctx.AssemblyVotes.Any(v => v.Id == r.VoteId && v.ClosesAt == announcedClosesAt))
+            .Where(r => rosterIds.Contains(r.Id))
             .ToListAsync(ct);
 
         foreach (var row in rows)
@@ -253,33 +206,14 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         await ctx.SaveChangesAsync(ct);
     }
 
-    public async Task ClearReminderStampsAsync(
-        Guid voteId, Instant stampedBy, CancellationToken ct = default)
-    {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
-        var rows = await ctx.AssemblyVoteRosterEntries
-            .Where(r => r.VoteId == voteId
-                && r.ReminderSentAt != null
-                && r.ReminderSentAt <= stampedBy)
-            .ToListAsync(ct);
-
-        foreach (var row in rows)
-            row.ReminderSentAt = null;
-
-        await ctx.SaveChangesAsync(ct);
-    }
-
     public async Task<IReadOnlyList<AssemblyVoteRoster>> GetRosterNeedingReminderAsync(
-        Guid voteId, CancellationToken ct = default)
-    {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
-        return await ctx.AssemblyVoteRosterEntries
+        Guid voteId, CancellationToken ct = default) =>
+        await RunAsync(ctx => ctx.AssemblyVoteRosterEntries
             .AsNoTracking()
             .Where(r => r.VoteId == voteId
                 && r.ReminderSentAt == null
                 && !ctx.AssemblyBallots.Any(b => b.RosterId == r.Id))
-            .ToListAsync(ct);
-    }
+            .ToListAsync(ct), ct);
 
     /// <summary>
     /// Writes a member's ballot and its history row. Returns null when the vote is no longer
@@ -298,7 +232,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         Instant now,
         CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
 
         // Hold the vote row's lock until the ballot commits; closure's status UPDATE waits on it.
         await using var tx = await BeginLockedWriteAsync(ctx, voteId, ct);
@@ -369,7 +303,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
     public async Task<AssemblyVoteParticipation> GetParticipationAsync(
         Guid voteId, CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
 
         var roster = ctx.AssemblyVoteRosterEntries.AsNoTracking().Where(r => r.VoteId == voteId);
         var ballots = ctx.AssemblyBallots.AsNoTracking().Where(b => b.VoteId == voteId);
@@ -400,9 +334,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
 
     public async Task<bool> AddPeekAsync(AssemblyVotePeek peek, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(peek);
-
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
         await using var tx = await BeginLockedWriteAsync(ctx, peek.VoteId, ct);
 
         // A peek is published as an early look, so it is written only while there is still
@@ -429,7 +361,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
     public async Task<IReadOnlyList<(AssemblyVoteRoster Roster, AssemblyVote Vote, AssemblyBallot? Ballot)>>
         GetVotingRecordForUserAsync(Guid userId, CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
 
         var rosterRows = await ctx.AssemblyVoteRosterEntries
             .AsNoTracking()
@@ -458,7 +390,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
     public async Task<(IReadOnlyList<AssemblyVote> Acted, IReadOnlyList<(AssemblyVotePeek Peek, AssemblyVote Vote)> Peeks)>
         GetActorRecordForUserAsync(Guid userId, CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
 
         var acted = await ctx.AssemblyVotes
             .AsNoTracking()
@@ -483,7 +415,7 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
 
     public async Task<int> AnonymizeRosterForUserAsync(Guid userId, CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
 
         var rows = await ctx.AssemblyVoteRosterEntries
             .Where(r => r.UserId == userId)
@@ -496,10 +428,28 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         return rows.Count;
     }
 
+    public async Task<int> UnlinkCandidaciesAsync(Guid userId, CancellationToken ct = default)
+    {
+        await using var ctx = await CreateDbContextAsync(ct);
+
+        var options = await ctx.AssemblyVoteOptions
+            .Where(o => o.UserId == userId)
+            .ToListAsync(ct);
+
+        foreach (var option in options)
+        {
+            option.UserId = null;
+            option.Url = null;
+        }
+
+        await ctx.SaveChangesAsync(ct);
+        return options.Count;
+    }
+
     public async Task<IReadOnlyList<Guid>> ReassignVoteActorsToUserAsync(
         Guid sourceUserId, Guid targetUserId, CancellationToken ct = default)
     {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
+        await using var ctx = await CreateDbContextAsync(ct);
 
         // Roster rows and ballots are deliberately NOT re-pointed: they are frozen evidence of
         // who was entitled and what they cast. Two accounts on one roster is a defect in the
@@ -536,11 +486,50 @@ internal sealed class AssemblyVoteRepository(IDbContextFactory<GovernanceDbConte
         return rostered;
     }
 
+    public async Task<IReadOnlyList<GeneralAssembly>> GetAssembliesAsync(CancellationToken ct = default) =>
+        await WithContextAsync(async ctx => await ctx.GeneralAssemblies
+            .AsNoTracking()
+            .ToListAsync(ct), ct);
+
+    public async Task AddAssemblyAsync(GeneralAssembly assembly, CancellationToken ct = default) =>
+        await InsertAsync(assembly, ct);
+
+    public async Task<bool> UpdateAssemblyAsync(
+        GeneralAssembly assembly, LocalDate assemblyDate, Instant itemClosesAt, CancellationToken ct = default)
+    {
+        await using var ctx = await CreateDbContextAsync(ct);
+        if (!await ctx.GeneralAssemblies.AnyAsync(a => a.Id == assembly.Id, ct)) return false;
+
+        ctx.GeneralAssemblies.Update(assembly);
+
+        var drafts = await ctx.AssemblyVotes
+            .Where(v => v.GeneralAssemblyId == assembly.Id && v.Status == AssemblyVoteStatus.Draft)
+            .ToListAsync(ct);
+        foreach (var draft in drafts)
+        {
+            draft.AssemblyDate = assemblyDate;
+            draft.ClosesAt = itemClosesAt;
+        }
+
+        await ctx.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> DeleteAssemblyAsync(Guid assemblyId, CancellationToken ct = default)
+    {
+        await using var ctx = await CreateDbContextAsync(ct);
+
+        var assembly = await ctx.GeneralAssemblies.FirstOrDefaultAsync(a => a.Id == assemblyId, ct);
+        if (assembly is null || await ctx.AssemblyVotes.AnyAsync(v => v.GeneralAssemblyId == assemblyId, ct))
+            return false;
+
+        ctx.GeneralAssemblies.Remove(assembly);
+        await ctx.SaveChangesAsync(ct);
+        return true;
+    }
+
     private async Task<T> WithContextAsync<T>(
         Func<GovernanceDbContext, Task<T>> action,
-        CancellationToken ct)
-    {
-        await using var ctx = await factory.CreateDbContextAsync(ct);
-        return await action(ctx);
-    }
+        CancellationToken ct) =>
+        await RunAsync(ctx => action(ctx), ct);
 }

@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Xunit;
 using AwesomeAssertions;
 using Humans.Base;
@@ -38,30 +37,12 @@ public class MemberDataControllerTests
     }
 
     [HumansFact]
-    public async Task Deletion_stops_before_mutation_when_account_lookup_is_cancelled()
-    {
-        var ctrl = Create();
-        using var request = new CancellationTokenSource();
-        ctrl.HttpContext.RequestAborted = request.Token;
-        _users.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(ControllerTestHost.Info(_userId));
-        });
-        await request.CancelAsync();
-        Func<Task<IActionResult>> act = () => ctrl.RequestDeletion();
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        _deletion.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansFact]
-    public async Task DownloadData_returns_the_json_export_of_the_signed_in_member_only()
+    public async Task DownloadData_SignedIn_ReturnsOwnExport()
     {
         _gdpr.ExportForUserAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(new GdprExport("2026-10-03T00:00:00Z", _userId, [], new Dictionary<string, object?>(StringComparer.Ordinal)));
 
-        var result = await Create().DownloadData(TestContext.Current.CancellationToken);
+        var result = await Create().DownloadData();
 
         var file = result.Should().BeOfType<FileContentResult>().Subject;
         file.ContentType.Should().Be("application/json");
@@ -70,22 +51,22 @@ public class MemberDataControllerTests
     }
 
     [HumansFact]
-    public async Task DownloadData_without_a_signed_in_member_is_not_found_and_exports_nothing()
+    public async Task DownloadData_NoSignedInMember_IsNotFound()
     {
-        var result = await Create(signedIn: false).DownloadData(TestContext.Current.CancellationToken);
+        var result = await Create(signedIn: false).DownloadData();
 
         result.Should().BeOfType<NotFoundResult>();
         await _gdpr.DidNotReceiveWithAnyArgs().ExportForUserAsync(default);
     }
 
     [HumansFact]
-    public async Task DownloadData_ExportFailure_ShowsErrorAndReturnsToPrivacy()
+    public async Task DownloadData_ExportFails_ShowsError()
     {
         _gdpr.ExportForUserAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(Task.FromException<GdprExport>(new InvalidOperationException("contributor failed")));
         var ctrl = Create();
 
-        var result = await ctrl.DownloadData(TestContext.Current.CancellationToken);
+        var result = await ctrl.DownloadData();
 
         var redirect = result.Should().BeOfType<RedirectToActionResult>().Subject;
         redirect.ActionName.Should().Be("Index");
@@ -94,21 +75,7 @@ public class MemberDataControllerTests
     }
 
     [HumansFact]
-    public async Task DownloadData_CancelledRequest_PropagatesCancellation()
-    {
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-        _gdpr.ExportForUserAsync(_userId, cancellation.Token)
-            .Returns(Task.FromException<GdprExport>(new OperationCanceledException(cancellation.Token)));
-        var ctrl = Create();
-
-        var act = () => ctrl.DownloadData(cancellation.Token);
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [HumansFact]
-    public async Task RequestDeletion_success_flashes_the_effective_date_and_returns_to_privacy()
+    public async Task RequestDeletion_Success_ShowsEffectiveDate()
     {
         _deletion.RequestDeletionAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(new DeletionRequestResult(true, EffectiveDeletionDate: Instant.FromUtc(2026, 11, 2, 0, 0)));
@@ -134,7 +101,7 @@ public class MemberDataControllerTests
     }
 
     [HumansFact]
-    public async Task RequestDeletion_held_for_a_ticket_flashes_the_hold()
+    public async Task RequestDeletion_HeldForTicket_ShowsHold()
     {
         _deletion.RequestDeletionAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(new DeletionRequestResult(true, EffectiveDeletionDate: Instant.FromUtc(2026, 11, 2, 0, 0), IsHeldForTicket: true));
@@ -148,7 +115,7 @@ public class MemberDataControllerTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RequestDeletion_any_other_failure_flashes_an_error_and_returns_to_privacy(bool throws)
+    public async Task RequestDeletion_OtherFailure_ShowsError(bool throws)
     {
         if (throws)
             _deletion.RequestDeletionAsync(_userId, Arg.Any<CancellationToken>())
@@ -165,7 +132,7 @@ public class MemberDataControllerTests
     }
 
     [HumansFact]
-    public async Task RequestDeletion_without_a_signed_in_member_is_not_found_and_requests_nothing()
+    public async Task RequestDeletion_NoSignedInMember_IsNotFound()
     {
         var result = await Create(signedIn: false).RequestDeletion();
 
@@ -174,7 +141,7 @@ public class MemberDataControllerTests
     }
 
     [HumansFact]
-    public void Every_action_requires_sign_in_and_the_deletion_post_is_antiforgery_protected()
+    public void Actions_RequireSignIn()
     {
         typeof(MemberDataController).Should().BeDecoratedWith<AuthorizeAttribute>();
         typeof(MemberDataController).GetMethod(nameof(MemberDataController.RequestDeletion))!

@@ -31,31 +31,25 @@ internal sealed class TeamController(
 
     [AllowAnonymous]
     [HttpGet("")]
-    public async Task<IActionResult> Index(CancellationToken ct)
+    public async Task<IActionResult> Index()
     {
-        var user = await GetCurrentUserInfoAsync(ct);
-        var directory = await teamPageService.GetTeamDirectoryAsync(
-            user is { HasProfile: true } ? user.Id : null, ct);
+        var directory = await teamPageService.GetTeamDirectoryAsync();
 
         var viewModel = new TeamIndexViewModel
         {
             MyTeams = directory.MyTeams
                 .OrderBy(t => t.SortKey, StringComparer.OrdinalIgnoreCase)
-                .Select(MapTeamSummary)
                 .ToList(),
             Departments = directory.Departments
                 .OrderBy(
                     t => directory.IsAuthenticated ? t.SortKey : t.Name,
                     StringComparer.OrdinalIgnoreCase)
-                .Select(MapTeamSummary)
                 .ToList(),
             SystemTeams = directory.SystemTeams
                 .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-                .Select(MapTeamSummary)
                 .ToList(),
             HiddenTeams = directory.HiddenTeams
                 .OrderBy(t => t.SortKey, StringComparer.OrdinalIgnoreCase)
-                .Select(MapTeamSummary)
                 .ToList(),
             CanCreateTeam = directory.CanCreateTeam,
             IsAuthenticated = directory.IsAuthenticated
@@ -64,33 +58,13 @@ internal sealed class TeamController(
         return View(viewModel);
     }
 
-    private static TeamSummaryViewModel MapTeamSummary(TeamDirectorySummary team) => new()
-    {
-        Id = team.Id,
-        Name = team.Name,
-        Description = team.Description,
-        Slug = team.Slug,
-        MemberCount = team.MemberCount,
-        IsSystemTeam = team.IsSystemTeam,
-        IsHidden = team.IsHidden,
-        RequiresApproval = team.RequiresApproval,
-        IsPublicPage = team.IsPublicPage,
-        IsCurrentUserMember = team.IsCurrentUserMember,
-        IsCurrentUserCoordinator = team.IsCurrentUserCoordinator,
-        ParentTeamName = team.ParentTeamName,
-        ParentTeamSlug = team.ParentTeamSlug
-    };
-
     [AllowAnonymous]
     [HttpGet("{slug}")]
-    public async Task<IActionResult> Details(string slug, CancellationToken ct)
+    public async Task<IActionResult> Details(string slug)
     {
-        var user = await GetCurrentUserInfoAsync(ct);
+        var user = await GetCurrentUserInfoAsync();
         var effectiveUserId = user is { HasProfile: true } ? user.Id : (Guid?)null;
-        var teamPage = await teamPageService.GetTeamPageDetailAsync(
-            slug,
-            effectiveUserId,
-            ct);
+        var teamPage = await teamPageService.GetTeamPageDetailAsync(slug);
         if (teamPage is null)
         {
             return NotFound();
@@ -107,7 +81,11 @@ internal sealed class TeamController(
         var members = teamPage.Members
             .OrderBy(m => m.Role)
             .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .Select(MapTeamMember)
+            .Select(member => new TeamMemberViewModel
+            {
+                UserId = member.UserId,
+                IsCoordinator = member.Role == TeamMemberRole.Coordinator
+            })
             .ToList();
 
         var viewModel = new TeamDetailViewModel
@@ -120,20 +98,30 @@ internal sealed class TeamController(
             RequiresApproval = team.RequiresApproval,
             IsSystemTeam = team.IsSystemTeam,
             SystemTeamType = team.SystemTeamType != SystemTeamType.None ? team.SystemTeamType : null,
-            CreatedAt = team.CreatedAt.ToDateTimeUtc(),
-            IsPublicPage = team.IsPublicPage,
+            CreatedAt = team.CreatedAt,
             ShowCoordinatorsOnPublicPage = team.ShowCoordinatorsOnPublicPage,
-            PageContent = team.PageContent,
             PageContentHtml = pageContentHtml,
             CallsToAction = team.CallsToAction,
-            PageContentUpdatedAt = team.PageContentUpdatedAt?.ToDateTimeUtc(),
+            PageContentUpdatedAt = team.PageContentUpdatedAt,
             PageContentUpdatedByUserId = team.PageContentUpdatedByUserId,
             IsAuthenticated = teamPage.IsAuthenticated,
             CanEditPageContent = teamPage.CanCurrentUserManage,
             RoleDefinitions = teamPage.RoleDefinitions
-                .Select(role => TeamRoleDefinitionViewModel.FromSnapshot(role, members))
+                .Select(role => TeamRoleDefinitionViewModel.FromSnapshot(role))
                 .ToList(),
-            Resources = teamPage.Resources.OrderBy(r => r.ProvisionedAt).Select(MapTeamResource).ToList(),
+            Resources = teamPage.Resources.OrderBy(r => r.ProvisionedAt).Select(resource => new TeamResourceLinkViewModel
+            {
+                Name = resource.Name,
+                Url = resource.Url,
+                IconClass = resource.ResourceType switch
+                {
+                    GoogleResourceType.DriveFolder => "fa-solid fa-folder",
+                    GoogleResourceType.DriveFile => "fa-solid fa-file",
+                    GoogleResourceType.SharedDrive => "fa-solid fa-hard-drive",
+                    GoogleResourceType.Group => "fa-solid fa-users",
+                    _ => "fa-solid fa-link"
+                }
+            }).ToList(),
             Members = members,
             ParentTeam = team.ParentTeam,
             ChildTeams = teamPage.ChildTeams.OrderBy(child => child.Name, StringComparer.Ordinal).ToList(),
@@ -148,52 +136,27 @@ internal sealed class TeamController(
             ViewerUserId = effectiveUserId,
         };
 
-        var teamInfo = await teamService.GetTeamAsync(team.Id, ct);
+        var teamInfo = await teamService.GetTeamAsync(team.Id);
         viewModel.CanManageEarlyEntry = teamInfo is { EarlyEntryEnabled: true }
             && (await authorizationService.AuthorizeAsync(
-                User, teamInfo, TeamOperationRequirement.ManageEarlyEntry)).Succeeded;
+                User, TeamOwner.Of(teamInfo.Id), TeamPermissionRequirements.EarlyEntry)).Succeeded;
 
-        viewModel.SubteamLeads = teamPage.SubteamLeads.Select(MapChildTeamMember).ToList();
-        viewModel.ChildTeamMembers = teamPage.SubteamMembers.Select(MapChildTeamMember).ToList();
+        viewModel.SubteamLeads = teamPage.SubteamLeads;
+        viewModel.ChildTeamMembers = teamPage.SubteamMembers;
 
         return View(viewModel);
     }
 
-    private static ChildTeamMemberViewModel MapChildTeamMember(TeamPageChildTeamMemberSummary member) => new()
-    {
-        UserId = member.UserId,
-        ChildTeamName = member.ChildTeamName,
-        RoleTitle = member.RoleTitle
-    };
-
-    private static TeamResourceLinkViewModel MapTeamResource(TeamPageResourceSummary resource) => new()
-    {
-        Name = resource.Name,
-        Url = resource.Url,
-        IconClass = resource.ResourceType switch
-        {
-            GoogleResourceType.DriveFolder => "fa-solid fa-folder",
-            GoogleResourceType.DriveFile => "fa-solid fa-file",
-            GoogleResourceType.SharedDrive => "fa-solid fa-hard-drive",
-            GoogleResourceType.Group => "fa-solid fa-users",
-            _ => "fa-solid fa-link"
-        }
-    };
-
-    private static TeamMemberViewModel MapTeamMember(TeamPageMemberSummary member) => new()
-    {
-        UserId = member.UserId,
-        IsCoordinator = member.Role == TeamMemberRole.Coordinator
-    };
-
     [HttpGet("Roster")]
-    public async Task<IActionResult> Roster(string? priority, string? status, string? period, CancellationToken ct = default)
+    public async Task<IActionResult> Roster(string? priority, string? status, string? period)
     {
-        var roster = await teamPageService.GetRosterAsync(priority, status, period, ct);
+        if ((await teamPageService.GetRosterAsync(null, null, null)).Count == 0)
+            return Redirect("/Roles");
+        var roster = await teamPageService.GetRosterAsync(priority, status, period);
         var canSeeHiddenTeams = TeamsRoles.IsTeamsAdminBoardOrAdmin(User);
-        var teamsById = await teamService.GetTeamsAsync(ct);
+        var teamsById = await teamService.GetTeamsAsync();
         var teamsBySlug = teamsById.Values.ToDictionary(team => team.Slug, StringComparer.OrdinalIgnoreCase);
-        var viewerId = canSeeHiddenTeams ? null : (await GetCurrentUserInfoAsync(ct))?.Id;
+        var viewerId = canSeeHiddenTeams ? null : (await GetCurrentUserInfoAsync())?.Id;
 
         var slots = roster
             .Where(slot => canSeeHiddenTeams
@@ -229,24 +192,23 @@ internal sealed class TeamController(
     }
 
     [HttpGet("My")]
-    public async Task<IActionResult> MyTeams(CancellationToken ct)
+    public async Task<IActionResult> MyTeams()
     {
-        var (currentUserError, user) = await ResolveCurrentUserOrUnauthorizedAsync(ct);
-        if (currentUserError is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return currentUserError;
+            return Unauthorized();
         }
 
-        var teamsById = await teamService.GetTeamsAsync(ct);
+        var teamsById = await teamService.GetTeamsAsync();
         var canSeeHiddenTeams = TeamsRoles.IsTeamsAdminBoardOrAdmin(User);
-        var membershipVMs = (await teamPageService.GetMyTeamMembershipsAsync(user.Id, ct))
+        var membershipVMs = (await teamPageService.GetMyTeamMembershipsAsync())
             .Select(m => new MyTeamMembershipViewModel
             {
                 TeamName = m.TeamName,
                 TeamSlug = m.TeamSlug,
                 IsSystemTeam = m.IsSystemTeam,
                 IsCoordinator = m.Role == TeamMemberRole.Coordinator,
-                JoinedAt = m.JoinedAt.ToDateTimeUtc(),
+                JoinedAt = m.JoinedAt,
                 CanLeave = m.CanLeave,
                 PendingRequestCount = m.PendingRequestCount
             }).ToList();
@@ -254,17 +216,10 @@ internal sealed class TeamController(
         var viewModel = new MyTeamsViewModel
         {
             Memberships = membershipVMs,
-            PendingRequests = (await teamService.GetPendingRequestsForUserAsync(user.Id, ct))
+            PendingRequests = (await teamService.GetPendingRequestsForUserAsync(userId))
                 .Where(request => canSeeHiddenTeams
                     || (teamsById.TryGetValue(request.TeamId, out var team) && !team.IsHidden))
-                .Select(request => new TeamJoinRequestSummaryViewModel
-                {
-                    Id = request.Id,
-                    TeamName = request.TeamName ?? string.Empty,
-                    TeamSlug = request.TeamSlug ?? string.Empty,
-                    StatusBadgeClass = "bg-warning text-dark",
-                    RequestedAt = request.RequestedAt.ToDateTimeUtc()
-                }).ToList()
+                .ToList()
         };
 
         return View(viewModel);
@@ -273,14 +228,12 @@ internal sealed class TeamController(
     [HttpGet("{slug}/Join")]
     public async Task<IActionResult> Join(string slug)
     {
-        var ct = HttpContext.RequestAborted;
-        var (currentUserError, user) = await ResolveCurrentUserOrUnauthorizedAsync(ct);
-        if (currentUserError is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return currentUserError;
+            return Unauthorized();
         }
 
-        var team = await teamService.GetTeamBySlugAsync(slug, ct);
+        var team = await teamService.GetTeamBySlugAsync(slug);
         if (team is null || !team.IsActive)
         {
             return NotFound();
@@ -297,14 +250,14 @@ internal sealed class TeamController(
             return NotFound();
         }
 
-        var isMember = team.Members.Any(m => m.UserId == user.Id);
+        var isMember = team.Members.Any(m => m.UserId == userId);
         if (isMember)
         {
             SetError(localizer["Teams_Team_AlreadyMember"].Value);
             return RedirectToAction(nameof(Details), new { slug });
         }
 
-        var pendingRequest = await teamService.GetUserPendingRequestAsync(team.Id, user.Id, ct);
+        var pendingRequest = await teamService.GetUserPendingRequestAsync(team.Id, userId);
         if (pendingRequest is not null)
         {
             SetError(localizer["Teams_Team_AlreadyPendingRequest"].Value);
@@ -326,13 +279,12 @@ internal sealed class TeamController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Join(string slug, JoinTeamViewModel model)
     {
-        var (currentUserError, user) = await ResolveCurrentUserOrUnauthorizedAsync(HttpContext.RequestAborted);
-        if (currentUserError is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return currentUserError;
+            return Unauthorized();
         }
 
-        var team = await teamService.GetTeamBySlugAsync(slug, HttpContext.RequestAborted);
+        var team = await teamService.GetTeamBySlugAsync(slug);
         if (team is null || !team.IsActive)
         {
             return NotFound();
@@ -362,10 +314,10 @@ internal sealed class TeamController(
             return View(model);
         }
 
-        var result = await teamService.JoinTeamAsync(team.Id, user.Id, model.Message);
+        var result = await teamService.JoinTeamAsync(team.Id, model.Message);
         if (result.ErrorKey is not null)
         {
-            logger.LogWarning("Failed to join team {TeamId} for user {UserId}: {Reason}", team.Id, user.Id, result.ErrorKey);
+            logger.LogWarning("Failed to join team {TeamId} for user {UserId}: {Reason}", team.Id, userId, result.ErrorKey);
             SetError(localizer[result.ErrorKey].Value);
             return RedirectToAction(nameof(Details), new { slug });
         }
@@ -380,22 +332,21 @@ internal sealed class TeamController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Leave(string slug)
     {
-        var (currentUserError, user) = await ResolveCurrentUserOrUnauthorizedAsync(HttpContext.RequestAborted);
-        if (currentUserError is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return currentUserError;
+            return Unauthorized();
         }
 
-        var team = await teamService.GetTeamBySlugAsync(slug, HttpContext.RequestAborted);
+        var team = await teamService.GetTeamBySlugAsync(slug);
         if (team is null)
         {
             return NotFound();
         }
 
-        var result = await teamService.LeaveTeamAsync(team.Id, user.Id);
+        var result = await teamService.LeaveTeamAsync(team.Id);
         if (!result.Succeeded)
         {
-            logger.LogWarning("Failed to leave team {TeamId} for user {UserId}: {Reason}", team.Id, user.Id, result.ErrorKey);
+            logger.LogWarning("Failed to leave team {TeamId} for user {UserId}: {Reason}", team.Id, userId, result.ErrorKey);
             SetError(result.ErrorKey is null ? localizer["Teams_ActionFailed"].Value : localizer[result.ErrorKey].Value);
             return RedirectToAction(nameof(Details), new { slug });
         }
@@ -407,16 +358,15 @@ internal sealed class TeamController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> WithdrawRequest(Guid id)
     {
-        var (currentUserError, user) = await ResolveCurrentUserOrUnauthorizedAsync(HttpContext.RequestAborted);
-        if (currentUserError is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return currentUserError;
+            return Unauthorized();
         }
 
-        var result = await teamService.WithdrawJoinRequestAsync(id, user.Id);
+        var result = await teamService.WithdrawJoinRequestAsync(id);
         if (!result.Succeeded)
         {
-            logger.LogWarning("Failed to withdraw join request {RequestId} for user {UserId}: {Reason}", id, user.Id, result.ErrorKey);
+            logger.LogWarning("Failed to withdraw join request {RequestId} for user {UserId}: {Reason}", id, userId, result.ErrorKey);
             SetError(result.ErrorKey is null ? localizer["Teams_ActionFailed"].Value : localizer[result.ErrorKey].Value);
             return RedirectToAction(nameof(MyTeams));
         }
@@ -427,21 +377,18 @@ internal sealed class TeamController(
 
     [AllowAnonymous]
     [HttpGet("Tree")]
-    public async Task<IActionResult> Tree(CancellationToken ct)
+    public async Task<IActionResult> Tree()
     {
-        var teamsById = await teamService.GetTeamsAsync(ct);
+        var teamsById = await teamService.GetTeamsAsync();
         var isAuthenticated = User.Identity?.IsAuthenticated == true;
-        return View(new TeamTreeViewModel
-        {
-            Departments = TeamDirectoryBuilder.BuildTree(teamsById, isAuthenticated),
-        });
+        return View(TeamDirectoryBuilder.BuildTree(teamsById, isAuthenticated));
     }
 
     [HttpGet("Summary")]
     [Authorize(Policy = TeamsPolicies.Read)]
-    public async Task<IActionResult> Summary(CancellationToken ct)
+    public async Task<IActionResult> Summary()
     {
-        var summaries = await teamService.GetAdminTeamListAsync(ct);
+        var summaries = await teamService.GetAdminTeamListAsync();
         var ordered = summaries.Where(team => team.ParentTeamId is null)
             .OrderBy(team => Enum.TryParse<SystemTeamType>(team.SystemTeamType, out var type) ? type : SystemTeamType.None)
             .ThenBy(team => team.Name, StringComparer.OrdinalIgnoreCase)
@@ -463,11 +410,10 @@ internal sealed class TeamController(
             SystemTeamType = Enum.TryParse<SystemTeamType>(summary.SystemTeamType, out var stt) ? stt : null,
             MemberCount = summary.MemberCount,
             PendingRequestCount = summary.PendingRequestCount,
-            HasMailGroup = summary.HasMailGroup,
             GoogleGroupEmail = summary.GoogleGroupEmail,
             DriveResourceCount = summary.DriveResourceCount,
             RoleSlotCount = summary.RoleSlotCount,
-            CreatedAt = summary.CreatedAt.ToDateTimeUtc(),
+            CreatedAt = summary.CreatedAt,
             IsChildTeam = summary.ParentTeamId.HasValue,
             IsHidden = summary.IsHidden
         }))
@@ -487,11 +433,11 @@ internal sealed class TeamController(
 
     [HttpGet("Create")]
     [Authorize(Policy = TeamsPolicies.Manage)]
-    public async Task<IActionResult> CreateTeam(CancellationToken cancellationToken)
+    public async Task<IActionResult> CreateTeam()
     {
         var model = new CreateTeamViewModel
         {
-            EligibleParents = await GetEligibleParentTeamsAsync(excludeTeamId: null, cancellationToken)
+            EligibleParents = await GetEligibleParentTeamsAsync(excludeTeamId: null)
         };
         return View(model);
     }
@@ -503,7 +449,7 @@ internal sealed class TeamController(
     {
         if (!ModelState.IsValid)
         {
-            await PopulateEligibleParentsAsync(model, excludeTeamId: null, HttpContext.RequestAborted);
+            await PopulateEligibleParentsAsync(model, excludeTeamId: null);
             return View(model);
         }
 
@@ -524,8 +470,8 @@ internal sealed class TeamController(
             }
             else
             {
-                var currentUser = await GetCurrentUserInfoAsync();
-                logger.LogInformation("Admin {AdminId} created team {TeamId} ({TeamName})", currentUser?.Id, result.Team!.Id, result.Team.Name);
+                var currentUserId = GetCurrentUserId();
+                logger.LogInformation("Admin {AdminId} created team {TeamId} ({TeamName})", currentUserId, result.Team!.Id, result.Team.Name);
 
                 SetSuccess(sharedLocalizer["Admin_TeamCreated", result.Team.Name]);
                 if (result.GroupWarning is not null)
@@ -539,15 +485,15 @@ internal sealed class TeamController(
             ModelState.AddModelError("", sharedLocalizer["Admin_TeamCreateError"].Value);
         }
 
-        await PopulateEligibleParentsAsync(model, excludeTeamId: null, HttpContext.RequestAborted);
+        await PopulateEligibleParentsAsync(model, excludeTeamId: null);
         return View(model);
     }
 
     [HttpGet("{id:guid}/Edit")]
     [Authorize(Policy = TeamsPolicies.Read)]
-    public async Task<IActionResult> EditTeam(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> EditTeam(Guid id)
     {
-        var team = await teamService.GetTeamAsync(id, cancellationToken);
+        var team = await teamService.GetTeamAsync(id);
         if (team is null)
         {
             return NotFound();
@@ -555,7 +501,7 @@ internal sealed class TeamController(
 
         // The form saves what it shows, so it shows the stored text: a system team's name and description read
         // through the deployment's terminology everywhere else.
-        var stored = (await teamService.GetTeamSnapshotsAsync(cancellationToken)).GetValueOrDefault(id)?.Team ?? team;
+        var stored = (await teamService.GetTeamSnapshotsAsync()).GetValueOrDefault(id)?.Team ?? team;
 
         var viewModel = new EditTeamViewModel
         {
@@ -575,7 +521,7 @@ internal sealed class TeamController(
             IsPromotedToDirectory = team.IsPromotedToDirectory,
             EarlyEntryEnabled = team.EarlyEntryEnabled,
             ParentTeamId = team.ParentTeamId,
-            EligibleParents = await GetEligibleParentTeamsAsync(excludeTeamId: id, cancellationToken)
+            EligibleParents = await GetEligibleParentTeamsAsync(excludeTeamId: id)
         };
 
         return View(viewModel);
@@ -594,7 +540,7 @@ internal sealed class TeamController(
         if (!ModelState.IsValid)
         {
             logger.LogWarning("Rejected malformed team update for team {TeamId}", id);
-            await PopulateEligibleParentsAsync(model, id, HttpContext.RequestAborted);
+            await PopulateEligibleParentsAsync(model, id);
             return View(model);
         }
 
@@ -619,7 +565,7 @@ internal sealed class TeamController(
             };
             logger.LogWarning("Failed to update team {TeamId}: {Reason}", id, reason);
             ModelState.AddModelError(field, reason);
-            await PopulateEligibleParentsAsync(model, id, HttpContext.RequestAborted);
+            await PopulateEligibleParentsAsync(model, id);
             return View(model);
         }
         if (result.InactiveGroupResourceId is { } inactiveGroupResourceId)
@@ -632,11 +578,11 @@ internal sealed class TeamController(
             ModelState.Remove(nameof(model.ConfirmGroupReactivation));
             ModelState.Remove(nameof(model.InactiveGroupResourceId));
             ModelState.AddModelError(nameof(model.GoogleGroupPrefix), result.GroupWarning!);
-            await PopulateEligibleParentsAsync(model, id, HttpContext.RequestAborted);
+            await PopulateEligibleParentsAsync(model, id);
             return View(model);
         }
-        var currentUser = await GetCurrentUserInfoAsync();
-        logger.LogInformation("Admin {AdminId} updated team {TeamId}", currentUser?.Id, id);
+        var currentUserId = GetCurrentUserId();
+        logger.LogInformation("Admin {AdminId} updated team {TeamId}", currentUserId, id);
 
         SetSuccess(sharedLocalizer["Admin_TeamUpdated"].Value);
         if (result.GroupWarning is not null)
@@ -649,22 +595,45 @@ internal sealed class TeamController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> DeleteTeam(Guid id)
     {
-        var (currentUserError, currentUser) = await ResolveCurrentUserOrUnauthorizedAsync(HttpContext.RequestAborted);
-        if (currentUserError is not null)
+        if (GetCurrentUserId() is not { } currentUserId)
         {
-            return currentUserError;
+            return Unauthorized();
         }
 
-        var result = await teamService.DeleteTeamAsync(id, currentUser!.Id);
+        var result = await teamService.DeleteTeamAsync(id);
         if (result.Refusal is { } refusal)
         {
-            logger.LogWarning("Refused team deactivation {TeamId} by admin {AdminId}: {Reason}", id, currentUser.Id, refusal);
+            logger.LogWarning("Refused team deactivation {TeamId} by admin {AdminId}: {Reason}", id, currentUserId, refusal);
             SetError(refusal);
         }
         else
         {
-            logger.LogInformation("Admin {AdminId} deactivated team {TeamId}", currentUser.Id, id);
+            logger.LogInformation("Admin {AdminId} deactivated team {TeamId}", currentUserId, id);
             SetSuccess(sharedLocalizer["Admin_TeamDeactivated"].Value);
+        }
+
+        return RedirectToAction(nameof(Summary));
+    }
+
+    [HttpPost("{id:guid}/EraseMembers")]
+    [Authorize(Policy = PolicyNames.AdminOnly)]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> EraseMembers(Guid id)
+    {
+        if (GetCurrentUserId() is not { } currentUserId)
+        {
+            return Unauthorized();
+        }
+
+        var result = await teamService.EraseMembersAsync(id);
+        if (result.Refusal is { } refusal)
+        {
+            logger.LogWarning("Refused erasing members of team {TeamId} by admin {AdminId}: {Reason}", id, currentUserId, refusal);
+            SetError(refusal);
+        }
+        else
+        {
+            SetSuccess("Membership history erased.");
         }
 
         return RedirectToAction(nameof(Summary));
@@ -672,9 +641,9 @@ internal sealed class TeamController(
 
     [HttpGet("{teamId:guid}/GoogleResources")]
     [Authorize(Policy = TeamsPolicies.Read)]
-    public async Task<IActionResult> GetTeamGoogleResources(Guid teamId, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetTeamGoogleResources(Guid teamId)
     {
-        var resources = await teamResourceService.GetTeamResourcesAsync(teamId, cancellationToken);
+        var resources = await teamResourceService.GetTeamResourcesAsync(teamId);
         var result = resources.OrderBy(r => r.ProvisionedAt).Select(r => new
         {
             name = r.Name,
@@ -691,9 +660,9 @@ internal sealed class TeamController(
     }
 
     private async Task<List<Microsoft.AspNetCore.Mvc.Rendering.SelectListItem>> GetEligibleParentTeamsAsync(
-        Guid? excludeTeamId, CancellationToken cancellationToken)
+        Guid? excludeTeamId)
     {
-        var allTeams = await teamService.GetTeamsAsync(cancellationToken);
+        var allTeams = await teamService.GetTeamsAsync();
         return allTeams.Values
             .Where(t => t.IsActive && !t.IsSystemTeam
                 && t.ParentTeamId is null
@@ -703,8 +672,8 @@ internal sealed class TeamController(
             .ToList();
     }
 
-    private async Task PopulateEligibleParentsAsync(TeamFormViewModelBase model, Guid? excludeTeamId, CancellationToken ct)
+    private async Task PopulateEligibleParentsAsync(TeamFormViewModelBase model, Guid? excludeTeamId)
     {
-        model.EligibleParents = await GetEligibleParentTeamsAsync(excludeTeamId, ct);
+        model.EligibleParents = await GetEligibleParentTeamsAsync(excludeTeamId);
     }
 }

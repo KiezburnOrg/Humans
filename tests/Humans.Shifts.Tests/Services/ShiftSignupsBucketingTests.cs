@@ -46,7 +46,7 @@ public class ShiftSignupsBucketingTests
     private readonly Guid _userId = Guid.NewGuid();
 
     [HumansFact]
-    public void Missing_team_names_use_the_ui_language_in_both_member_views()
+    public void Bucketing_MissingTeamName_UsesUiLanguage()
     {
         const string expected = "Unknown";
         using var scope = new CultureScope(CultureCatalog.DefaultCultureCode);
@@ -162,7 +162,7 @@ public class ShiftSignupsBucketingTests
             burnSettings.GetActiveAsync(Arg.Any<CancellationToken>()).Returns(TestEvent);
             shiftView.GetUserAsync(_userId, Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<ShiftUserSummary>(
-                    ShiftFixtures.UserSummary(_userId, signups)));
+                    ShiftFixtures.UserSummary(signups)));
         }
 
         var teamService = Substitute.For<ITeamService>();

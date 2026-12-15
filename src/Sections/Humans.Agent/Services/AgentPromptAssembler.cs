@@ -3,7 +3,7 @@ using System.Text;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
 using Humans.Agent.Models;
-using Humans.Agent.Services.Anthropic;
+using Humans.LLMs.Contracts;
 using Humans.Settings.Contracts;
 
 namespace Humans.Agent.Services;
@@ -110,14 +110,8 @@ internal sealed class AgentPromptAssembler(
         if (snapshot.UpcomingShifts.Count > 0)
         {
             sb.AppendLine("UpcomingShifts:");
-            var rendered = 0;
-            foreach (var entry in snapshot.UpcomingShifts.OrderBy(e => e.StartDate))
-            {
-                if (rendered >= MaxRenderedUpcomingShifts)
-                    break;
+            foreach (var entry in snapshot.UpcomingShifts.OrderBy(e => e.StartDate).Take(MaxRenderedUpcomingShifts))
                 sb.AppendLine(RenderShiftEntry(entry));
-                rendered++;
-            }
             if (snapshot.UpcomingShifts.Count > MaxRenderedUpcomingShifts)
             {
                 var overflow = snapshot.UpcomingShifts.Count - MaxRenderedUpcomingShifts;
@@ -144,7 +138,7 @@ internal sealed class AgentPromptAssembler(
             $"  - [{entry.Key}] {startIso} — {entry.Label} ({entry.Status})");
     }
 
-    public IReadOnlyList<AnthropicToolDefinition> BuildToolDefinitions() =>
+    public IReadOnlyList<LLMToolDefinition> BuildToolDefinitions() =>
     [
         new(Name: AgentToolNames.FetchFeatureSpec,
             Description: "Fetch a feature specification by its filename stem (e.g. \"shift-management\"). A miss lists every stem you may ask for.",

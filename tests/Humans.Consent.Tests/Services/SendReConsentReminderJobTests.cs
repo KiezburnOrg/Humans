@@ -4,7 +4,6 @@ using Microsoft.Extensions.Localization;
 using Humans.Base.Extensions;
 using AwesomeAssertions;
 using Humans.Base.Configuration;
-using Humans.Base.Interfaces;
 using Humans.Consent.Contracts;
 using Humans.Consent.Data;
 using Humans.Consent.Domain;
@@ -30,25 +29,23 @@ public sealed class SendReConsentReminderJobTests
     [InlineData(UserState.Merged)]
     public async Task ExecuteAsync_TombstoneRecipient_LeavesCooldownUnstamped(UserState state)
     {
-        var ct = TestContext.Current.CancellationToken;
         var now = Instant.FromUtc(2026, 10, 2, 4, 0);
         var unavailable = MakeUser("archived@example.org") with { State = state };
         var available = MakeUser("human@example.org");
         var consent = Substitute.For<IConsentService>();
-        consent.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>(), ct).Returns([unavailable.Id, available.Id]);
-        var legal = Substitute.For<ILegalDocumentSyncManagement>();
-        legal.GetRequiredVersionsAsync(ct).Returns([]);
+        consent.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>()).Returns([unavailable.Id, available.Id]);
+        consent.GetPendingDocumentNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(["Pending document"]);
         var users = Substitute.For<IUserService>();
-        users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), ct)
+        users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>())
             .Returns(new Dictionary<Guid, UserInfo> { [unavailable.Id] = unavailable, [available.Id] = available });
         var repo = Substitute.For<IConsentReminderRepository>();
-        repo.GetByUserIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), ct).Returns([]);
+        repo.GetByUserIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>()).Returns([]);
         var email = Substitute.For<IEmailService>();
-        var job = new SendReConsentReminderJob(consent, legal, users, new ConsentReminderService(repo, users), email,
+        var job = new SendReConsentReminderJob(consent, users, new ConsentReminderService(repo, users), email,
             TestConsentEmails.Create(), Options.Create(new EmailSettings { ConsentReminderCooldownDays = 7 }),
-            Substitute.For<IHumansMetrics>(), NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
+            NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
 
-        await job.ExecuteAsync(ct);
+        await job.ExecuteAsync();
 
         var message = (EmailMessage)email.ReceivedCalls().Should().ContainSingle().Subject.GetArguments()[0]!;
         message.UserId.Should().Be(available.Id);
@@ -62,31 +59,29 @@ public sealed class SendReConsentReminderJobTests
     [InlineData(CooldownHistory.Expired)]
     public async Task ExecuteAsync_MergedAliases_UsesOneCooldownCycle(CooldownHistory history)
     {
-        var ct = TestContext.Current.CancellationToken;
         var now = Instant.FromUtc(2026, 10, 2, 4, 0);
         var archivedId = Guid.NewGuid();
         var person = MakeUser("human@example.org") with { MergedUserIds = [archivedId] };
         var consent = Substitute.For<IConsentService>();
-        consent.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>(), ct).Returns([archivedId, person.Id]);
-        var legal = Substitute.For<ILegalDocumentSyncManagement>();
-        legal.GetRequiredVersionsAsync(ct).Returns([]);
+        consent.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>()).Returns([archivedId, person.Id]);
+        consent.GetPendingDocumentNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(["Pending document"]);
         var users = Substitute.For<IUserService>();
-        users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), ct)
+        users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>())
             .Returns(new Dictionary<Guid, UserInfo> { [archivedId] = person, [person.Id] = person });
         var repo = Substitute.For<IConsentReminderRepository>();
-        repo.GetByUserIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), ct).Returns(history == CooldownHistory.Never
+        repo.GetByUserIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>()).Returns(history == CooldownHistory.Never
             ? [] : [new ConsentReminder { UserId = archivedId, LastSentAt = now - Duration.FromDays(history == CooldownHistory.Recent ? 1 : 8) }]);
         var email = Substitute.For<IEmailService>();
-        var job = new SendReConsentReminderJob(consent, legal, users, new ConsentReminderService(repo, users), email,
+        var job = new SendReConsentReminderJob(consent, users, new ConsentReminderService(repo, users), email,
             TestConsentEmails.Create(), Options.Create(new EmailSettings { ConsentReminderCooldownDays = 7 }),
-            Substitute.For<IHumansMetrics>(), NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
+            NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
 
-        await job.ExecuteAsync(ct);
+        await job.ExecuteAsync();
 
         if (history == CooldownHistory.Recent)
         {
             email.ReceivedCalls().Should().BeEmpty();
-            await repo.DidNotReceiveWithAnyArgs().UpsertAsync(default, default, default);
+            await repo.DidNotReceiveWithAnyArgs().UpsertAsync(default, default);
         }
         else
         {
@@ -104,7 +99,7 @@ public sealed class SendReConsentReminderJobTests
     [InlineData(ReminderBoundary.Stamp)]
     [InlineData(ReminderBoundary.PriorFailure)]
     [InlineData(ReminderBoundary.UnitCancellation)]
-    public async Task ConsentShutdown_ReminderFinishesStartedUnitAndPreservesFailures(ReminderBoundary boundary)
+    public async Task Job_Shutdown_FinishesStartedUnit(ReminderBoundary boundary)
     {
         using var shutdown = new CancellationTokenSource();
         var now = Instant.FromUtc(2026, 10, 2, 4, 0);
@@ -112,8 +107,7 @@ public sealed class SendReConsentReminderJobTests
         var next = MakeUser("next@example.com");
         var membership = Substitute.For<IConsentService>();
         membership.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>(), Arg.Any<CancellationToken>()).Returns(new[] { first.Id, next.Id });
-        var legal = Substitute.For<ILegalDocumentSyncManagement>();
-        legal.GetRequiredVersionsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        membership.GetPendingDocumentNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(["Pending document"]);
         var users = Substitute.For<IUserService>();
         users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, UserInfo> { [first.Id] = first, [next.Id] = next });
@@ -137,31 +131,26 @@ public sealed class SendReConsentReminderJobTests
             if (boundary is ReminderBoundary.Stamp) await shutdown.CancelAsync();
             call.Arg<CancellationToken>().ThrowIfCancellationRequested();
         });
-        var metrics = Substitute.For<IHumansMetrics>();
         var logger = new CapturingLogger<SendReConsentReminderJob>();
-        var job = new SendReConsentReminderJob(membership, legal, users, new ConsentReminderService(repo, users), email,
+        var job = new SendReConsentReminderJob(membership, users, new ConsentReminderService(repo, users), email,
             TestConsentEmails.Create(), Options.Create(new EmailSettings { ConsentReminderCooldownDays = 7 }),
-            metrics, logger, new FakeClock(now));
+            logger, new FakeClock(now));
 
         var error = await Record.ExceptionAsync(() => job.ExecuteAsync(shutdown.Token));
 
-        metrics.DidNotReceive().RecordJobRun("send_reconsent_reminder", "success");
         await email.DidNotReceive().SendAsync(Arg.Is<EmailMessage>(m => m.UserId == next.Id), Arg.Any<CancellationToken>());
         if (boundary is ReminderBoundary.UnitCancellation)
         {
             error.Should().BeSameAs(failure);
-            metrics.Received(1).RecordJobRun("send_reconsent_reminder", "failure");
             logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Error && entry.Exception == failure);
         }
         else if (boundary is ReminderBoundary.PriorFailure)
         {
             error.Should().BeOfType<AggregateException>().Which.InnerExceptions.Should().ContainSingle().Which.Should().BeSameAs(failure);
-            metrics.Received(1).RecordJobRun("send_reconsent_reminder", "failure");
         }
         else
         {
             error.Should().BeAssignableTo<OperationCanceledException>();
-            metrics.DidNotReceive().RecordJobRun("send_reconsent_reminder", "failure");
             logger.Entries.Should().NotContain(entry => entry.Level == LogLevel.Error);
             if (boundary is ReminderBoundary.Read) await email.DidNotReceiveWithAnyArgs().SendAsync(default!);
             else
@@ -181,7 +170,7 @@ public sealed class SendReConsentReminderJobTests
     [InlineData("success", " ", "en")]
     [InlineData("success", "not a culture!", "en")]
     [InlineData("success", "fr-FR", "en")]
-    public async Task RecipientFailure_DoesNotPreventLaterRemindersOrHideJobFailure(string outcome, string language, string expectedLanguage)
+    public async Task Job_OneRecipientFails_SendsLaterReminders(string outcome, string language, string expectedLanguage)
     {
         using var serverCulture = new CultureScope("fr");
         var now = Instant.FromUtc(2026, 10, 2, 4, 0);
@@ -191,8 +180,7 @@ public sealed class SendReConsentReminderJobTests
         var membership = Substitute.For<IConsentService>();
         membership.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>(), Arg.Any<CancellationToken>())
             .Returns(new[] { first.Id, next.Id, cooling.Id });
-        var legal = Substitute.For<ILegalDocumentSyncManagement>();
-        legal.GetRequiredVersionsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        membership.GetPendingDocumentNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(["Pending document"]);
         var users = Substitute.For<IUserService>();
         users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, UserInfo>
@@ -212,17 +200,16 @@ public sealed class SendReConsentReminderJobTests
         if (string.Equals(outcome, "stamp", StringComparison.Ordinal))
             reminderRepo.UpsertAsync(first.Id, now, Arg.Any<CancellationToken>())
                 .Returns(Task.FromException(failure));
-        var metrics = Substitute.For<IHumansMetrics>();
         var emailMessages = new ConsentEmails(
             Options.Create(new EmailSettings { BaseUrl = TestConsentEmails.BaseUrl }),
             new StringLocalizer<ConsentResource>(new ResourceManagerStringLocalizerFactory(
                 Options.Create(new LocalizationOptions()), NullLoggerFactory.Instance)),
             NullLogger<ConsentEmails>.Instance);
-        var job = new SendReConsentReminderJob(membership, legal, users, new ConsentReminderService(reminderRepo, users), email,
+        var job = new SendReConsentReminderJob(membership, users, new ConsentReminderService(reminderRepo, users), email,
             emailMessages, Options.Create(new EmailSettings { ConsentReminderCooldownDays = 7, ConsentReminderDaysBeforeSuspension = 3 }),
-            metrics, NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
+            NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
 
-        var error = await Record.ExceptionAsync(() => job.ExecuteAsync(TestContext.Current.CancellationToken));
+        var error = await Record.ExceptionAsync(() => job.ExecuteAsync());
         var expectedCulture = System.Globalization.CultureInfo.GetCultureInfo(expectedLanguage);
         var expectedSubject = string.Format(expectedCulture, new System.Resources.ResourceManager(typeof(ConsentResource))
             .GetString("Consent_Email_ReConsentReminder_Subject", expectedCulture)!, 3);
@@ -233,21 +220,18 @@ public sealed class SendReConsentReminderJobTests
         await email.Received(1).SendAsync(
             Arg.Is<EmailMessage>(m => m.RecipientEmail == next.Email), Arg.Any<CancellationToken>());
         await membership.Received(1).GetUsersPastConsentDeadlineAsync(
-            Duration.FromDays(3), TestContext.Current.CancellationToken);
+            Duration.FromDays(3));
         await reminderRepo.Received(1).UpsertAsync(next.Id, now, Arg.Any<CancellationToken>());
         await email.DidNotReceive().SendAsync(
             Arg.Is<EmailMessage>(m => m.RecipientEmail == cooling.Email), Arg.Any<CancellationToken>());
         if (string.Equals(outcome, "success", StringComparison.Ordinal))
         {
             error.Should().BeNull();
-            metrics.Received(1).RecordJobRun("send_reconsent_reminder", "success");
         }
         else
         {
             error.Should().BeOfType<AggregateException>().Subject.InnerExceptions
                 .Should().ContainSingle().Which.Should().BeSameAs(failure);
-            metrics.Received(1).RecordJobRun("send_reconsent_reminder", "failure");
-            metrics.DidNotReceive().RecordJobRun("send_reconsent_reminder", "success");
         }
         if (string.Equals(outcome, "send", StringComparison.Ordinal))
             await reminderRepo.DidNotReceive().UpsertAsync(first.Id, Arg.Any<Instant>(), Arg.Any<CancellationToken>());
@@ -256,7 +240,7 @@ public sealed class SendReConsentReminderJobTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StampFailure_RetryReusesDeliveryId_AndNextCooldownCycleGetsANewOne(bool previouslyReminded)
+    public async Task Job_StampFailsThenRetry_ReusesDeliveryId(bool previouslyReminded)
     {
         var now = Instant.FromUtc(2026, 10, 2, 4, 0);
         var clock = new FakeClock(now);
@@ -264,8 +248,7 @@ public sealed class SendReConsentReminderJobTests
         var membership = Substitute.For<IConsentService>();
         membership.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>(), Arg.Any<CancellationToken>())
             .Returns(new[] { member.Id });
-        var legal = Substitute.For<ILegalDocumentSyncManagement>();
-        legal.GetRequiredVersionsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        membership.GetPendingDocumentNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(["Pending document"]);
         var users = Substitute.For<IUserService>();
         users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, UserInfo> { [member.Id] = member });
@@ -292,9 +275,9 @@ public sealed class SendReConsentReminderJobTests
         var email = Substitute.For<IEmailService>();
         email.When(sender => sender.SendAsync(Arg.Any<EmailMessage>(), Arg.Any<CancellationToken>()))
             .Do(call => deliveries.Add(call.Arg<EmailMessage>()));
-        var job = new SendReConsentReminderJob(membership, legal, users, new ConsentReminderService(repo, users), email,
+        var job = new SendReConsentReminderJob(membership, users, new ConsentReminderService(repo, users), email,
             TestConsentEmails.Create(), Options.Create(new EmailSettings { ConsentReminderCooldownDays = 7 }),
-            Substitute.For<IHumansMetrics>(), NullLogger<SendReConsentReminderJob>.Instance, clock);
+            NullLogger<SendReConsentReminderJob>.Instance, clock);
         var action = () => job.ExecuteAsync(TestContext.Current.CancellationToken);
 
         await action.Should().ThrowAsync<AggregateException>();
@@ -321,8 +304,7 @@ public sealed class SendReConsentReminderJobTests
         var membership = Substitute.For<IConsentService>();
         membership.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>(), Arg.Any<CancellationToken>())
             .Returns(new[] { first.Id, next.Id });
-        var legal = Substitute.For<ILegalDocumentSyncManagement>();
-        legal.GetRequiredVersionsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        membership.GetPendingDocumentNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(["Pending document"]);
         var users = Substitute.For<IUserService>();
         users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, UserInfo> { [first.Id] = first, [next.Id] = next });
@@ -332,15 +314,48 @@ public sealed class SendReConsentReminderJobTests
         var email = Substitute.For<IEmailService>();
         email.SendAsync(Arg.Is<EmailMessage>(m => m.RecipientEmail == first.Email), Arg.Any<CancellationToken>())
             .Returns(Task.FromException(new OperationCanceledException()));
-        var job = new SendReConsentReminderJob(membership, legal, users, new ConsentReminderService(reminderRepo, users), email,
+        var job = new SendReConsentReminderJob(membership, users, new ConsentReminderService(reminderRepo, users), email,
             TestConsentEmails.Create(), Options.Create(new EmailSettings { ConsentReminderCooldownDays = 7 }),
-            Substitute.For<IHumansMetrics>(), NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
+            NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
 
-        var error = await Record.ExceptionAsync(() => job.ExecuteAsync(TestContext.Current.CancellationToken));
+        var error = await Record.ExceptionAsync(() => job.ExecuteAsync());
 
         error.Should().BeOfType<OperationCanceledException>();
         await email.DidNotReceive().SendAsync(
             Arg.Is<EmailMessage>(m => m.RecipientEmail == next.Email), Arg.Any<CancellationToken>());
+    }
+
+    [HumansFact]
+    public async Task Execute_UnsignedDocuments_ListsOnlyRecipientsPendingConsents()
+    {
+        var now = Instant.FromUtc(2026, 10, 2, 4, 0);
+        var first = MakeUser("first@example.org");
+        var next = MakeUser("next@example.org");
+        var completed = MakeUser("completed@example.org");
+        var consent = Substitute.For<IConsentService>();
+        consent.GetUsersPastConsentDeadlineAsync(Arg.Any<Duration?>()).Returns([first.Id, next.Id, completed.Id]);
+        consent.GetPendingDocumentNamesAsync(first.Id).Returns(["Privacy policy"]);
+        consent.GetPendingDocumentNamesAsync(next.Id).Returns(["Volunteer agreement"]);
+        consent.GetPendingDocumentNamesAsync(completed.Id).Returns([]);
+        var users = Substitute.For<IUserService>();
+        users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>()).Returns(
+            new Dictionary<Guid, UserInfo> { [first.Id] = first, [next.Id] = next, [completed.Id] = completed });
+        var repo = Substitute.For<IConsentReminderRepository>();
+        repo.GetByUserIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>()).Returns([]);
+        var email = Substitute.For<IEmailService>();
+        var job = new SendReConsentReminderJob(consent, users, new ConsentReminderService(repo, users), email,
+            TestConsentEmails.Create(), Options.Create(new EmailSettings()),
+            NullLogger<SendReConsentReminderJob>.Instance, new FakeClock(now));
+
+        await job.ExecuteAsync();
+
+        var messages = email.ReceivedCalls().Select(call => (EmailMessage)call.GetArguments()[0]!).ToList();
+        messages.Should().HaveCount(2);
+        await repo.DidNotReceive().UpsertAsync(completed.Id, Arg.Any<Instant>(), Arg.Any<CancellationToken>());
+        messages.Single(message => message.UserId == first.Id).HtmlBody.Should()
+            .Contain("<li>Privacy policy</li>").And.NotContain("Volunteer agreement");
+        messages.Single(message => message.UserId == next.Id).HtmlBody.Should()
+            .Contain("<li>Volunteer agreement</li>").And.NotContain("Privacy policy");
     }
 
     private static UserInfo MakeUser(string email)

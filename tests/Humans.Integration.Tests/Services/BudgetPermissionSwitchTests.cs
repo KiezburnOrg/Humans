@@ -5,7 +5,6 @@ using Humans.Integration.Tests.Infrastructure;
 using Humans.Permissions.Contracts;
 using Humans.Teams.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Humans.Integration.Tests.Services;
 
@@ -17,9 +16,8 @@ namespace Humans.Integration.Tests.Services;
 public class BudgetPermissionSwitchTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact(Timeout = 180000)]
-    public async Task Todays_department_coordinators_edit_budgets_exactly_where_they_did_before()
+    public async Task Coordinators_BudgetEdits_MatchBefore()
     {
-        var ct = TestContext.Current.CancellationToken;
         // The coordinator persona seeds a department it coordinates and a sub-team below it.
         var people = new[]
         {
@@ -29,22 +27,22 @@ public class BudgetPermissionSwitchTests(HumansTestDatabase database) : Integrat
 
         using var scope = Factory.Services.CreateScope();
         var teams = scope.ServiceProvider.GetRequiredService<ITeamService>();
-        var permissions = scope.ServiceProvider.GetRequiredService<IPermissionService>();
-        var activeTeams = (await teams.GetTeamsAsync(ct)).Values.Where(t => t.IsActive).ToList();
+        var permissions = scope.ServiceProvider.GetRequiredService<IPermissionLookup>();
+        var activeTeams = (await teams.GetTeamsAsync()).Values.Where(t => t.IsActive).ToList();
         var checkedHolding = false;
 
         foreach (var userId in people)
         {
-            var before = (await teams.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId, ct)).ToHashSet();
+            var before = (await teams.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId)).ToHashSet();
             checkedHolding |= before.Count > 0;
 
             foreach (var team in activeTeams)
             {
-                (await permissions.HasAsync(userId, BudgetPermissions.Edit, new Owner(TeamOwner.Kind, team.Id), ct))
+                (await permissions.HoldsAsync(userId, BudgetPermissions.Edit, new Owner(TeamOwner.Kind, team.Id)))
                     .Should().Be(before.Contains(team.Id), $"Budget.Edit on {team.Name}");
             }
 
-            (await permissions.GetOwnersAsync(userId, BudgetPermissions.Edit, ct)).Count
+            (await permissions.GetOwnersOfAsync(userId, BudgetPermissions.Edit)).Count
                 .Should().Be(activeTeams.Count(t => before.Contains(t.Id)));
         }
 

@@ -34,7 +34,7 @@ public sealed class UserGrantsViewComponentTests : GrantsTestHarness
     }
 
     [HumansFact]
-    public async Task HumanAdminWhoManagesOneProgram_GetsALinkToThatProgramOnly()
+    public async Task Invoke_ManagerOfOneProgram_LinksOnlyIt()
     {
         var manager = SeedUser("Manager");
         var (holder, a, _) = await SeedTwoProgramsAsync(manager);
@@ -75,8 +75,8 @@ public sealed class UserGrantsViewComponentTests : GrantsTestHarness
                 options.AddPolicy(UsersPolicies.Read, policy =>
                     policy.RequireRole(UsersRoles.UsersAdmin, RoleNames.Board, RoleNames.Admin));
             })
-            .AddSingleton<IAuthorizationHandler>(new GrantsPolicyHandler(service, Users, new HttpContextAccessor()))
-            .AddSingleton<IAuthorizationHandler>(new ProgramAuthorizationHandler(Users, new HttpContextAccessor()))
+            .AddSingleton<IAuthorizationHandler>(new GrantsPolicyHandler(service, Users))
+            .AddSingleton<IAuthorizationHandler>(new ProgramAuthorizationHandler(Users))
             .BuildServiceProvider();
 
         var http = new DefaultHttpContext

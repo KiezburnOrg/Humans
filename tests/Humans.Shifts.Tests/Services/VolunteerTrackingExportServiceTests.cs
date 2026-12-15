@@ -1,5 +1,5 @@
 using Humans.Shifts.Data;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using AwesomeAssertions;
 using Humans.Settings.Contracts;
 using Humans.Shifts.Services.Dtos;
@@ -108,7 +108,7 @@ public sealed class VolunteerTrackingExportServiceTests
         var (repo, shiftMgmt, burnSettings, users) = BuildMocks(shifts: Array.Empty<ConfirmedShiftRow>());
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         await _audit.Received(1).LogAsync(ShiftsAuditActions.VolunteerTrackingExported, "EventSettings", EventId,
             Arg.Is<string>(text => text.Contains("0 people rows", StringComparison.Ordinal)), ActorId);
@@ -128,12 +128,12 @@ public sealed class VolunteerTrackingExportServiceTests
     [Xunit.InlineData("I\u0307stanbul Crew", "istanbul-crew")]
     [Xunit.InlineData("  Café -- Crew  ", "cafe-crew")]
     [Xunit.InlineData("---", "team")]
-    public async Task DepartmentFileName_StripsDiacriticsAndUsesLowercaseSlug(string teamName, string expectedSlug)
+    public async Task DepartmentFileName_Diacritics_AreStripped(string teamName, string expectedSlug)
     {
         var (repo, shiftMgmt, burnSettings, users) = BuildMocks([], departments: [(TeamA, teamName)]);
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(departmentId: TeamA), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest(departmentId: TeamA));
 
         model.SuggestedFileName.Should().Be($"volunteer-tracking-{expectedSlug}-2026-07-07-to-2026-07-13.xlsx");
     }
@@ -154,13 +154,12 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         await _audit.Received(1).LogAsync(ShiftsAuditActions.VolunteerTrackingExported, "EventSettings", EventId,
             Arg.Is<string>(text => text.Contains("1 people rows", StringComparison.Ordinal)), ActorId);
         model.Groups.Should().HaveCount(1);
         var group = model.Groups[0];
-        group.TeamId.Should().Be(TeamA);
         group.TeamName.Should().Be("TeamA");
         group.Humans.Should().HaveCount(1);
 
@@ -173,7 +172,7 @@ public sealed class VolunteerTrackingExportServiceTests
         row.Cells[1].Kind.Should().Be(CellKind.Arrival);
         // Day 2 (index 2 = Day3) — first shift — worked TeamA.
         row.Cells[2].Kind.Should().Be(CellKind.Worked);
-        row.Cells[2].TeamId.Should().Be(TeamA);
+        row.Cells[2].TeamColorHex.Should().Be(TeamPalette.ColorFor(TeamA));
         row.Cells[3].Kind.Should().Be(CellKind.Worked);
         row.Cells[4].Kind.Should().Be(CellKind.Worked);
         row.Cells[5].Kind.Should().Be(CellKind.Empty); // no shift Day6
@@ -200,7 +199,7 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         var cells = model.Groups[0].Humans[0].Cells;
         cells[2].Kind.Should().Be(CellKind.Worked); // Day3
@@ -227,7 +226,7 @@ public sealed class VolunteerTrackingExportServiceTests
             .Returns(new Dictionary<Guid, UserInfo> { [Bob] = MakeUserInfo(Bob, "Bob") });
 
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
-        var model = await sut.BuildAsync(BuildRequest(departmentId: TeamA), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest(departmentId: TeamA));
 
         model.Groups.Should().HaveCount(1);
         var cells = model.Groups[0].Humans[0].Cells;
@@ -237,7 +236,7 @@ public sealed class VolunteerTrackingExportServiceTests
     }
 
     [HumansFact]
-    public async Task ArrivalDayOutsideRange_NoWhiteCell_FirstInRangeCellColorsNormally()
+    public async Task Export_ArrivalDayOutsideRange_HasNoWhiteCell()
     {
         // Alice's first confirmed shift is exactly Day1 (=range start). Arrival = Day0 = outside.
         var shifts = new[]
@@ -251,7 +250,7 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         var cells = model.Groups[0].Humans[0].Cells;
         cells.Should().NotContain(c => c.Kind == CellKind.Arrival);
@@ -274,11 +273,11 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         var cellsDay3 = model.Groups.SelectMany(g => g.Humans).First().Cells[2];
         cellsDay3.Kind.Should().Be(CellKind.Worked);
-        cellsDay3.TeamId.Should().Be(TeamB);
+        cellsDay3.TeamColorHex.Should().Be(TeamPalette.ColorFor(TeamB));
     }
 
     [HumansFact]
@@ -293,12 +292,12 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(start: day, end: day), Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest(start: day, end: day));
 
         var group = model.Groups.Should().ContainSingle().Subject;
-        group.TeamId.Should().Be(TeamA);
+        group.TeamName.Should().Be("TeamA");
         var person = group.Humans.Should().ContainSingle().Subject;
-        person.UserId.Should().Be(Alice);
+        person.PlayaName.Should().Be("Alice");
         person.Cells.Should().ContainSingle().Which.Kind.Should().Be(CellKind.Worked);
         model.TotalsPerDay.Should().Equal(1);
     }
@@ -321,12 +320,12 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(start: day, end: day), Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest(start: day, end: day));
 
         var group = model.Groups.Should().ContainSingle().Subject;
         var expectedTeam = expectTeamB ? TeamB : TeamA;
-        group.TeamId.Should().Be(expectedTeam);
-        group.Humans.Should().ContainSingle().Which.Cells.Should().ContainSingle().Which.TeamId.Should().Be(expectedTeam);
+        group.TeamName.Should().Be(expectTeamB ? "TeamB" : "TeamA");
+        group.Humans.Should().ContainSingle().Which.Cells.Should().ContainSingle().Which.TeamColorHex.Should().Be(TeamPalette.ColorFor(expectedTeam));
     }
 
     [HumansFact]
@@ -340,7 +339,7 @@ public sealed class VolunteerTrackingExportServiceTests
             playaNames: new Dictionary<Guid, string> { [Alice] = "Alice" });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         model.Groups.Should().HaveCount(1);
         // The service does not call any status filter on the rows it receives.
@@ -351,7 +350,7 @@ public sealed class VolunteerTrackingExportServiceTests
     private static readonly Guid Carol = Guid.Parse("c0000000-0000-0000-0000-000000000003");
 
     [HumansFact]
-    public async Task Groups_retain_total_team_hours_for_workbook_ordering()
+    public async Task Export_Groups_KeepTotalTeamHours()
     {
         // Alice: TeamA 8h Day3.
         // Bob: TeamA 8h Day3, TeamA 8h Day4 (TeamA total = 24h).
@@ -376,22 +375,20 @@ public sealed class VolunteerTrackingExportServiceTests
             });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         model.Groups.Should().HaveCount(2);
-        var groups = model.Groups.ToDictionary(group => group.TeamId);
-        groups[TeamA].TeamName.Should().Be("TeamA");
-        groups[TeamB].TeamName.Should().Be("TeamB");
-        groups[TeamA].TotalHours.Should().Be(24);
-        groups[TeamB].TotalHours.Should().Be(24);
-        groups[TeamA].Humans.Select(h => h.PlayaName).Should().BeEquivalentTo("Alice", "Bob");
-        groups[TeamB].Humans.Select(h => h.PlayaName).Should().Equal("Carol");
+        var groups = model.Groups.ToDictionary(group => group.TeamName, StringComparer.Ordinal);
+        groups["TeamA"].TotalHours.Should().Be(24);
+        groups["TeamB"].TotalHours.Should().Be(24);
+        groups["TeamA"].Humans.Select(h => h.PlayaName).Should().BeEquivalentTo("Alice", "Bob");
+        groups["TeamB"].Humans.Select(h => h.PlayaName).Should().Equal("Carol");
     }
 
     private static readonly Guid Zara = Guid.Parse("d0000000-0000-0000-0000-000000000004");
 
     [HumansFact]
-    public async Task Human_rows_retain_first_shift_dates_for_workbook_ordering()
+    public async Task Export_HumanRows_KeepFirstShiftDates()
     {
         // Same team. Zara's first shift is Day2 → arrives Day1. Alice's first shift is Day4 → arrives Day3.
         // The workbook must receive their actual dates, independent of alphabetical order.
@@ -410,46 +407,13 @@ public sealed class VolunteerTrackingExportServiceTests
             });
         var sut = new VolunteerTrackingExportService(repo, shiftMgmt, burnSettings, users, _audit);
 
-        var model = await sut.BuildAsync(BuildRequest(), ct: Xunit.TestContext.Current.CancellationToken);
+        var model = await sut.BuildAsync(BuildRequest());
 
         model.Groups.Should().HaveCount(1);
-        var humans = model.Groups[0].Humans.ToDictionary(human => human.UserId);
+        var humans = model.Groups[0].Humans.ToDictionary(human => human.PlayaName, StringComparer.Ordinal);
         humans.Should().HaveCount(2);
-        humans[Zara].PlayaName.Should().Be("Zara");
-        humans[Alice].PlayaName.Should().Be("Alice");
-        humans[Zara].FirstShiftDay.Should().Be(Day1.PlusDays(1));
-        humans[Alice].FirstShiftDay.Should().Be(Day1.PlusDays(3));
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData(false)]
-    [Xunit.InlineData(true)]
-    public async Task Department_reads_cancel_export_and_EarlyEntry_projection_when_the_request_is_aborted(bool earlyEntry)
-    {
-        using var aborted = new CancellationTokenSource();
-        var rows = earlyEntry
-            ? new[] { ShiftRow(Guid.NewGuid(), TeamA, Day1.PlusDays(-1), 8, 10) }
-            : Array.Empty<ConfirmedShiftRow>();
-        var (repo, shifts, settings, users) = BuildMocks(rows);
-        settings.GetActiveAsync(Arg.Any<CancellationToken>()).Returns(TestBurnSettings() with { BuildStartOffset = -7 });
-        shifts.GetDepartmentsWithRotasAsync(EventId, Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                await aborted.CancelAsync();
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return [];
-            });
-        var service = new VolunteerTrackingExportService(repo, shifts, settings, users, _audit);
-        Func<Task> read = async () =>
-        {
-            if (earlyEntry)
-                await service.GetEarlyEntriesAsync(aborted.Token);
-            else
-                await service.BuildAsync(BuildRequest(), aborted.Token);
-        };
-
-        await read.Should().ThrowAsync<OperationCanceledException>();
-        _audit.ReceivedCalls().Should().BeEmpty();
+        humans["Zara"].FirstShiftDay.Should().Be(Day1.PlusDays(1));
+        humans["Alice"].FirstShiftDay.Should().Be(Day1.PlusDays(3));
     }
 
     /// <summary>Start and end are event-local hours on <paramref name="localDate"/>.</summary>

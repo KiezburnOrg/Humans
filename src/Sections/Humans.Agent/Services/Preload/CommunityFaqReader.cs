@@ -1,3 +1,4 @@
+using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
 using Microsoft.Extensions.Caching.Memory;
 using Octokit;
@@ -25,7 +26,7 @@ internal sealed class CommunityFaqReader(
     private readonly Lock _cacheGate = new();
     private long _cacheGeneration;
 
-    internal sealed record IndexEntry(string Topic, string Title, string? LastUpdated, string Summary, string Keywords);
+    internal sealed record IndexEntry(string Topic, string? LastUpdated, string Summary, string Keywords);
 
     public async Task<(IReadOnlyList<IndexEntry> Entries, bool IsComplete)> ListTopicsAsync(CancellationToken cancellationToken)
     {
@@ -74,7 +75,8 @@ internal sealed class CommunityFaqReader(
 
     public async Task<string?> ReadAsync(string topic, CancellationToken cancellationToken)
     {
-        if (!IsSafeTopic(topic)) return null;
+        if (string.IsNullOrWhiteSpace(topic)
+            || !topic.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_')) return null;
 
         // Fetch with the canonical stem: models lowercase topic keys, but GitHub paths and the cache key are
         // case-sensitive. This also limits reads to known topics.
@@ -170,10 +172,6 @@ internal sealed class CommunityFaqReader(
         }
     }
 
-    private static bool IsSafeTopic(string topic) =>
-        !string.IsNullOrWhiteSpace(topic) &&
-        topic.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_');
-
     /// <summary>So the model sees the content is unofficial even late in a long turn.</summary>
     public static string WrapWithProvenance(string body)
     {
@@ -201,7 +199,7 @@ internal sealed class CommunityFaqReader(
         }
 
         var summary = ExtractOverview(lines) ?? title;
-        return new IndexEntry(topic, title, ExtractLastUpdated(body), summary, ExtractKeywords(lines));
+        return new IndexEntry(topic, ExtractLastUpdated(body), summary, ExtractKeywords(lines));
     }
 
     /// <summary>
@@ -235,11 +233,11 @@ internal sealed class CommunityFaqReader(
             var line = raw.TrimEnd('\r').Trim();
             if (line.StartsWith("Last updated", StringComparison.OrdinalIgnoreCase))
             {
-                var colon = line.IndexOf(':');
+                var colon = line.IndexOf(':', StringComparison.Ordinal);
                 var value = colon >= 0 && colon < line.Length - 1 ? line[(colon + 1)..].Trim() : line;
                 // Keep only the date itself; drop trailing pipeline prose like
                 // "· windows merged through ..." so the provenance header stays terse.
-                var sep = value.IndexOf('·');
+                var sep = value.IndexOf('·', StringComparison.Ordinal);
                 return sep > 0 ? value[..sep].Trim() : value;
             }
         }
@@ -263,8 +261,7 @@ internal sealed class CommunityFaqReader(
             var text = line.Trim();
             if (text.Length <= 200) return text;
             // Trim back to the last word boundary so the routing summary doesn't cut mid-word.
-            var length = char.IsHighSurrogate(text[199]) && char.IsLowSurrogate(text[200]) ? 199 : 200;
-            var cut = text[..length];
+            var cut = text.Truncate(200);
             var lastSpace = cut.LastIndexOf(' ');
             return (lastSpace > 0 ? cut[..lastSpace] : cut) + "…";
         }

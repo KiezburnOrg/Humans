@@ -8,11 +8,11 @@ public class StoreSummaryControllerTests(HumansTestDatabase database)
     : IntegrationTestBase(database)
 {
     [HumansFact(Timeout = 60000)]
-    public async Task Volunteer_GET_admin_summary_returns_403_or_redirect()
+    public async Task Summary_Volunteer_IsDenied()
     {
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var resp = await Client.GetAsync("/Store/Admin/Summary", Xunit.TestContext.Current.CancellationToken);
+        var resp = await Client.GetAsync("/Store/Admin/Summary");
 
         ((int)resp.StatusCode).Should().BeOneOf(
             (int)HttpStatusCode.Forbidden,
@@ -21,14 +21,14 @@ public class StoreSummaryControllerTests(HumansTestDatabase database)
     }
 
     [HumansFact(Timeout = 60000)]
-    public async Task StoreAdmin_GET_admin_summary_returns_200_with_three_sections()
+    public async Task Summary_StoreAdmin_ShowsThreeSections()
     {
         await Factory.SignInAsFullyOnboardedAsync(Client, new DevPersona("store-admin"));
 
-        var resp = await Client.GetAsync("/Store/Admin/Summary", Xunit.TestContext.Current.CancellationToken);
+        var resp = await Client.GetAsync("/Store/Admin/Summary");
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
-        var body = await resp.Content.ReadAsStringAsync(Xunit.TestContext.Current.CancellationToken);
+        var body = await resp.Content.ReadAsStringAsync();
         body.Should().Contain("By counterparty");
         body.Should().Contain("By item");
         body.Should().Contain("Counterparties × products");

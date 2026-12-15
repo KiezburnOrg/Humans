@@ -1,5 +1,6 @@
 using System.Text.Json;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Auth.Contracts;
 using Humans.Notifications.Contracts;
 using Humans.Rideshare.Data;
 using Humans.Rideshare.Domain;
@@ -7,8 +8,6 @@ using Humans.Rideshare.Services;
 using Humans.Rideshare.Services.Routing;
 using Humans.Settings.Contracts;
 using Humans.Users.Contracts;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
@@ -45,10 +44,7 @@ public abstract class RideshareTestHarness : IDisposable
 
     protected RideshareTestHarness(Instant? now = null)
     {
-        var options = new DbContextOptionsBuilder<RideshareDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
+        var options = TestDbOptions.InMemory<RideshareDbContext>();
         Db = new RideshareDbContext(options);
         DbFactory = new TestDbContextFactory<RideshareDbContext>(options);
         Clock = new FakeClock(now ?? Instant.FromUtc(2026, 3, 1, 12, 0));
@@ -59,7 +55,8 @@ public abstract class RideshareTestHarness : IDisposable
             {
                 var id = call.Arg<Guid>();
                 return new ValueTask<UserInfo?>(
-                    _burnerNames.TryGetValue(id, out var name) ? UserInfoFor(id, name) : null);
+                    _burnerNames.TryGetValue(id, out var name) ? UserInfoFor(id, name)
+                    : id == Caller.UserId ? UserFixtures.MakeUserInfo(id) : null);
             });
 
         BurnSettings = Substitute.For<ISettingsService>();
@@ -78,7 +75,14 @@ public abstract class RideshareTestHarness : IDisposable
             .Returns(DefaultRouteJson);
 
         Logger = new CapturingLogger<RideshareService>();
+        Roles.IsUserAdminAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(true);
     }
+
+    /// <summary>Who the service acts for; set with <c>service.As(Caller, id)</c>.</summary>
+    private protected FakeCurrentUserContext Caller { get; } = new();
+
+    /// <summary>Every caller holds Admin unless a test says otherwise.</summary>
+    private protected ISystemRoleService Roles { get; } = Substitute.For<ISystemRoleService>();
 
     private protected RideshareDbContext Db { get; }
     private protected TestDbContextFactory<RideshareDbContext> DbFactory { get; }
@@ -86,16 +90,15 @@ public abstract class RideshareTestHarness : IDisposable
     private protected IUserService Users { get; }
     private protected ISettingsService BurnSettings { get; }
     private protected INotificationEmitter Notifications { get; }
+    private protected INotificationAutoResolve NotificationResolve { get; } = Substitute.For<INotificationAutoResolve>();
     private protected IAuditLogService AuditLog { get; }
     private protected IRouteProvider RouteProvider { get; }
     private protected CapturingLogger<RideshareService> Logger { get; }
 
-    private protected static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
-
     /// <summary>The undecorated service over the real repository and the substitutes above.</summary>
     private protected RideshareService NewService(IRideshareRepository? repository = null) => new(
-        repository ?? new RideshareRepository(DbFactory), RouteProvider, BurnSettings, Users,
-        Notifications, AuditLog, Clock, Logger);
+        repository ?? new RideshareRepository(DbFactory), RouteProvider, BurnSettings, Users, Caller, Roles,
+        Notifications, NotificationResolve, AuditLog, Clock, Logger);
 
     /// <summary>A fresh context over the same store — what a test reads back through, so it never sees <see cref="Db"/>'s stale tracked rows.</summary>
     private protected RideshareDbContext OpenContext() => DbFactory.CreateDbContext();
@@ -126,7 +129,7 @@ public abstract class RideshareTestHarness : IDisposable
             UpdatedAt = Clock.GetCurrentInstant(),
         };
         Db.Settings.Add(settings);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return settings;
     }
 
@@ -162,7 +165,7 @@ public abstract class RideshareTestHarness : IDisposable
             UpdatedAt = now,
         };
         Db.Trips.Add(trip);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return trip;
     }
 
@@ -193,7 +196,7 @@ public abstract class RideshareTestHarness : IDisposable
             UpdatedAt = now,
         };
         Db.Requests.Add(request);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return request;
     }
 
@@ -215,7 +218,7 @@ public abstract class RideshareTestHarness : IDisposable
             CreatedAt = Clock.GetCurrentInstant(),
         };
         Db.Interests.Add(interest);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return interest;
     }
 
@@ -257,7 +260,7 @@ public abstract class RideshareTestHarness : IDisposable
             .ToList();
 
     private static UserInfo UserInfoFor(Guid id, string burnerName) => new(
-        id, burnerName, false, "en", null, Instant.FromUtc(2026, 1, 1, 0, 0),
+        id, burnerName, "en", Instant.FromUtc(2026, 1, 1, 0, 0),
         null, null, null, null, null, null,
         null, null, null, [], [], null);
 

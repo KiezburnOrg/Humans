@@ -1,53 +1,57 @@
 using System.Security.Cryptography;
 using System.Text;
-using Hangfire;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Configuration;
 using Humans.Base.Extensions;
+using Humans.Base.Interfaces;
 using Humans.Email.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Tickets.Domain.Checkout;
 using Humans.Tickets.Services.Checkout;
 using Humans.Users.Contracts;
 using Microsoft.Extensions.Options;
+using NodaTime;
 
 namespace Humans.Tickets.Services.Delivery;
 
 /// <summary>
-/// The checkout's hand-off: it only enqueues, so a failure while sending is retried by Hangfire instead of lost
-/// inside the paid transition. The stable delivery ids keep a retry from mailing anyone twice.
+/// The checkout's hand-off: it only starts a run of the <c>tickets-delivery</c> Cron job, so a failure while sending
+/// never fails the paid transition. Checkout's reconcile hands a paid order over again when its tickets were never
+/// emailed; the stable delivery ids keep that from mailing anyone twice.
 /// </summary>
-internal sealed class TicketDeliveryHandOff(IBackgroundJobClient jobs) : ITicketDelivery
+internal sealed class TicketDeliveryHandOff(ICronRunNow cron) : ITicketDelivery
 {
+    internal const string JobId = "tickets-delivery";
+
     public Task TicketsIssuedAsync(Guid orderId, CancellationToken ct = default)
     {
-        jobs.Enqueue<TicketDeliveryService>(d => d.DeliverAsync(orderId, CancellationToken.None));
+        cron.Run<TicketDeliveryService>(JobId, (d, ct) => d.DeliverAsync(orderId, ct));
         return Task.CompletedTask;
     }
 
     public Task PaymentEndedAsync(Guid orderId, CancellationToken ct = default)
     {
-        jobs.Enqueue<TicketDeliveryService>(d => d.SendPaymentEndedAsync(orderId, CancellationToken.None));
+        cron.Run<TicketDeliveryService>(JobId, (d, ct) => d.SendPaymentEndedAsync(orderId, ct));
         return Task.CompletedTask;
     }
 
     public Task ResaleSoldAsync(Guid ticketId, long refundMinor, CancellationToken ct = default)
     {
-        jobs.Enqueue<TicketDeliveryService>(d => d.SendResaleSoldAsync(ticketId, refundMinor, CancellationToken.None));
+        cron.Run<TicketDeliveryService>(JobId, (d, ct) => d.SendResaleSoldAsync(ticketId, refundMinor, ct));
         return Task.CompletedTask;
     }
 
     public Task ResaleUnsoldAsync(Guid ticketId, CancellationToken ct = default)
     {
-        jobs.Enqueue<TicketDeliveryService>(d => d.SendResaleUnsoldAsync(ticketId, CancellationToken.None));
+        cron.Run<TicketDeliveryService>(JobId, (d, ct) => d.SendResaleUnsoldAsync(ticketId, ct));
         return Task.CompletedTask;
     }
 
-    /// <summary>Each rename is its own mail; the id minted here keeps a Hangfire retry of it from mailing twice.</summary>
+    /// <summary>Each rename is its own mail, so its delivery id is minted here.</summary>
     public Task TicketRenamedAsync(Guid ticketId, CancellationToken ct = default)
     {
         var deliveryId = Guid.NewGuid();
-        jobs.Enqueue<TicketDeliveryService>(d => d.SendRenamedTicketAsync(ticketId, deliveryId, CancellationToken.None));
+        cron.Run<TicketDeliveryService>(JobId, (d, ct) => d.SendRenamedTicketAsync(ticketId, deliveryId, ct));
         return Task.CompletedTask;
     }
 }
@@ -63,7 +67,7 @@ internal sealed class TicketDeliveryService(
     IEmailService email,
     TicketsEmails emails,
     TicketCodeImages codeImages,
-    IBackgroundJobClient jobs,
+    IClock clock,
     IAuditLogService auditLog,
     IOptions<EmailSettings> emailSettings,
     ILogger<TicketDeliveryService> logger)
@@ -71,20 +75,20 @@ internal sealed class TicketDeliveryService(
     private const string JobName = "TicketDelivery";
 
     /// <summary>Long enough that it does not land beside the ticket, soon enough that the order is fresh.</summary>
-    internal static readonly TimeSpan JoinInvitationDelay = TimeSpan.FromDays(2);
+    internal static readonly Duration JoinInvitationDelay = Duration.FromDays(2);
 
-    /// <summary>The Hangfire job behind <see cref="TicketDeliveryHandOff"/>. Throws on failure so Hangfire retries.</summary>
+    /// <summary>The run behind <see cref="TicketDeliveryHandOff"/>. Throws on failure, so the run shows Failed on /Cron.</summary>
     public async Task DeliverAsync(Guid orderId, CancellationToken ct = default)
     {
         var sent = await SendAsync(orderId, fresh: false, ct);
         if (sent is null)
             return;
 
-        foreach (var ticket in sent.Tickets.Where(t => t.HolderUserId is not null && t.Kind != TicketHolderKind.Child))
-            jobs.Schedule<TicketDeliveryService>(
-                d => d.SendJoinInvitationAsync(orderId, ticket.Id, CancellationToken.None), JoinInvitationDelay);
+        var invited = sent.Tickets.Where(t => t.HolderUserId is not null && t.Kind != TicketHolderKind.Child).Select(t => t.Id).ToList();
+        if (invited.Count > 0)
+            await checkout.SetJoinInvitationDueAsync(invited, clock.GetCurrentInstant() + JoinInvitationDelay, ct);
 
-        await auditLog.LogAsync(TicketsAuditActions.TicketDeliverySent, TicketCheckoutService.AuditEntityType, orderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketDeliverySent, TicketCheckoutService.AuditSubjectType, orderId,
             sent.Describe(), JobName);
         await RecordOnTimelineAsync(orderId, TicketCheckoutOrderEventKind.TicketsEmailed, sent, null, ct);
     }
@@ -99,13 +103,23 @@ internal sealed class TicketDeliveryService(
         if (sent is null)
             return new("Only a paid order with a live ticket can be resent.");
 
-        await auditLog.LogAsync(TicketsAuditActions.TicketDeliveryResent, TicketCheckoutService.AuditEntityType, orderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketDeliveryResent, TicketCheckoutService.AuditSubjectType, orderId,
             sent.Describe(), actorUserId);
         await RecordOnTimelineAsync(orderId, TicketCheckoutOrderEventKind.TicketsResent, sent, actorUserId, ct);
         return CheckoutMutationResult.Ok;
     }
 
-    /// <summary>The scheduled follow-up; skipped once the ticket is no longer valid.</summary>
+    /// <summary>The daily <c>tickets-join-invitations</c> run: sends each invitation that has come due, then clears it.</summary>
+    public async Task SendDueJoinInvitationsAsync(CancellationToken ct = default)
+    {
+        foreach (var ticket in await checkout.GetJoinInvitationsDueAsync(ct))
+        {
+            await SendJoinInvitationAsync(ticket.OrderId, ticket.Id, ct);
+            await checkout.SetJoinInvitationDueAsync([ticket.Id], null, ct);
+        }
+    }
+
+    /// <summary>One holder's invitation to volunteer; skipped once the ticket is no longer valid.</summary>
     public async Task SendJoinInvitationAsync(Guid orderId, Guid ticketId, CancellationToken ct = default)
     {
         var detail = await checkout.GetOrderDetailAsync(orderId, ct);
@@ -118,14 +132,14 @@ internal sealed class TicketDeliveryService(
             return;
 
         var holder = await users.GetUserInfoAsync(holderId, ct);
-        if (holder is null || holder.IsTombstone || (holder.Email ?? ticket.HolderEmail) is not { } address)
+        if (holder is null || (holder.Email ?? ticket.HolderEmail) is not { } address)
             return;
         var baseUrl = BaseUrl;
         await email.SendAsync(emails.JoinInvitation(
             holder.Id, address, ticket.HolderName, eventName,
             new Uri($"{baseUrl}/Profile"), new Uri($"{baseUrl}/Shifts"),
             DeliveryIdFor("ticket_join_invitation", ticket.Id), CultureOf(holder, detail.Order)), ct);
-        await auditLog.LogAsync(TicketsAuditActions.TicketJoinInvitationSent, TicketCheckoutService.AuditEntityType, orderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketJoinInvitationSent, TicketCheckoutService.AuditSubjectType, orderId,
             "Handed the volunteer invitation for a ticket holder to Email (it honours their opt-out)",
             JobName, ticket.Id, "TicketCheckoutTicket");
     }
@@ -142,7 +156,7 @@ internal sealed class TicketDeliveryService(
         await email.SendAsync(emails.PaymentEnded(
             order.BuyerUserId, buyer?.Email ?? order.BuyerEmail, order.BuyerName, eventName, order.Reference, failed,
             new Uri($"{BaseUrl}/Tickets/Buy"), DeliveryIdFor("ticket_payment_ended", order.Id), CultureOf(buyer, order)), ct);
-        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditEntityType, orderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditSubjectType, orderId,
             failed ? "Told the buyer the payment failed" : "Told the buyer the order lapsed unpaid", JobName);
     }
 
@@ -154,7 +168,7 @@ internal sealed class TicketDeliveryService(
         await email.SendAsync(emails.ResaleSold(
             to.UserId, to.Email, to.Ticket.HolderName, to.EventName, refundMinor, new Uri($"{BaseUrl}/Tickets/Buy/Mine"),
             DeliveryIdFor("ticket_resale_sold", ticketId), to.Culture), ct);
-        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditEntityType, to.Ticket.OrderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditSubjectType, to.Ticket.OrderId,
             $"Told the holder ticket {to.Ticket.Barcode} was resold and its refund follows in the evening batch", JobName,
             to.UserId, AuditSubjectTypes.User);
     }
@@ -167,7 +181,7 @@ internal sealed class TicketDeliveryService(
         await email.SendAsync(emails.ResaleUnsold(
             to.UserId, to.Email, to.Ticket.HolderName, to.EventName, new Uri($"{BaseUrl}/Tickets/Buy/Mine"),
             DeliveryIdFor("ticket_resale_unsold", ticketId), to.Culture), ct);
-        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditEntityType, to.Ticket.OrderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditSubjectType, to.Ticket.OrderId,
             $"Told the holder ticket {to.Ticket.Barcode} did not sell before sales closed: no refund, the ticket stays valid", JobName,
             to.UserId, AuditSubjectTypes.User);
     }
@@ -177,12 +191,12 @@ internal sealed class TicketDeliveryService(
     {
         if (await HolderMailAsync(ticketId, TicketCheckoutTicketState.Valid, ct) is not { } to)
             return;
-        var riders = ((await checkout.GetOrderDetailAsync(to.Ticket.OrderId, ct))?.Tickets ?? [])
+        var riders = (await checkout.GetTicketsForSettingsAsync(to.Ticket.TicketingSettingsId, ct))
             .Where(t => t.ParentTicketId == ticketId && t.State == TicketCheckoutTicketState.Valid && string.IsNullOrWhiteSpace(t.HolderEmail));
         await email.SendAsync(emails.TicketIssued(new IssuedTicketMail(
             to.UserId, to.Email, to.Ticket.HolderName, to.EventName, [Card(to.Ticket), .. riders.Select(Card)],
             new Uri($"{BaseUrl}/Tickets/Buy/Mine"), null, deliveryId), to.Culture), ct);
-        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditEntityType, to.Ticket.OrderId,
+        await auditLog.LogAsync(TicketsAuditActions.TicketHolderNotified, TicketCheckoutService.AuditSubjectType, to.Ticket.OrderId,
             $"Sent renamed ticket {to.Ticket.Barcode} to its holder", JobName, to.UserId, AuditSubjectTypes.User);
     }
 
@@ -226,27 +240,43 @@ internal sealed class TicketDeliveryService(
         var baseUrl = BaseUrl;
         var buyer = await users.GetUserInfoAsync(order.BuyerUserId, ct);
 
-        // Each ticket with an email gets its own mail; one without (a child) rides on its adult's.
-        var mailed = tickets.Where(t => !string.IsNullOrWhiteSpace(t.HolderEmail) || t.ParentTicketId is null).ToList();
+        var family = (await checkout.GetTicketsForSettingsAsync(ticketing.Id, ct))
+            .Concat(tickets).DistinctBy(t => t.Id).ToList();
+        var orderTicketIds = tickets.Select(t => t.Id).ToHashSet();
+        // A separate-order companion needs its own handoff to the adult; an in-order child rides on the adult's mail.
+        var mailed = tickets.Where(t => !string.IsNullOrWhiteSpace(t.HolderEmail)
+            || t.ParentTicketId is not { } parentId || !orderTicketIds.Contains(parentId)).ToList();
         int ticketMails = 0, skipped = 0;
         foreach (var ticket in mailed)
         {
-            var holder = ticket.HolderUserId is { } holderId ? await users.GetUserInfoAsync(holderId, ct) : null;
-            if ((holder?.Email ?? ticket.HolderEmail ?? (ticket.HolderUserId == order.BuyerUserId ? buyer?.Email ?? order.BuyerEmail : null)) is not { } address)
+            var recipient = ticket;
+            if (ticket.HolderUserId is null && string.IsNullOrWhiteSpace(ticket.HolderEmail) && ticket.ParentTicketId is { } parentId)
+            {
+                if (family.FirstOrDefault(t => t.Id == parentId && t.IsHeld) is not { } parent)
+                {
+                    logger.LogWarning("Ticket {TicketId} on order {OrderId} has no live adult recipient; its ticket email was not sent", ticket.Id, orderId);
+                    skipped++;
+                    continue;
+                }
+                recipient = parent;
+            }
+            var holder = recipient.HolderUserId is { } holderId ? await users.GetUserInfoAsync(holderId, ct) : null;
+            if ((holder?.Email ?? recipient.HolderEmail ?? (recipient.HolderUserId == order.BuyerUserId ? buyer?.Email ?? order.BuyerEmail : null)) is not { } address)
             {
                 logger.LogWarning("Ticket {TicketId} on order {OrderId} has no address; its ticket email was not sent", ticket.Id, orderId);
                 skipped++;
                 continue;
             }
-            var riders = tickets.Where(t => t.ParentTicketId == ticket.Id && !mailed.Contains(t));
+            var riders = family.Where(t => t.ParentTicketId == ticket.Id
+                && t.State == TicketCheckoutTicketState.Valid && string.IsNullOrWhiteSpace(t.HolderEmail));
             await email.SendAsync(emails.TicketIssued(new IssuedTicketMail(
-                ticket.HolderUserId,
+                recipient.HolderUserId,
                 address,
-                ticket.HolderName,
+                recipient.HolderName,
                 eventSettings.EventName,
                 [Card(ticket), .. riders.Select(Card)],
                 new Uri($"{baseUrl}/Tickets/Buy/Mine"),
-                ticket.HolderUserId != order.BuyerUserId ? order.BuyerName : null,
+                recipient.HolderUserId != order.BuyerUserId ? order.BuyerName : null,
                 fresh ? null : DeliveryIdFor("ticket_issued", ticket.Id)), CultureOf(holder, order)), ct);
             ticketMails++;
         }

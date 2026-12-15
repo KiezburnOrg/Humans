@@ -30,7 +30,7 @@ public sealed class SurveysEmailsTests
     }
 
     [HumansFact]
-    public void SurveyInvitation_custom_copy_renders_sanitized_markdown_with_https_images()
+    public void SurveyInvitation_CustomCopy_RendersSanitizedMarkdown()
     {
         var msg = Create().SurveyInvitation(
             Guid.NewGuid(),
@@ -56,7 +56,7 @@ public sealed class SurveysEmailsTests
     }
 
     [HumansFact]
-    public void SurveyInvitation_blank_custom_copy_retains_standard_localized_wording()
+    public void SurveyInvitation_BlankCustomCopy_UsesStandardWording()
     {
         var msg = Create().SurveyInvitation(Guid.NewGuid(), "a@x.com", "Daniel", "Test Survey", "token", "en", " ");
 
@@ -66,7 +66,7 @@ public sealed class SurveysEmailsTests
     }
 
     [HumansFact]
-    public void SurveyReminder_LinksTheAnsweringWizardAbsolutely()
+    public void SurveyReminder_Body_LinksAbsoluteWizardUrl()
     {
         var msg = Create().SurveyReminder(Guid.NewGuid(), "a@x.com", "Alice", "Availability", "token + value", "en");
 
@@ -74,14 +74,48 @@ public sealed class SurveysEmailsTests
     }
 
     [HumansFact]
-    public void RendersInTheRecipientsCulture()
+    public void SurveyMail_NoPublicSlug_WarnsLinkIsPersonal()
+    {
+        var emails = Create();
+
+        foreach (var msg in new[]
+                 {
+                     emails.SurveyInvitation(Guid.NewGuid(), "a@x.com", "Alice", "Availability", "token", "en"),
+                     emails.SurveyReminder(Guid.NewGuid(), "a@x.com", "Alice", "Availability", "token", "en"),
+                 })
+        {
+            msg.HtmlBody.Should().Contain("<p><small>This link is personal.</small></p>");
+            msg.HtmlBody.Should().NotContain("Share:");
+        }
+    }
+
+    [HumansFact]
+    public void SurveyMail_PublicSlug_AddsShareableLink()
+    {
+        var emails = Create();
+
+        foreach (var msg in new[]
+                 {
+                     emails.SurveyInvitation(Guid.NewGuid(), "a@x.com", "Alice", "Availability", "token", "en",
+                         publicSlug: "build 2027"),
+                     emails.SurveyReminder(Guid.NewGuid(), "a@x.com", "Alice", "Availability", "token", "en",
+                         "build 2027"),
+                 })
+        {
+            msg.HtmlBody.Should().Contain(
+                "<p><small>This link is personal. Share: https://humans.example/Survey/build%202027</small></p>");
+        }
+    }
+
+    [HumansFact]
+    public void Templates_Rendered_UseRecipientsCulture()
     {
         Create().SurveyReminder(Guid.NewGuid(), "a@x.com", "Alice", "Availability", "token", "es")
             .Subject.Should().Be("Reminder: Availability");
     }
 
     [HumansFact]
-    public void EveryTemplateHasAPreviewSample()
+    public void Templates_EachHasPreviewSample()
     {
         var emails = Create();
         var templates = TemplateNames(emails);
@@ -98,7 +132,7 @@ public sealed class SurveysEmailsTests
     }
 
     [HumansFact]
-    public void PreviewSampleIdsAreUnique()
+    public void PreviewSampleIds_AreUnique()
     {
         var samples = new SurveysEmailPreviews(Create())
             .Samples(new EmailPreviewPersona("en", "Sally Smith", "sally@example.com"));
@@ -108,7 +142,7 @@ public sealed class SurveysEmailsTests
 
     /// <summary>
     /// Every template the builder can produce, found by reflection rather than listed, so a
-    /// template added without a gallery sample fails <see cref="EveryTemplateHasAPreviewSample"/>.
+    /// template added without a gallery sample fails <see cref="Templates_EachHasPreviewSample"/>.
     /// </summary>
     private static IReadOnlyList<string> TemplateNames(SurveysEmails emails) =>
     [

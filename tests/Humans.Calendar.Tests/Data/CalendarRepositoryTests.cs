@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Humans.Calendar.Services;
 using Humans.Calendar.Services.Dtos;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime.Testing;
 using NSubstitute;
@@ -27,9 +27,7 @@ public sealed class CalendarRepositoryTests : IDisposable
 
     public CalendarRepositoryTests()
     {
-        var options = new DbContextOptionsBuilder<CalendarDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<CalendarDbContext>();
         _dbContext = new CalendarDbContext(options);
         _repo = new CalendarRepository(new TestDbContextFactory<CalendarDbContext>(options));
     }
@@ -37,41 +35,40 @@ public sealed class CalendarRepositoryTests : IDisposable
     [HumansTheory]
     [Xunit.InlineData("FREQ=DAILY;COUNT=3")]
     [Xunit.InlineData("FREQ=DAILY;UNTIL=20260330")]
-    public async Task AllDayService_PersistsOnlyDatesAndExpandsAcrossDst(string rule)
+    public async Task AllDayService_AcrossDst_ExpandsByDate(string rule)
     {
         var service = CreateService();
         var date = new LocalDate(2026, 3, 28);
         var result = await service.CreateEventWithResultAsync(new CreateCalendarEventDto(
             "All day", null, null, null, Guid.NewGuid(), null, null, true, rule, null,
-            date, date.PlusDays(1)), Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+            date, date.PlusDays(1)));
         result.Succeeded.Should().BeTrue(result.ErrorMessage);
-        var stored = await _repo.GetEventByIdAsync(result.Event!.Id, Xunit.TestContext.Current.CancellationToken);
+        var stored = await _repo.GetEventByIdAsync(result.Event!.Id);
         stored!.StartUtc.Should().BeNull();
         stored.EndUtc.Should().BeNull();
         stored.StartDate.Should().Be(date);
         stored.RecurrenceUntilUtc.Should().BeNull();
         stored.RecurrenceUntilDate.Should().Be(new LocalDate(2026, 3, 31));
-        var info = (await service.GetEventInfoAsync(stored.Id, Xunit.TestContext.Current.CancellationToken))!;
+        var info = (await service.GetEventInfoAsync(stored.Id))!;
         var resultOccurrences = CalendarOccurrenceExpander.Expand([info],
             Instant.FromUtc(2026, 3, 27, 0, 0), Instant.FromUtc(2026, 3, 31, 0, 0),
-            new Dictionary<Guid, string>(), NullLogger.Instance);
+            new Dictionary<Guid, string>());
         resultOccurrences.Should().HaveCount(3);
     }
 
     [HumansFact]
-    public async Task AllDayService_RejectsTimedOverridesAndInvalidDateRanges()
+    public async Task AllDayService_TimedOverrideOrBadRange_IsRejected()
     {
         var ev = BuildEvent();
         ev.IsAllDay = true;
         ev.StartUtc = null; ev.EndUtc = null;
         ev.StartDate = new LocalDate(2026, 3, 28); ev.EndDateExclusive = ev.StartDate.Value.PlusDays(1);
         ev.RecurrenceRule = "FREQ=DAILY";
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         var service = CreateService();
         var timed = new OverrideOccurrenceDto(Instant.FromUtc(2026, 3, 28, 14, 0),
             Instant.FromUtc(2026, 3, 28, 16, 0), null, null, null, null);
-        var rejectTime = await service.OverrideOccurrenceAsync(ev.Id, null, timed, Guid.NewGuid(),
-            Xunit.TestContext.Current.CancellationToken, ev.StartDate);
+        var rejectTime = await service.OverrideOccurrenceAsync(ev.Id, null, timed, originalDate: ev.StartDate);
         rejectTime.Should().BeFalse();
         var invalid = timed with
         {
@@ -80,10 +77,9 @@ public sealed class CalendarRepositoryTests : IDisposable
             OverrideStartDate = ev.StartDate,
             OverrideEndDateExclusive = ev.StartDate
         };
-        var rejectRange = await service.OverrideOccurrenceAsync(ev.Id, null, invalid, Guid.NewGuid(),
-            Xunit.TestContext.Current.CancellationToken, ev.StartDate);
+        var rejectRange = await service.OverrideOccurrenceAsync(ev.Id, null, invalid, originalDate: ev.StartDate);
         rejectRange.Should().BeFalse();
-        (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!.Exceptions.Should().BeEmpty();
+        (await _repo.GetEventByIdAsync(ev.Id))!.Exceptions.Should().BeEmpty();
     }
 
     [HumansTheory]
@@ -97,23 +93,21 @@ public sealed class CalendarRepositoryTests : IDisposable
         var ev = BuildEvent();
         ev.RecurrenceRule = "FREQ=DAILY";
         ev.RecurrenceTimezone = "UTC";
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         var service = CreateService();
         if (existingOverride)
             await service.OverrideOccurrenceAsync(ev.Id, ev.StartUtc,
-                new OverrideOccurrenceDto(null, null, "Previous title", null, null, null),
-                Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+                new OverrideOccurrenceDto(null, null, "Previous title", null, null, null));
 
         var original = ev.StartUtc!.Value;
         var invalid = new OverrideOccurrenceDto(
             moveStart ? original.Plus(Duration.FromHours(2)) : null,
             original.Plus(Duration.FromHours(moveStart ? 1 : -1)),
             "Invalid replacement", null, null, null);
-        var result = await service.OverrideOccurrenceAsync(ev.Id, original, invalid,
-            Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await service.OverrideOccurrenceAsync(ev.Id, original, invalid);
 
         result.Should().BeFalse();
-        var stored = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!;
+        var stored = (await _repo.GetEventByIdAsync(ev.Id))!;
         if (existingOverride)
         {
             var previous = stored.Exceptions.Should().ContainSingle().Subject;
@@ -144,7 +138,7 @@ public sealed class CalendarRepositoryTests : IDisposable
             ev.StartDate = date;
             ev.EndDateExclusive = date.PlusDays(1);
         }
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         var boundary = Instant.MaxValue.Minus(Duration.FromMinutes(30));
         var dto = new OverrideOccurrenceDto(
             allDay ? null : invalidOriginal ? ev.StartUtc : boundary,
@@ -153,18 +147,18 @@ public sealed class CalendarRepositoryTests : IDisposable
 
         var result = await CreateService().OverrideOccurrenceAsync(ev.Id,
             allDay ? null : invalidOriginal ? boundary : ev.StartUtc,
-            dto, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken,
-            allDay ? invalidOriginal ? LocalDate.MaxIsoValue : date : null);
+            dto,
+            originalDate: allDay ? invalidOriginal ? LocalDate.MaxIsoValue : date : null);
 
         result.Should().BeFalse();
-        (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!
+        (await _repo.GetEventByIdAsync(ev.Id))!
             .Exceptions.Should().BeEmpty();
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task SeriesUpdate_RejectsDurationThatWouldOverflowAnExistingMovedOccurrence(bool allDay)
+    public async Task SeriesUpdate_DurationOverflowsMovedOccurrence_IsRejected(bool allDay)
     {
         var ev = BuildEvent();
         ev.RecurrenceRule = "FREQ=DAILY;COUNT=1";
@@ -178,22 +172,21 @@ public sealed class CalendarRepositoryTests : IDisposable
             ev.StartDate = date;
             ev.EndDateExclusive = date.PlusDays(1);
         }
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         var service = CreateService();
         var saved = await service.OverrideOccurrenceAsync(ev.Id, ev.StartUtc,
             new OverrideOccurrenceDto(allDay ? null : Instant.MaxValue.Minus(Duration.FromHours(2)),
-                null, null, null, null, null, allDay ? LocalDate.MaxIsoValue.PlusDays(-1) : null),
-            Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken, ev.StartDate);
+                null, null, null, null, null, allDay ? LocalDate.MaxIsoValue.PlusDays(-1) : null), originalDate: ev.StartDate);
         saved.Should().BeTrue();
 
         var result = await service.UpdateEventWithResultAsync(ev.Id,
             new CreateCalendarEventDto(ev.Title, null, null, null, ev.OwningTeamId,
                 ev.StartUtc, allDay ? null : ev.StartUtc!.Value.Plus(Duration.FromHours(3)),
                 allDay, ev.RecurrenceRule, ev.RecurrenceTimezone, ev.StartDate,
-                allDay ? date.PlusDays(2) : null), Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+                allDay ? date.PlusDays(2) : null));
 
         result.Succeeded.Should().BeFalse();
-        var stored = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!;
+        var stored = (await _repo.GetEventByIdAsync(ev.Id))!;
         stored.EndUtc.Should().Be(ev.EndUtc);
         stored.EndDateExclusive.Should().Be(ev.EndDateExclusive);
     }
@@ -202,22 +195,21 @@ public sealed class CalendarRepositoryTests : IDisposable
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(false, true)]
     [Xunit.InlineData(true, true)]
-    public async Task TimedService_PreservesValidPartialAndZeroDurationOverrides(bool moveStart, bool setEnd)
+    public async Task TimedService_PartialOrZeroDurationOverride_IsKept(bool moveStart, bool setEnd)
     {
         var ev = BuildEvent();
         ev.RecurrenceRule = "FREQ=DAILY";
         ev.RecurrenceTimezone = "UTC";
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         var original = ev.StartUtc!.Value;
         var moved = original.Plus(Duration.FromHours(2));
         await CreateService().OverrideOccurrenceAsync(ev.Id, original,
             new OverrideOccurrenceDto(moveStart ? moved : null,
-                setEnd ? (moveStart ? moved : original) : null, null, null, null, null),
-            Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+                setEnd ? (moveStart ? moved : original) : null, null, null, null, null));
 
-        var stored = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!;
+        var stored = (await _repo.GetEventByIdAsync(ev.Id))!;
         var occurrence = CalendarOccurrenceExpander.Expand([CalendarOccurrenceExpander.ToInfo(stored)],
-            original, original.Plus(Duration.FromDays(1)), new Dictionary<Guid, string>(), NullLogger.Instance)
+            original, original.Plus(Duration.FromDays(1)), new Dictionary<Guid, string>())
             .Should().ContainSingle().Subject;
         occurrence.OccurrenceStartUtc.Should().Be(moveStart ? moved : original);
         occurrence.OccurrenceEndUtc.Should().Be(setEnd
@@ -226,36 +218,36 @@ public sealed class CalendarRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task AllDayService_MovesAndCancelsDateOccurrence_UpdatingOneRow()
+    public async Task AllDayService_MoveThenCancel_UpdatesOneRow()
     {
         var ev = BuildEvent();
         ev.IsAllDay = true; ev.StartUtc = null; ev.EndUtc = null;
         ev.StartDate = new LocalDate(2026, 3, 28); ev.EndDateExclusive = ev.StartDate.Value.PlusDays(1);
         ev.RecurrenceRule = "FREQ=DAILY";
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         var service = CreateService();
         await service.OverrideOccurrenceAsync(ev.Id, null,
             new OverrideOccurrenceDto(null, null, "Moved", null, null, null,
-                new LocalDate(2026, 4, 1)), Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken, ev.StartDate);
-        await service.CancelOccurrenceAsync(ev.Id, null, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken, ev.StartDate);
-        var stored = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!.Exceptions.Should().ContainSingle().Subject;
+                new LocalDate(2026, 4, 1)), originalDate: ev.StartDate);
+        await service.CancelOccurrenceAsync(ev.Id, null, originalDate: ev.StartDate);
+        var stored = (await _repo.GetEventByIdAsync(ev.Id))!.Exceptions.Should().ContainSingle().Subject;
         stored.IsCancelled.Should().BeTrue();
         stored.OriginalOccurrenceDate.Should().Be(ev.StartDate);
         stored.OriginalOccurrenceStartUtc.Should().BeNull();
     }
 
     [HumansFact]
-    public async Task AllDayService_CancelsLegacyExceptionByDate_WithoutDuplicatingIt()
+    public async Task AllDayService_CancelLegacyException_DoesNotDuplicate()
     {
         var ev = BuildEvent();
         ev.IsAllDay = true; ev.RecurrenceRule = "FREQ=DAILY"; ev.RecurrenceTimezone = "Europe/Madrid";
         var date = new LocalDate(2026, 3, 29);
         var old = date.AtStartOfDayInZone(DateTimeZoneProviders.Tzdb["Europe/Madrid"]).ToInstant();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         await _repo.UpsertExceptionAsync(ev.Id, old, Guid.NewGuid(), old,
-            x => x.OverrideStartUtc = old.Plus(Duration.FromHours(14)), Xunit.TestContext.Current.CancellationToken);
-        await CreateService().CancelOccurrenceAsync(ev.Id, null, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken, date);
-        var stored = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!.Exceptions.Should().ContainSingle().Subject;
+            x => x.OverrideStartUtc = old.Plus(Duration.FromHours(14)));
+        await CreateService().CancelOccurrenceAsync(ev.Id, null, originalDate: date);
+        var stored = (await _repo.GetEventByIdAsync(ev.Id))!.Exceptions.Should().ContainSingle().Subject;
         stored.IsCancelled.Should().BeTrue();
         stored.OriginalOccurrenceDate.Should().Be(date);
         stored.OriginalOccurrenceStartUtc.Should().BeNull();
@@ -263,7 +255,7 @@ public sealed class CalendarRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task AllDayService_EditingLegacySeries_PreservesExceptionDatesInOriginalZone()
+    public async Task AllDayService_LegacySeriesEdit_KeepsExceptionDates()
     {
         var zone = DateTimeZoneProviders.Tzdb["Asia/Tokyo"];
         var day = new LocalDate(2026, 3, 29);
@@ -271,24 +263,23 @@ public sealed class CalendarRepositoryTests : IDisposable
         ev.IsAllDay = true; ev.RecurrenceRule = "FREQ=DAILY"; ev.RecurrenceTimezone = zone.Id;
         ev.StartUtc = day.AtStartOfDayInZone(zone).ToInstant();
         ev.EndUtc = day.PlusDays(1).AtStartOfDayInZone(zone).ToInstant();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
         await _repo.UpsertExceptionAsync(ev.Id, ev.StartUtc, Guid.NewGuid(), ev.StartUtc.Value,
-            x => x.IsCancelled = true, Xunit.TestContext.Current.CancellationToken);
+            x => x.IsCancelled = true);
         var service = CreateService();
         var result = await service.UpdateEventWithResultAsync(ev.Id, new CreateCalendarEventDto(
             "Edited", null, null, null, ev.OwningTeamId, null, null, true, "FREQ=DAILY", null,
-            day, day.PlusDays(1)), Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+            day, day.PlusDays(1)));
         result.Succeeded.Should().BeTrue(result.ErrorMessage);
-        var stored = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!;
+        var stored = (await _repo.GetEventByIdAsync(ev.Id))!;
         stored.StartUtc.Should().BeNull();
         stored.RecurrenceTimezone.Should().BeNull();
         stored.Exceptions.Should().ContainSingle().Subject.OriginalOccurrenceDate.Should().Be(day);
         var changeType = await service.UpdateEventWithResultAsync(ev.Id, new CreateCalendarEventDto(
-            "Timed", null, null, null, ev.OwningTeamId, ev.StartUtc, ev.EndUtc, false, "FREQ=DAILY", zone.Id),
-            Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+            "Timed", null, null, null, ev.OwningTeamId, ev.StartUtc, ev.EndUtc, false, "FREQ=DAILY", zone.Id));
         changeType.Succeeded.Should().BeFalse();
         changeType.ErrorMessage.Should().Be("Calendar_CannotChangeEventType");
-        var unchanged = (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!;
+        var unchanged = (await _repo.GetEventByIdAsync(ev.Id))!;
         unchanged.Title.Should().Be("Edited");
         unchanged.IsAllDay.Should().BeTrue();
         unchanged.StartDate.Should().Be(day);
@@ -303,15 +294,14 @@ public sealed class CalendarRepositoryTests : IDisposable
     {
         var result = await CreateService().CreateEventWithResultAsync(new CreateCalendarEventDto(
             "All day", null, null, null, Guid.NewGuid(), null, null, true, rule, null,
-            new LocalDate(2026, 3, 28), new LocalDate(2026, 3, 29)),
-            Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+            new LocalDate(2026, 3, 28), new LocalDate(2026, 3, 29)));
         result.Succeeded.Should().BeFalse();
-        (await _repo.GetAllAsync(Xunit.TestContext.Current.CancellationToken)).Should().BeEmpty();
+        (await _repo.GetAllAsync()).Should().BeEmpty();
     }
 
     private CalendarService CreateService() => new(_repo, Services.CalendarServiceValidationTests.ActiveTeams(),
         new FakeClock(Instant.FromUtc(2026, 3, 1, 0, 0)),
-        Substitute.For<IAuditLogService>(),
+        Substitute.For<IAuditLogService>(), new FakeCurrentUserContext().AsUser(Guid.NewGuid()),
         NullLogger<CalendarService>.Instance, Substitute.For<IServiceScopeFactory>());
 
     public void Dispose()
@@ -323,9 +313,9 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task AddAsync_PersistsEvent()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
-        var persisted = await _dbContext.CalendarEvents.AsNoTracking().SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        var persisted = await _dbContext.CalendarEvents.AsNoTracking().SingleAsync();
         persisted.Id.Should().Be(ev.Id);
         persisted.Title.Should().Be(ev.Title);
     }
@@ -334,16 +324,16 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task GetEventByIdAsync_ReturnsEventWithExceptions()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         await _repo.UpsertExceptionAsync(
             ev.Id,
             ev.StartUtc,
             createdByUserId: Guid.NewGuid(),
             now: Instant.FromUtc(2026, 4, 10, 0, 0),
-            apply: x => x.IsCancelled = true, ct: Xunit.TestContext.Current.CancellationToken);
+            apply: x => x.IsCancelled = true);
 
-        var fetched = await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken);
+        var fetched = await _repo.GetEventByIdAsync(ev.Id);
         fetched.Should().NotBeNull();
         fetched.Exceptions.Should().ContainSingle(x => x.IsCancelled);
     }
@@ -351,7 +341,7 @@ public sealed class CalendarRepositoryTests : IDisposable
     [HumansFact]
     public async Task GetEventByIdAsync_ReturnsNullForMissingId()
     {
-        var fetched = await _repo.GetEventByIdAsync(Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var fetched = await _repo.GetEventByIdAsync(Guid.NewGuid());
         fetched.Should().BeNull();
     }
 
@@ -359,11 +349,11 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task GetEventByIdAsync_HidesSoftDeleted()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
-        await _repo.SoftDeleteAsync(ev.Id, Instant.FromUtc(2026, 4, 10, 0, 0), Xunit.TestContext.Current.CancellationToken);
+        await _repo.SoftDeleteAsync(ev.Id, Instant.FromUtc(2026, 4, 10, 0, 0));
 
-        var fetched = await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken);
+        var fetched = await _repo.GetEventByIdAsync(ev.Id);
         fetched.Should().BeNull();
     }
 
@@ -374,16 +364,16 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task GetAllAsync_IncludesExceptions()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         await _repo.UpsertExceptionAsync(
             ev.Id,
             ev.StartUtc,
             createdByUserId: Guid.NewGuid(),
             now: Instant.FromUtc(2026, 4, 10, 0, 0),
-            apply: x => x.IsCancelled = true, ct: Xunit.TestContext.Current.CancellationToken);
+            apply: x => x.IsCancelled = true);
 
-        var events = await _repo.GetAllAsync(Xunit.TestContext.Current.CancellationToken);
+        var events = await _repo.GetAllAsync();
 
         events.Should().ContainSingle();
         events[0].Exceptions.Should().ContainSingle(x => x.IsCancelled);
@@ -394,12 +384,12 @@ public sealed class CalendarRepositoryTests : IDisposable
     {
         var kept = BuildEvent();
         var deleted = BuildEvent();
-        await _repo.AddAsync(kept, Xunit.TestContext.Current.CancellationToken);
-        await _repo.AddAsync(deleted, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(kept);
+        await _repo.AddAsync(deleted);
 
-        await _repo.SoftDeleteAsync(deleted.Id, Instant.FromUtc(2026, 4, 10, 0, 0), Xunit.TestContext.Current.CancellationToken);
+        await _repo.SoftDeleteAsync(deleted.Id, Instant.FromUtc(2026, 4, 10, 0, 0));
 
-        var events = await _repo.GetAllAsync(Xunit.TestContext.Current.CancellationToken);
+        var events = await _repo.GetAllAsync();
 
         events.Should().ContainSingle(e => e.Id == kept.Id);
     }
@@ -408,16 +398,16 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task UpdateAsync_MutatesTrackedEntity()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         var updated = await _repo.UpdateAsync(ev.Id, e =>
         {
             e.Title = "Updated title";
             e.UpdatedAt = Instant.FromUtc(2026, 4, 10, 0, 0);
-        }, Xunit.TestContext.Current.CancellationToken);
+        });
 
         updated.Should().BeTrue();
-        var persisted = await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken);
+        var persisted = await _repo.GetEventByIdAsync(ev.Id);
         persisted.Should().NotBeNull();
         persisted.Title.Should().Be("Updated title");
     }
@@ -425,18 +415,18 @@ public sealed class CalendarRepositoryTests : IDisposable
     [HumansFact]
     public async Task UpdateAsync_ReturnsFalseForMissingId()
     {
-        var updated = await _repo.UpdateAsync(Guid.NewGuid(), _ => { }, Xunit.TestContext.Current.CancellationToken);
+        var updated = await _repo.UpdateAsync(Guid.NewGuid(), _ => { });
         updated.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task SoftDeleteAsync_ReturnsTeamIdAndTitleAndStampsDeletedAt()
+    public async Task SoftDeleteAsync_Event_StampsDeletedAt()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         var now = Instant.FromUtc(2026, 4, 10, 0, 0);
-        var result = await _repo.SoftDeleteAsync(ev.Id, now, Xunit.TestContext.Current.CancellationToken);
+        var result = await _repo.SoftDeleteAsync(ev.Id, now);
 
         result.Should().NotBeNull();
         result.Value.OwningTeamId.Should().Be(ev.OwningTeamId);
@@ -445,14 +435,14 @@ public sealed class CalendarRepositoryTests : IDisposable
         var deletedRow = await _dbContext.CalendarEvents
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .SingleAsync(e => e.Id == ev.Id, Xunit.TestContext.Current.CancellationToken);
+            .SingleAsync(e => e.Id == ev.Id);
         deletedRow.DeletedAt.Should().Be(now);
     }
 
     [HumansFact]
     public async Task SoftDeleteAsync_ReturnsNullForMissingId()
     {
-        var result = await _repo.SoftDeleteAsync(Guid.NewGuid(), Instant.FromUtc(2026, 4, 10, 0, 0), Xunit.TestContext.Current.CancellationToken);
+        var result = await _repo.SoftDeleteAsync(Guid.NewGuid(), Instant.FromUtc(2026, 4, 10, 0, 0));
         result.Should().BeNull();
     }
 
@@ -460,16 +450,16 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task UpsertExceptionAsync_InsertsNewRowWhenMissing()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         await _repo.UpsertExceptionAsync(
             ev.Id,
             ev.StartUtc,
             createdByUserId: Guid.NewGuid(),
             now: Instant.FromUtc(2026, 4, 10, 0, 0),
-            apply: x => x.IsCancelled = true, ct: Xunit.TestContext.Current.CancellationToken);
+            apply: x => x.IsCancelled = true);
 
-        var exceptions = await _dbContext.CalendarEventExceptions.AsNoTracking().ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        var exceptions = await _dbContext.CalendarEventExceptions.AsNoTracking().ToListAsync();
         exceptions.Should().ContainSingle();
         exceptions[0].IsCancelled.Should().BeTrue();
     }
@@ -478,14 +468,14 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task UpsertExceptionAsync_UpdatesExistingRowWhenPresent()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         await _repo.UpsertExceptionAsync(
             ev.Id,
             ev.StartUtc,
             createdByUserId: Guid.NewGuid(),
             now: Instant.FromUtc(2026, 4, 10, 0, 0),
-            apply: x => x.IsCancelled = true, ct: Xunit.TestContext.Current.CancellationToken);
+            apply: x => x.IsCancelled = true);
 
         await _repo.UpsertExceptionAsync(
             ev.Id,
@@ -496,9 +486,9 @@ public sealed class CalendarRepositoryTests : IDisposable
             {
                 x.IsCancelled = false;
                 x.OverrideTitle = "Overridden";
-            }, ct: Xunit.TestContext.Current.CancellationToken);
+            });
 
-        var exceptions = await _dbContext.CalendarEventExceptions.AsNoTracking().ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        var exceptions = await _dbContext.CalendarEventExceptions.AsNoTracking().ToListAsync();
         exceptions.Should().ContainSingle(x =>
             !x.IsCancelled && x.OverrideTitle == "Overridden");
     }
@@ -507,24 +497,24 @@ public sealed class CalendarRepositoryTests : IDisposable
     public async Task UpsertExceptionAsync_RefusesWithoutSavingWhenNeitherCancelledNorOverridden()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         var refusal = await _repo.UpsertExceptionAsync(
             ev.Id,
             ev.StartUtc,
             createdByUserId: Guid.NewGuid(),
             now: Instant.FromUtc(2026, 4, 10, 0, 0),
-            apply: _ => { }, ct: Xunit.TestContext.Current.CancellationToken);
+            apply: _ => { });
 
         refusal.Should().StartWith("Exception is invalid:");
-        (await _repo.GetEventByIdAsync(ev.Id, Xunit.TestContext.Current.CancellationToken))!.Exceptions.Should().BeEmpty();
+        (await _repo.GetEventByIdAsync(ev.Id))!.Exceptions.Should().BeEmpty();
     }
 
     // CalendarEventException carries its own filter (ex => ex.Event.DeletedAt == null),
     // so exception rows hanging off a soft-deleted event are hidden too. Without it a
     // deleted series' cancellations and overrides keep surfacing.
     [HumansFact]
-    public async Task Exceptions_OfASoftDeletedEvent_AreHiddenByTheQueryFilter()
+    public async Task Exceptions_SoftDeletedEvent_AreHidden()
     {
         var ev = BuildEvent();
         ev.Exceptions.Add(new CalendarEventException
@@ -537,18 +527,18 @@ public sealed class CalendarRepositoryTests : IDisposable
             CreatedAt = Instant.FromUtc(2026, 4, 1, 12, 0),
             UpdatedAt = Instant.FromUtc(2026, 4, 1, 12, 0),
         });
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
-        (await _dbContext.CalendarEventExceptions.CountAsync(Xunit.TestContext.Current.CancellationToken))
+        (await _dbContext.CalendarEventExceptions.CountAsync())
             .Should().Be(1);
 
-        await _repo.SoftDeleteAsync(ev.Id, Instant.FromUtc(2026, 5, 1, 0, 0), Xunit.TestContext.Current.CancellationToken);
+        await _repo.SoftDeleteAsync(ev.Id, Instant.FromUtc(2026, 5, 1, 0, 0));
         _dbContext.ChangeTracker.Clear();
 
-        (await _dbContext.CalendarEventExceptions.CountAsync(Xunit.TestContext.Current.CancellationToken))
+        (await _dbContext.CalendarEventExceptions.CountAsync())
             .Should().Be(0, because: "the exception filter mirrors its parent's soft delete");
         (await _dbContext.CalendarEventExceptions.IgnoreQueryFilters()
-            .CountAsync(Xunit.TestContext.Current.CancellationToken))
+            .CountAsync())
             .Should().Be(1, because: "the row is filtered, not deleted");
     }
 
@@ -557,27 +547,27 @@ public sealed class CalendarRepositoryTests : IDisposable
     // pre-check and this write, the filtered lookup would miss the existing row and the
     // insert would collide with the unique (EventId, OriginalOccurrenceStartUtc) index.
     [HumansFact]
-    public async Task UpsertExceptionAsync_UpdatesTheExistingRow_EvenWhenTheParentIsSoftDeleted()
+    public async Task UpsertExceptionAsync_SoftDeletedParent_UpdatesExistingRow()
     {
         var ev = BuildEvent();
-        await _repo.AddAsync(ev, Xunit.TestContext.Current.CancellationToken);
+        await _repo.AddAsync(ev);
 
         var occurrence = Instant.FromUtc(2026, 6, 15, 17, 0);
         await _repo.UpsertExceptionAsync(
             ev.Id, occurrence, Guid.NewGuid(), Instant.FromUtc(2026, 4, 2, 12, 0),
-            x => x.IsCancelled = true, Xunit.TestContext.Current.CancellationToken);
+            x => x.IsCancelled = true);
 
-        await _repo.SoftDeleteAsync(ev.Id, Instant.FromUtc(2026, 5, 1, 0, 0), Xunit.TestContext.Current.CancellationToken);
+        await _repo.SoftDeleteAsync(ev.Id, Instant.FromUtc(2026, 5, 1, 0, 0));
         _dbContext.ChangeTracker.Clear();
 
         var act = async () => await _repo.UpsertExceptionAsync(
             ev.Id, occurrence, Guid.NewGuid(), Instant.FromUtc(2026, 5, 2, 12, 0),
-            x => x.OverrideTitle = "Moved", Xunit.TestContext.Current.CancellationToken);
+            x => x.OverrideTitle = "Moved");
         await act.Should().NotThrowAsync(because: "the lookup ignores query filters, so it updates rather than re-inserting");
 
         _dbContext.ChangeTracker.Clear();
         var rows = await _dbContext.CalendarEventExceptions.IgnoreQueryFilters()
-            .Where(x => x.EventId == ev.Id).ToListAsync(Xunit.TestContext.Current.CancellationToken);
+            .Where(x => x.EventId == ev.Id).ToListAsync();
         rows.Should().ContainSingle();
         rows[0].OverrideTitle.Should().Be("Moved");
     }

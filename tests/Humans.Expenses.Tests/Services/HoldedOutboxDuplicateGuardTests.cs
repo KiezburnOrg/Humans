@@ -1,6 +1,6 @@
 using Xunit;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Expenses.Contracts;
 using Humans.Expenses.Data;
@@ -47,9 +47,7 @@ public class HoldedOutboxDuplicateGuardTests
 
     public HoldedOutboxDuplicateGuardTests()
     {
-        _options = new DbContextOptionsBuilder<ExpensesDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        _options = TestDbOptions.InMemory<ExpensesDbContext>();
         _repo = new ExpenseRepository(new TestDbContextFactory<ExpensesDbContext>(_options));
 
         _holdedService.IsConfigured.Returns(true);
@@ -97,25 +95,24 @@ public class HoldedOutboxDuplicateGuardTests
     }
 
     [HumansFact]
-    public async Task LostDocIdRace_KeepsTheStoredDocument_AndTheAuditSummaryNamesTheOrphan()
+    public async Task DocIdRace_Lost_KeepsStoredDocument()
     {
         // The report snapshot the push works from shows no doc id; "doc-A" lands between that
         // snapshot and this run's create. Nothing is deleted in Holded: the audit entry names the
         // extra document so it can be removed by hand.
-        var ct = TestContext.Current.CancellationToken;
         _holded.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(async _ =>
             {
-                (await _repo.SetLineHoldedDocIdAsync(_lineId, "doc-A", Now, ct)).Should().BeTrue();
+                (await _repo.SetLineHoldedDocIdAsync(_lineId, "doc-A", Now)).Should().BeTrue();
                 return "doc-B";
             });
 
-        await NewProcessor().DrainHoldedOutboxAsync(10, ct);
+        await NewProcessor().DrainHoldedOutboxAsync(10);
 
         await _holded.Received(1).EnsurePurchaseDocumentApprovedAsync("doc-A", Arg.Any<CancellationToken>());
         await _holded.DidNotReceive().EnsurePurchaseDocumentApprovedAsync("doc-B", Arg.Any<CancellationToken>());
-        (await _repo.GetByIdAsync(_reportId, ct))!.Lines.Single().HoldedDocId.Should().Be("doc-A");
-        (await _repo.GetUnprocessedOutboxAsync(Now + Duration.FromDays(1), 10, ct)).Should().BeEmpty();
+        (await _repo.GetByIdAsync(_reportId))!.Lines.Single().HoldedDocId.Should().Be("doc-A");
+        (await _repo.GetUnprocessedOutboxAsync(Now + Duration.FromDays(1), 10)).Should().BeEmpty();
         await _audit.Received(1).LogAsync(
             ExpensesAuditActions.ExpenseHoldedPushed, Arg.Any<string>(), _reportId,
             Arg.Is<string>(d => d.Contains("doc-A", StringComparison.Ordinal)
@@ -128,7 +125,7 @@ public class HoldedOutboxDuplicateGuardTests
     [InlineData(PublishOutcome.Accepted)]
     [InlineData(PublishOutcome.TransientFailure)]
     [InlineData(PublishOutcome.PermanentFailure)]
-    public async Task CancellationAfterVendorCreate_PreservesCompletedOrFailureState_AndStopsBeforeNextEvent(PublishOutcome outcome)
+    public async Task Drain_CancelledAfterVendorCreate_KeepsStateThenStops(PublishOutcome outcome)
     {
         using var cancellation = new CancellationTokenSource();
         var ct = cancellation.Token;
@@ -157,7 +154,7 @@ public class HoldedOutboxDuplicateGuardTests
                 EventType = HoldedExpenseOutboxEventType.CreateIncomingDoc,
                 OccurredAt = Now + Duration.FromSeconds(1),
             });
-            await ctx.SaveChangesAsync(TestContext.Current.CancellationToken);
+            await ctx.SaveChangesAsync();
         }
 
         _holded.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())

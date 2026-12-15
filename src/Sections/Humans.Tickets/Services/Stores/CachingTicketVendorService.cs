@@ -6,11 +6,8 @@ using NodaTime;
 
 namespace Humans.Tickets.Services.Stores;
 
-/// <summary>
-/// Caches only <see cref="GetEventSummaryAsync"/>. An order pull for an event evicts that event's summary, so it is
-/// never older than the orders the sync last pulled.
-/// </summary>
-internal sealed class CachingTicketVendorService : ITicketVendorService, ITicketVendorMirror
+/// <summary>Caches the event summary for 15 minutes per event.</summary>
+internal sealed class CachingTicketVendorService : ITicketVendorService
 {
     private static readonly Duration EventSummaryCacheTtl = Duration.FromMinutes(15);
 
@@ -38,50 +35,15 @@ internal sealed class CachingTicketVendorService : ITicketVendorService, ITicket
             $"Vendor event summary load for '{eventId}' returned no result.");
     }
 
-    public async Task<IReadOnlyList<VendorOrderDto>> GetOrdersAsync(
-        Instant? since, string eventId, CancellationToken ct = default)
-    {
-        var orders = await WithInnerAsync(inner => inner.GetOrdersAsync(since, eventId, ct));
-        _eventSummaries.DeleteKey(eventId);
-        return orders;
-    }
-
-    public Task<IReadOnlyList<VendorTicketDto>> GetIssuedTicketsAsync(
-        Instant? since, string eventId, CancellationToken ct = default) =>
-        WithInnerAsync(inner => inner.GetIssuedTicketsAsync(since, eventId, ct));
-
-    public Task<IReadOnlyList<VendorCheckInDto>> GetCheckInsAsync(
-        Instant? since, string eventId, CancellationToken ct = default) =>
-        WithInnerAsync(inner => inner.GetCheckInsAsync(since, eventId, ct));
-
     public Task<IReadOnlyList<string>> GenerateDiscountCodesAsync(
         DiscountCodeSpec spec, CancellationToken ct = default) =>
         WithInnerAsync(inner => inner.GenerateDiscountCodesAsync(spec, ct));
-
-    public Task<VoidIssuedTicketResult> VoidIssuedTicketAsync(
-        string vendorTicketId, bool voidToHold, CancellationToken ct = default) =>
-        WithInnerAsync(inner => inner.VoidIssuedTicketAsync(vendorTicketId, voidToHold, ct));
-
-    public Task<VendorTicketDto> IssueTicketAsync(
-        IssueTicketRequest request, CancellationToken ct = default) =>
-        WithInnerAsync(inner => inner.IssueTicketAsync(request, ct));
-
-    public Task CreateCheckInAsync(
-        string vendorTicketId, Instant occurredAt, CancellationToken ct = default) =>
-        WithInnerAsync(inner => inner.CreateCheckInAsync(vendorTicketId, occurredAt, ct));
 
     private async Task<TResult> WithInnerAsync<TResult>(Func<ITicketVendorService, Task<TResult>> action)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var inner = scope.ServiceProvider.GetRequiredKeyedService<ITicketVendorService>(TicketVendorServiceKeys.InnerServiceKey);
         return await action(inner);
-    }
-
-    private async Task WithInnerAsync(Func<ITicketVendorService, Task> action)
-    {
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var inner = scope.ServiceProvider.GetRequiredKeyedService<ITicketVendorService>(TicketVendorServiceKeys.InnerServiceKey);
-        await action(inner);
     }
 
     private sealed class EventSummaryCache(

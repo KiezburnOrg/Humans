@@ -1,5 +1,4 @@
 using Humans.Events.Domain;
-using System.Globalization;
 using System.Net;
 using Humans.Base.Extensions;
 using Humans.Email.Contracts;
@@ -14,8 +13,6 @@ internal sealed class EventsEmails(
 {
     public EmailMessage EventLifecycle(Guid userId, EventLifecycleNotification request, string userEmail)
     {
-        ArgumentNullException.ThrowIfNull(request);
-
         using (new CultureScope(request.Culture, logger))
         {
             var key = request.NewStatus switch
@@ -28,15 +25,13 @@ internal sealed class EventsEmails(
                     $"EventLifecycleNotification does not support status {request.NewStatus}")
             };
 
-            var body = localizer[key + "_Body", Encode(request.UserName),
-                Encode(request.EventTitle),
-                Encode(request.Reason ?? string.Empty),
-                Encode(request.ActionUrl ?? string.Empty)];
+            var body = localizer[key + "_Body", WebUtility.HtmlEncode(request.UserName),
+                WebUtility.HtmlEncode(request.EventTitle),
+                WebUtility.HtmlEncode(request.Reason ?? string.Empty),
+                WebUtility.HtmlEncode(request.ActionUrl ?? string.Empty)];
 
             return new EmailMessage(
                 userEmail, request.UserName, userId, localizer[key + "_Subject"].Value, body, request.TemplateName());
         }
     }
-
-    private static string Encode(string text) => WebUtility.HtmlEncode(text);
 }

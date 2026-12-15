@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Auth.Contracts;
 using Humans.Users.Contracts;
 using NodaTime;
@@ -15,7 +15,10 @@ internal sealed class FakeUserDirectory : IUserService
         var id = Guid.NewGuid();
         _byId[id] = UserInfoFixtures.FromUser(new User
         {
-            Id = id, FirstName = firstName, LastName = lastName, PreferredLanguage = "en",
+            Id = id,
+            FirstName = firstName,
+            LastName = lastName,
+            PreferredLanguage = "en",
         });
         return id;
     }
@@ -46,13 +49,19 @@ internal sealed class FakeUserDirectory : IUserService
         throw new NotSupportedException();
 }
 
-/// <summary>Board membership from a set; every other role question is out of scope.</summary>
-internal sealed class FakeBoardRoles : ISystemRoleService
+/// <summary>Users Admins from a set; nobody is Admin or Board.</summary>
+internal sealed class FakeRoles : ISystemRoleService
 {
-    public HashSet<Guid> Board { get; } = [];
+    public HashSet<Guid> UsersAdmins { get; } = [];
 
     public Task<bool> IsUserBoardMemberAsync(Guid userId, CancellationToken cancellationToken = default) =>
-        Task.FromResult(Board.Contains(userId));
+        Task.FromResult(false);
+
+    public Task<bool> IsUserAdminAsync(Guid userId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    public Task<bool> HasActiveRoleAsync(Guid userId, string roleName, CancellationToken cancellationToken = default) =>
+        Task.FromResult(string.Equals(roleName, UsersRoles.UsersAdmin, StringComparison.Ordinal) && UsersAdmins.Contains(userId));
 
     public Task<(IReadOnlyList<SystemRoleSummarySnapshot> Items, int TotalCount)> GetFilteredAsync(
         string? roleFilter, bool activeOnly, int page, int pageSize, Instant now, CancellationToken ct = default) =>
@@ -61,13 +70,7 @@ internal sealed class FakeBoardRoles : ISystemRoleService
     public Task<IReadOnlyList<SystemRoleSummarySnapshot>> GetByUserIdAsync(Guid userId, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
-    public Task<bool> IsUserAdminAsync(Guid userId, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
-
     public Task<bool> IsUserTeamsAdminAsync(Guid userId, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
-
-    public Task<bool> HasActiveRoleAsync(Guid userId, string roleName, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
     public Task<bool> HasAnyActiveAssignmentAsync(Guid userId, CancellationToken cancellationToken = default) =>
@@ -88,14 +91,21 @@ internal sealed class RecordingAuditLog : IAuditLogService
 {
     public List<(string Action, Guid Subject, string Description, Guid Actor)> Entries { get; } = [];
 
-    public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-        string jobName, Guid? relatedEntityId = null, string? relatedEntityType = null) =>
+    public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description) =>
         throw new NotSupportedException();
 
-    public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-        Guid actorUserId, Guid? relatedEntityId = null, string? relatedEntityType = null)
+    public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+        Guid? targetId, string? targetType) =>
+        throw new NotSupportedException();
+
+    public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+        string jobName, Guid? targetId = null, string? targetType = null) =>
+        throw new NotSupportedException();
+
+    public Task LogAsync(AuditActionDefinition action, string subjectType, Guid subjectId, string description,
+        Guid actorUserId, Guid? targetId = null, string? targetType = null)
     {
-        Entries.Add((action.Name, entityId, description, actorUserId));
+        Entries.Add((action.Name, subjectId, description, actorUserId));
         return Task.CompletedTask;
     }
 }

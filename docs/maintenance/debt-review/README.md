@@ -1,8 +1,8 @@
 # Debt review — validate the nightly Codex PR
 
 The Codex runner (`.codex/cron/run-daily-debt.sh`) opens one PR a night on
-`codex/daily-debt/<YYYY-MM-DD>`, ~25 commits, built and tested but never reviewed.
-Green is not good: this skill decides which commits are worth keeping, repairs or
+`codex/daily-debt/<YYYY-MM-DD>`, built and tested but never reviewed.
+Green is not good, and correct is not enough: this skill decides which commits are worth keeping, repairs or
 reverts the rest, deals with the bot findings, and gets the PR mergeable for Peter.
 Peter merges. Never merge, never force-push, never rewrite the branch's history.
 
@@ -45,8 +45,28 @@ commit shas, their PR-body lines, and this brief:
 > actually fixed; no other section's tables; no new public surface without a defensible
 > reason; user-facing strings in all supported cultures with section-prefixed keys; invariant
 > doc updated for behaviour changes; tests not weakened; no dead code left behind
-> (orphaned constants, unused overloads); not bookkeeping dressed as a fix. Default to
-> GOOD for a plain, correct change — style is not a defect. Return a table
+> (orphaned constants, unused overloads); not bookkeeping dressed as a fix.
+> Then ask whether it was **worth making**. REVERT, even when correct:
+> - a guard for a state nothing in the app produces, or a re-check of what the base
+>   controller already refuses ([`no-invented-validation`](../../../memory/code/no-invented-validation.md));
+> - code that keeps something working despite a malformed admin setting;
+> - tests that only pin wiring, such as cancelling a read to prove the token reaches it
+>   ([`cancellation-token-propagation`](../../../memory/architecture/cancellation-token-propagation.md));
+> - a commit that closes no ledger row and answers no rung's Finds, unless it fixes a bug
+>   a member or admin could actually hit (say how);
+> - a rung-12 discovery fix whose `Scenario:` line is missing or isn't something a member
+>   or admin actually runs into;
+> - a rung-13 removal that adds more lines than it removes, changes behaviour, or removes
+>   something a person uses, a GDPR path, an audit entry or an authorization check;
+> - a rung-14 commit (a `Score:` line) that games the score instead of removing the smell it
+>   names (`.codex/prompts/debt-ladder.md`, rung 14, lists the shapes): read the changed
+>   symbols and ask which branching, coupling, flag or duplication is actually gone. The same
+>   branches in another syntax is a REVERT. So is one that would not be worth making with
+>   reforge switched off, splits a service, or adds interface surface D1 does not pre-approve;
+> - a test that proves 2 + 2 = 4 (`.codex/prompts/daily-debt.md`, **What is worth a commit**,
+>   lists the made-up shapes from past nights).
+> A commit that closes a ledger row, plainly and correctly, is GOOD; style is not a
+> defect. Return a table
 > `sha | claim | verdict | reason (≤20 words) | repair (if REPAIR)` and nothing else.
 
 **Production readings — verify, never trust.** For every commit that retires a data
@@ -54,6 +74,8 @@ migration (deletes a registration, its legacy fallback or its obsolete fields), 
 `https://humans.nobodies.team/api/data-migrations` yourself and quote the live reading in the
 §5 report. A key that is missing or reads anything but `"pending":0,"done":true` makes that
 commit a REVERT. Codex's quoted reading is a claim, not evidence.
+
+That reading covers one deployment. Apply [Other deployments](../../architecture/database-changes.md#other-deployments) before keeping a retirement. Retain code migrations and their inputs until checkpoint support exists. Verify a retired handover stays registered with prerequisites and `Before`. Require evidence that a lagging deployment copies first and a failed copy halts the chain. Hold and report any gap.
 
 Every retirement you keep leaves storage to drop. File **one `db:Destructive` issue per
 debt PR** on `peterdrier/Humans`. It names the debt PR (squash merges change the sha, so name
@@ -77,6 +99,17 @@ Check that the run worked already-found rows before new finds, and that each row
 says why it could not be fixed tonight — if you can fix one here, do. A row that was only
 reworded or moved is not a close.
 
+**Score claims.** The runner prints `## Surface score`, measured by the wrapper from the same
+base: start → end total, target hit or missed, reforge's verdict, the rules that moved, any
+suspicious improvement reforge flagged, and how many commits carry a `Score:` line. A missed
+target is not a defect: never add score work in review to reach it. The section is evidence
+about the night as a whole and nothing finer: a ledger fix may fairly raise the score, and one
+commit can hide another's bad trade. So a `traded` or `regressed` verdict, or a suspicious
+improvement, is a reason to read every `Score:` commit closely, not a verdict on any one of
+them. Each `Score:` commit is judged on its own diff under §2; its point claim is Codex's.
+More than six `Score:` commits, or a `## Surface score` that says `Not measured` beside
+`Score:` commits, means the rung ran outside its limits: say so in the report.
+
 **Re-check Needs-Peter rows, then elevate.** Codex's **Needs Peter** list is a claim, not
 a verdict — something Codex couldn't fix may be fixable here. Take the list in order and
 verify each row against the code. Apply [`debt-sweep-standing-policy`](../../../memory/process/debt-sweep-standing-policy.md)
@@ -91,7 +124,7 @@ never because the fix looked hard:
 - **Truly needs Peter** → write it in D3 format, answerable cold (what the code does today,
   what would change, why it matters, a yes/no proposal with a concrete signature — never the
   row id alone); search for an existing issue first (cite it instead of filing),
-  file the rest, and delete each elevated row in the round-1 commit with the issue in the
+  file the rest with the `question` label (`memory/process/questions-for-peter.md`), and delete each elevated row in the round-1 commit with the issue in the
   commit message. **At most three new issues per review, follow-ups below included** —
 everything past the cap stays in the ledger for a later night. Never bulk-file.
 
@@ -126,9 +159,21 @@ Push, then reply in every thread with its verdict and the sha, react, resolve (m
 
 ## 5. Report on the PR
 
-One PR comment, starting `## Debt review`:
+One PR comment. Start with these three literal lines, replacing the placeholder with the full
+lowercase SHA you reviewed after any fixes and choosing one recommendation.
 
-- right under the heading, a link back to this run so Peter can find it later: the session
+```text
+## Debt review
+Reviewed-Head = <40 lowercase hex digits>
+Recommendation = hold
+```
+
+Use `merge` for an unconditional recommendation, `hold` for further rounds or a close
+recommendation, and `unknown` for incomplete evidence. Never repeat the fields in the
+body. Only the latest owner report for the current head can support a trial yes. A new
+head needs fresh review. The label is informational.
+
+- immediately after this block, a link back to this run so Peter can find it later: the session
   (`https://claude.ai/code/<session id>`, the `Claude-Session` value) and, when the run is a
   project thread, that thread's link. Every later round's comment carries the same line.
 - the commit verdict table (all commits, one row each)
@@ -136,20 +181,22 @@ One PR comment, starting `## Debt review`:
 - the /fix triage table
 - issues filed, owner-qualified, and the rows they replaced; the `db:Destructive` issue each kept retirement went to
 - the ledger line: open rows before → after this review
-- `Rounds spent: 1 of 3` and the pushed sha
-- a one-line recommendation: **merge**, **merge after steward rounds**, or **close**
-  (more than half the substantive commits reverted)
+- the score line from the runner's `## Surface score`, and any `Score:` commit reverted
+- `Rounds spent: 1 of 3` and the pushed SHA
+- explain the disposition, including remaining steward rounds or the recommendation
+  to close when more than half the substantive commits were reverted
 
 ## 6. Open the drop PRs that are due
 
 The queue is the open `db:Destructive` issues on `peterdrier/Humans` that came from §2, from
-any night. An issue is **due** when the debt PR it names is merged and that merge is running
-on production. Read `commit` from `https://humans.nobodies.team/api/version`, fetch
-`https://github.com/nobodies-collective/Humans.git main`, take the PR's `merge_commit_sha`, and
-check `git merge-base --is-ancestor <merge sha> <prod commit>`. An unmerged PR means the issue
-isn't due. Skip an issue that isn't due, or
-that already has an open PR, and list it in the summary. Open nothing while
-[`event-deploy-freeze`](../../../memory/process/event-deploy-freeze.md) applies.
+any night. An issue is **due** only after the named retirement merged and its change is running
+on production. Record the retirement PR, promoted range, full build revision, immutable image
+identity and which deployment serves it. Compare the retirement diff to that revision and
+check it still holds. A short `/api/version` value, an ancestor alone or a reused tag cannot
+prove this, especially across a rebased promotion or revert. If the mapping is incomplete,
+list the issue as unverified. Skip unmerged, unverified and already open work. Report each
+skip. Open nothing while [`event-deploy-freeze`](../../../memory/process/event-deploy-freeze.md)
+applies. Recheck section 2's upgrade evidence, the approval scope and the separate human merge.
 
 Open **at most one drop PR a night**, for the oldest due issue, following the standing-approval
 path in [`destructive-drops-need-approval`](../../../memory/architecture/destructive-drops-need-approval.md):
@@ -167,7 +214,7 @@ path in [`destructive-drops-need-approval`](../../../memory/architecture/destruc
 **The PR has to say it is dangerous**, in the title, the label and the body's first lines:
 
 - Title: `⚠️ DESTRUCTIVE: drop <objects> (<context>)`. Label: `db:Destructive`. Open it ready
-  for review, with `Closes #<issue>` in the body.
+  for review, with `Closes peterdrier/Humans#<issue>` in the body for a complete resolution.
 - The body opens with this block, ahead of everything else:
 
   > [!CAUTION]
@@ -195,3 +242,7 @@ when the PR is merged or closed, `unsubscribe_pr_activity` and stop.
 Summary: PR URL, verdict counts (good / repaired / reverted), findings
 fixed / declined / filed, issues filed, pushed sha, and the drop PR opened (⚠️, with its URL)
 or why none was due.
+
+## 8. Update your row
+
+Update your row in `docs/architecture/maintenance-log.md` (Last Run, Next Due, one-line note), in the §4 commit.

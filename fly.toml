@@ -1,4 +1,4 @@
-# Kiez Burn's Humans on Fly.io. One machine (Hangfire jobs and uploads on a volume assume a single
+# Kiez Burn's Humans on Fly.io. One machine (in-process jobs and uploads on a volume assume a single
 # instance) plus a Postgres database reached through the connection-string secret below.
 #
 # Secrets (fly secrets set):
@@ -46,8 +46,6 @@ primary_region = "fra"
   CommunityFaq__Branch = "kiezburn"
   # No commit-hash tooltip on the logo for Admins; /api/version still names the build.
   Branding__ShowBuildHash = "false"
-  # Preview only: enables the admin-only /demo/seed page. Remove when the database is dropped for real use.
-  DemoSeed__Enabled = "true"
 
 [http_service]
   internal_port = 8080

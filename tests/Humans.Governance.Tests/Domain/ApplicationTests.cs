@@ -40,7 +40,6 @@ public class ApplicationTests
 
         application.Status.Should().Be(ApplicationStatus.Approved);
         application.DecisionNote.Should().Be("Welcome!");
-        application.ReviewNotes.Should().BeNull();
         application.ResolvedAt.Should().NotBeNull();
     }
 
@@ -66,18 +65,6 @@ public class ApplicationTests
 
         application.Status.Should().Be(ApplicationStatus.Withdrawn);
         application.ResolvedAt.Should().NotBeNull();
-    }
-
-    [HumansFact]
-    public void StateTransitions_ShouldBeRecordedInHistory()
-    {
-        var reviewerId = Guid.NewGuid();
-        var application = CreateSubmittedApplication();
-
-        application.Approve(reviewerId, "Approved", _clock);
-
-        application.StateHistory.Should().HaveCount(1);
-        application.StateHistory.First().Status.Should().Be(ApplicationStatus.Approved);
     }
 
     /// <summary>

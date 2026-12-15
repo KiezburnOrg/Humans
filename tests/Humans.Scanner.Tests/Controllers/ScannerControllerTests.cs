@@ -59,7 +59,6 @@ public class ScannerControllerTests
     private static TicketAttendeeInfo Attendee(
         Guid? matchedUserId = null, TicketAttendeeStatus status = TicketAttendeeStatus.Valid) => new(
         Id: Guid.NewGuid(),
-        VendorTicketId: "vt-1",
         AttendeeName: "Ada Lovelace",
         AttendeeEmail: "ada@example.com",
         TicketTypeName: "General Admission",
@@ -108,7 +107,7 @@ public class ScannerControllerTests
         var tickets = TicketsWithAttendee(Attendee());
         var ctrl = NewController(tickets);
 
-        var result = await ctrl.Card("xyz34Qy5", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("xyz34Qy5");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -127,7 +126,6 @@ public class ScannerControllerTests
         var transferredAt = Instant.FromUtc(2026, 6, 5, 9, 0);
         var attendee = new TicketAttendeeInfo(
             Id: Guid.NewGuid(),
-            VendorTicketId: "vt-void",
             AttendeeName: "Old Owner",
             AttendeeEmail: "old@example.com",
             TicketTypeName: "General Admission",
@@ -139,7 +137,7 @@ public class ScannerControllerTests
         var tickets = TicketsWithAttendee(attendee);
         var ctrl = NewController(tickets);
 
-        var result = await ctrl.Card("vb1", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("vb1");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -154,7 +152,7 @@ public class ScannerControllerTests
         var tickets = TicketsWithAttendee(Attendee());
         var ctrl = NewController(tickets);
 
-        var result = await ctrl.Card("nope-0000", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("nope-0000");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -169,7 +167,7 @@ public class ScannerControllerTests
         var tickets = TicketsWithAttendee(Attendee(), isCurrentEvent: false);
         var ctrl = NewController(tickets);
 
-        var result = await ctrl.Card("xyz34Qy5", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("xyz34Qy5");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -185,7 +183,7 @@ public class ScannerControllerTests
     {
         var ctrl = NewController(TicketsWithAttendee(Attendee()));
 
-        var result = await ctrl.Card(barcode!, TestContext.Current.CancellationToken);
+        var result = await ctrl.Card(barcode);
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -206,7 +204,7 @@ public class ScannerControllerTests
             });
         var ctrl = NewController(TicketsWithAttendee(Attendee(userId)), events: events);
 
-        var result = await ctrl.Card("xyz34Qy5", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("xyz34Qy5");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -223,7 +221,7 @@ public class ScannerControllerTests
         var consents = Substitute.For<IConsentService>();
         var ctrl = NewController(tickets, earlyEntry: earlyEntry, consents: consents);
 
-        var result = await ctrl.Card("xyz34Qy5", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("xyz34Qy5");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -253,14 +251,15 @@ public class ScannerControllerTests
             .Returns(new[] { "Privacy Policy", "Liability Waiver" });
 
         var burnSettings = Substitute.For<ISettingsService>();
-        burnSettings.GetActiveEventSettings().Returns(ActiveBurn());
+        var burn = ActiveBurn();
+        burnSettings.GetActiveEventSettings().Returns(burn);
 
         tickets.GetParticipationsAsync(userId, Arg.Any<CancellationToken>()).Returns(
         [
-            // Prior year's check-in must not leak into the current card.
-            new EventParticipationInfo(userId, 2025, ParticipationStatus.Attended, ParticipationSource.TicketSync,
+            // A prior event's check-in must not leak into the current card.
+            new EventParticipationInfo(userId, Guid.NewGuid(), 2025, ParticipationStatus.Attended, ParticipationSource.TicketSync,
                 null, Instant.FromUtc(2025, 6, 18, 9, 0)),
-            new EventParticipationInfo(userId, 2026, ParticipationStatus.Attended, ParticipationSource.TicketSync,
+            new EventParticipationInfo(userId, burn.Id, 2026, ParticipationStatus.Attended, ParticipationSource.TicketSync,
                 null, checkedInAt),
         ]);
 
@@ -289,7 +288,7 @@ public class ScannerControllerTests
 
         var ctrl = NewController(tickets, earlyEntry, consents, calendarFeed, events, burnSettings);
 
-        var result = await ctrl.Card("xyz34Qy5", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("xyz34Qy5");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;
@@ -322,7 +321,7 @@ public class ScannerControllerTests
 
         var ctrl = NewController(tickets, consents: consents);
 
-        var result = await ctrl.Card("xyz34Qy5", TestContext.Current.CancellationToken);
+        var result = await ctrl.Card("xyz34Qy5");
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ScannerTicketCardViewModel>().Subject;

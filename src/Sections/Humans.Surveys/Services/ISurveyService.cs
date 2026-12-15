@@ -6,7 +6,7 @@ using NodaTime;
 
 namespace Humans.Surveys.Services;
 
-/// <summary>Authoring, approval, opening and closing, invitations and the admin lists.</summary>
+/// <summary>Authoring, approval, opening and closing, and the admin lists.</summary>
 internal interface ISurveyService : IApplicationService
 {
     Task<SurveyDetail?> GetForEditAsync(Guid surveyId, CancellationToken ct = default);
@@ -15,13 +15,17 @@ internal interface ISurveyService : IApplicationService
     Task<bool> HasSavedAnswersAsync(Guid surveyId, CancellationToken ct = default);
 
     /// <summary>Creates a Draft survey from the builder input; returns its id or an expected validation refusal.</summary>
-    Task<SurveySaveResult> CreateAsync(SurveyEditInput input, Guid actorUserId, CancellationToken ct = default);
+    Task<SurveySaveResult> CreateAsync(SurveyEditInput input, CancellationToken ct = default);
 
     /// <summary>
     /// Replaces a survey's editable graph (questions/options reconciled by id), or returns an expected refusal. Validates branching.
-    /// Surveys Admin/Admin may edit any survey; anyone else may edit only one they authored.
+    /// Surveys Admin/Admin may edit any survey; anyone else may edit only one they run (see
+    /// <see cref="SubmitForApprovalAsync"/>). Moving a survey to a work group needs that group's run permission;
+    /// taking it out of a group is Surveys Admin/Admin only. Sharing results changes only while Draft. <paramref name="changeSource"/>,
+    /// when set, opens the audit entry, e.g. to say the change came from the wording check.
     /// </summary>
-    Task<SurveySaveResult> UpdateAsync(Guid surveyId, SurveyEditInput input, SurveyViewer viewer, CancellationToken ct = default);
+    Task<SurveySaveResult> UpdateAsync(
+        Guid surveyId, SurveyEditInput input, CancellationToken ct = default, string? changeSource = null);
 
     /// <summary>
     /// Machine-translates the survey's authored content (title, intro, thank-you, invitation copy,
@@ -30,34 +34,64 @@ internal interface ISurveyService : IApplicationService
     /// filled; 0 means nothing was missing.
     /// </summary>
     Task<int> PreFillTranslationsAsync(
-        Guid surveyId, IReadOnlyList<string> targetCultures, SurveyViewer viewer, CancellationToken ct = default);
+        Guid surveyId, IReadOnlyList<string> targetCultures, CancellationToken ct = default);
 
-    /// <summary>Transitions Draft → Open.</summary>
-    Task<SurveyReviewResult> OpenAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default);
+    /// <summary>
+    /// Saves one language's translations, keyed by <see cref="SurveyText.Key"/>. A blank entry removes that
+    /// translation, so the field falls back to the default language; keys not posted are left alone.
+    /// </summary>
+    Task<SurveySaveResult> SaveTranslationsAsync(
+        Guid surveyId, string culture, IReadOnlyDictionary<string, string> texts,
+        CancellationToken ct = default);
 
-    /// <summary>Transitions Open → Closed.</summary>
-    Task<SurveyReviewResult> CloseAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default);
+    /// <summary>
+    /// Opens a Draft or Closed survey (a closed Asociado vote cannot reopen); refuses PendingApproval, which only
+    /// approval opens. Reopening clears an end date that has passed.
+    /// </summary>
+    Task<SurveyReviewResult> OpenAsync(Guid surveyId, CancellationToken ct = default);
 
-    /// <summary>Survey list scoped to the viewer: Surveys Admin, Board and Admin see every survey; anyone else sees only their own.</summary>
-    Task<IReadOnlyList<SurveyAdminSummary>> GetAdminSummariesAsync(SurveyViewer viewer, CancellationToken ct = default);
+    /// <summary>Closes a Draft or Open survey by setting its end date to now; refuses PendingApproval.</summary>
+    Task<SurveyReviewResult> CloseAsync(Guid surveyId, CancellationToken ct = default);
 
-    /// <summary>Surveys awaiting Surveys Admin approval, oldest submission first, with the author's display name.</summary>
+    /// <summary>
+    /// Survey list scoped to the viewer: Surveys Admin, Board and Admin see every survey; anyone else sees the surveys
+    /// they made for no group, the surveys of the work groups they are in, and closed surveys that share their results.
+    /// </summary>
+    Task<IReadOnlyList<SurveyAdminSummary>> GetAdminSummariesAsync(CancellationToken ct = default);
+
+    /// <summary>Surveys awaiting Surveys Admin approval, as author id and submission time; the caller sorts and resolves names.</summary>
     Task<IReadOnlyList<SurveyPendingApprovalItem>> GetPendingApprovalQueueAsync(CancellationToken ct = default);
 
-    /// <summary>Transitions Draft → PendingApproval. Author-only — enforced here as the state machine's source of truth.</summary>
-    Task<SurveySubmitResult> SubmitForApprovalAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default);
+    /// <summary>
+    /// The work groups the caller may make surveys for, by name, plus <paramref name="current"/> when
+    /// the survey already belongs to a group outside that list.
+    /// </summary>
+    Task<IReadOnlyList<SurveyMadeForChoice>> GetMadeForChoicesAsync(Guid? current, CancellationToken ct = default);
+
+    /// <summary>
+    /// Transitions Draft → PendingApproval. Only the people running the survey may: its group's members, or its maker when it
+    /// was made for no group. Enforced here as the state machine's source of truth.
+    /// </summary>
+    Task<SurveySubmitResult> SubmitForApprovalAsync(Guid surveyId, CancellationToken ct = default);
 
     /// <summary>Transitions PendingApproval → Open and sends the invitation wave in the same step. Surveys Admin/Admin only, enforced here.</summary>
-    Task<SurveyReviewResult> ApproveAsync(Guid surveyId, SurveyViewer viewer, CancellationToken ct = default);
+    Task<SurveyReviewResult> ApproveAsync(Guid surveyId, CancellationToken ct = default);
 
     /// <summary>Transitions PendingApproval → Draft, recording the reviewer's note. Surveys Admin/Admin only, enforced here.</summary>
-    Task<SurveyReviewResult> RejectAsync(Guid surveyId, SurveyViewer viewer, string note, CancellationToken ct = default);
+    Task<SurveyReviewResult> RejectAsync(Guid surveyId, string note, CancellationToken ct = default);
 
     /// <summary>The current Human's official entry link for an Open survey: their unspent invitation, or the public slug fallback.</summary>
     Task<SurveyOfficialLink?> GetOfficialLinkAsync(
         Guid surveyId,
         Guid userId,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Answerable surveys the Human has an incomplete invitation or public-link participation for, each
+    /// with their entry link and the title in <paramref name="culture"/>.
+    /// </summary>
+    Task<IReadOnlyList<SurveyToAnswer>> GetUnansweredAsync(
+        Guid userId, string culture, CancellationToken ct = default);
 
     /// <summary>
     /// Strikes ranked options from the count of a Closed survey. Rewrites no stored ballot;
@@ -67,7 +101,6 @@ internal interface ISurveyService : IApplicationService
         Guid surveyId,
         Guid questionId,
         IReadOnlyList<string> unavailableValues,
-        SurveyViewer viewer,
         CancellationToken ct = default);
 }
 
@@ -91,7 +124,7 @@ internal interface ISurveyInvitations : IApplicationService
     /// (idempotent — already-invited users are skipped, sends never revoke), and queues each email.
     /// Returns a refusal before writes unless the survey is Open with a valid audience.
     /// </summary>
-    Task<SendResult> SendInvitesAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default);
+    Task<SendResult> SendInvitesAsync(Guid surveyId, CancellationToken ct = default);
 
     /// <summary>Per-invite delivery/participation status for the admin Send page, with display names stitched in. Unsorted — caller sorts.</summary>
     Task<IReadOnlyList<SurveyInviteStatus>> GetInviteStatusesAsync(Guid surveyId, CancellationToken ct = default);
@@ -107,20 +140,17 @@ internal interface ISurveyResponses : IApplicationService
     Task<SurveyAnswerLink> ResolveAnswerContextAsync(string token, CancellationToken ct = default);
 
     /// <summary>
-    /// Creates (or, idempotently, returns the existing) Identified in-progress draft response for the
-    /// Human. Identified is the only resumable tier. The participation id may name an emailed invitation
-    /// or an unsent public-link ledger row. Returns the draft response id.
+    /// Starts an invited respondent from the intro: marks the invitation <c>Started</c> and, for Identified,
+    /// creates (or, idempotently, returns the existing) in-progress draft. Identified is the only resumable
+    /// tier. Returns the draft response id, or null for the other tiers.
     /// </summary>
-    Task<Guid> StartIdentifiedDraftAsync(
+    Task<Guid?> StartInvitedAsync(
         Guid surveyId,
-        Guid participationId,
+        Guid invitationId,
         Guid userId,
-        SurveyInputMethod inputMethod,
+        ResponseAnonymity anonymity,
         string culture,
         CancellationToken ct = default);
-
-    /// <summary>Marks the invitation's funnel <c>Started</c> flag (set on the first advance past the intro). No-op if the invitation is gone.</summary>
-    Task MarkInvitationStartedAsync(Guid invitationId, CancellationToken ct = default);
 
     /// <summary>
     /// Resolves a shareable slug into the answering context (survey id + reused definition) and the
@@ -135,19 +165,17 @@ internal interface ISurveyResponses : IApplicationService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Gets or creates the logged-in Human's per-survey participation ledger for a public-link
-    /// Identified/CompletionTracked start. Returns null when that participation is already complete.
-    /// Identified additionally creates/resumes its draft.
+    /// Starts a public-link respondent from the intro and counts the start on the survey. Identified and
+    /// CompletionTracked need the logged-in <paramref name="userId"/>: they get or create the Human's
+    /// per-survey participation ledger, and Identified also creates/resumes its draft. Returns null, counting
+    /// nothing, when that participation is already complete.
     /// </summary>
-    Task<SurveyPublicStart?> StartPublicTrackedResponseAsync(
+    Task<SurveyPublicStart?> StartPublicAsync(
         Guid surveyId,
-        Guid userId,
+        Guid? userId,
         ResponseAnonymity anonymity,
         string culture,
         CancellationToken ct = default);
-
-    /// <summary>Increments the survey's public-path <c>Started</c> funnel counter (slug path has no per-person anchor). No-op if the survey is gone.</summary>
-    Task IncrementPublicStartedAsync(Guid surveyId, CancellationToken ct = default);
 
     /// <summary>
     /// Replaces the answers on an in-progress Identified draft (per-page autosave), together with the
@@ -161,12 +189,14 @@ internal interface ISurveyResponses : IApplicationService
         string culture,
         CancellationToken ct = default);
 
+    /// <summary>Rechecks response access and resolves the visible page graph without writing response data.</summary>
+    Task<SurveyWizardContext> GetWizardContextAsync(SurveyWizardState state, CancellationToken ct = default);
+
     /// <summary>
     /// Advances the answering wizard one step from a posted page: captures the page's visible answers
-    /// into <paramref name="state"/>, fires the path-specific first-advance funnel side effect,
-    /// autosaves Identified drafts, validates required-visible questions, then navigates
+    /// into <paramref name="state"/>, autosaves Identified drafts, validates required-visible questions, then navigates
     /// back/next — or submits when no visible page remains. Mutates <paramref name="state"/>
-    /// (answers, <c>CurrentPage</c>, <c>Started</c>); the caller persists it per the outcome.
+    /// (answers, <c>CurrentPage</c>); the caller persists it per the outcome.
     /// </summary>
     Task<SurveyWizardAdvanceResult> AdvanceWizardAsync(
         SurveyWizardState state, int page, bool back, IReadOnlyList<SurveyAnswerInput> postedAnswers,
@@ -184,9 +214,17 @@ internal interface ISurveyResults : ISurveyAnalysisRead
         Guid surveyId,
         SurveyResultsScope scope,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// The results a closed survey shares with the app: counts and averages only, with no written answers, comments,
+    /// respondents or ballots. Null unless the survey exists, is closed and shares its results.
+    /// </summary>
+    Task<SurveyScopedResults?> GetSharedResultsAsync(Guid surveyId, CancellationToken ct = default);
 }
 
 internal sealed record SurveyOfficialLink(string? InvitationToken, string? PublicSlug);
+
+internal sealed record SurveyToAnswer(Guid SurveyId, string Title, SurveyOfficialLink Link);
 
 internal sealed record SurveyScopedResults(
     SurveyResultsView Results,
@@ -195,7 +233,8 @@ internal sealed record SurveyScopedResults(
     bool IsEmbargoed = false,
     IReadOnlyDictionary<Guid, RankedQuestionResult>? RankedQuestions = null,
     bool IsAsociadoVote = false,
-    IReadOnlyList<UnattributedBallotDetail>? UnattributedBallots = null);
+    IReadOnlyList<UnattributedBallotDetail>? UnattributedBallots = null,
+    bool IsShared = false);
 
 /// <summary>
 /// One ballot whose answers may be inspected after an Asociado vote closes, without exposing
@@ -239,11 +278,10 @@ internal sealed record SurveyDetail(
     string? RejectionNote = null);
 
 /// <summary>
-/// The current viewer for author-scoped survey visibility: Surveys Admin, Board and Admin see every survey; only
-/// Surveys Admin and Admin change surveys they did not author.
+/// One row of the survey list. <see cref="Status"/> is the effective status (a passed end date reads Closed).
+/// <see cref="CanRun"/> and <see cref="CanReadResults"/> are the viewer's own rights on the row; <see cref="MadeFor"/>
+/// is the work group's name, or null for a survey made for no group.
 /// </summary>
-internal readonly record struct SurveyViewer(Guid UserId, bool SeesEverySurvey, bool ManagesEverySurvey);
-
 internal sealed record SurveyAdminSummary(
     Guid Id,
     string Title,
@@ -251,7 +289,16 @@ internal sealed record SurveyAdminSummary(
     int InvitedCount,
     int ResponseCount,
     Guid CreatedByUserId,
-    string? RejectionNote);
+    string? RejectionNote,
+    bool AllowAnonymous,
+    string? PublicSlug,
+    string? MadeFor = null,
+    bool CanRun = false,
+    bool CanReadResults = false,
+    bool ShareResults = false);
+
+/// <summary>A work group the builder's "Made for" picker offers.</summary>
+internal sealed record SurveyMadeForChoice(Guid Id, string Name);
 
 internal sealed record SurveyPendingApprovalItem(
     Guid Id,
@@ -275,7 +322,9 @@ internal sealed record SurveyEditInput(
     Instant? AudienceLoggedInSince,
     string? PublicSlug,
     IReadOnlyList<QuestionInput> Questions,
-    bool IsAsociadoVote = false);
+    bool IsAsociadoVote = false,
+    Guid? MadeForId = null,
+    bool ShareResults = false);
 
 internal sealed record QuestionInput(
     Guid? Id,
@@ -365,7 +414,8 @@ internal sealed record SurveyAnswerLink(SurveyAnswerContext? Context, SurveyLink
 /// Everything the wizard entry needs for one invited person: the survey definition (reused
 /// <see cref="SurveyDetail"/>), the invitee identity from the token's invitation, and any resumable
 /// Identified draft. <see cref="DraftResponseId"/> is that in-progress Identified response, when one
-/// response already exists for this invitee.
+/// response already exists for this invitee. A null <see cref="FixedAnonymity"/> leaves the representation
+/// to the respondent; otherwise the service has selected the only permitted tier.
 /// </summary>
 internal sealed record SurveyAnswerContext(
     Guid SurveyId,
@@ -374,19 +424,43 @@ internal sealed record SurveyAnswerContext(
     SurveyDetail Definition,
     IReadOnlyList<SurveyDraftAnswer> DraftAnswers,
     Guid? DraftResponseId,
-    bool IsEligible = true)
+    bool IsEligible = true,
+    bool IsAnswerable = true,
+    ResponseAnonymity? FixedAnonymity = null)
 {
     public bool HasResumableDraft => DraftResponseId is not null;
+    public ResponseAnonymity ResumeAnonymity => FixedAnonymity ?? ResponseAnonymity.Identified;
+    public Guid? ResumeDraftResponseId => ResumeAnonymity == ResponseAnonymity.Identified ? DraftResponseId : null;
 }
 
 /// <summary>
 /// A survey resolved from its public slug: the survey id plus the reused editable definition
-/// (<see cref="SurveyDetail"/>). Representation is selected when the respondent starts.
+/// (<see cref="SurveyDetail"/>). A null <see cref="FixedAnonymity"/> requires a respondent choice at start.
 /// </summary>
 internal sealed record SurveyPublicContext(
     Guid SurveyId,
     SurveyDetail Definition,
-    SurveyPublicAccess Access = SurveyPublicAccess.Allowed);
+    SurveyPublicAccess Access = SurveyPublicAccess.Allowed,
+    bool IsAnswerable = true,
+    ResponseAnonymity? FixedAnonymity = null,
+    string IneligibleReason = "ineligible");
+
+/// <summary>Service-owned access and branching facts for rendering a wizard page.</summary>
+internal sealed record SurveyWizardContext(
+    SurveyDetail? Definition,
+    SurveyWizardOutcome? Refusal,
+    int Page,
+    IReadOnlyList<QuestionInput> Questions,
+    IReadOnlyList<int> Pages)
+{
+    public string? ClosedReason => Refusal switch
+    {
+        SurveyWizardOutcome.NotFound => "survey-removed",
+        SurveyWizardOutcome.Closed => "closed",
+        SurveyWizardOutcome.Ineligible => "ineligible-asociado",
+        _ => Questions.Count == 0 ? "empty" : null,
+    };
+}
 
 internal enum SurveyPublicAccess
 {
@@ -396,12 +470,12 @@ internal enum SurveyPublicAccess
 }
 
 /// <summary>
-/// The logged-in public-link start result. <c>ParticipationId</c> is the existing or newly-created
-/// survey/user ledger row; <c>DraftResponseId</c> is present only for Identified.
+/// A public-link start result. <c>ParticipationId</c> is the existing or newly-created survey/user ledger
+/// row, absent for Anonymous; <c>DraftResponseId</c> is present only for Identified.
 /// <c>DraftAnswers</c> restores an existing Identified public draft into the wizard session.
 /// </summary>
 internal sealed record SurveyPublicStart(
-    Guid ParticipationId,
+    Guid? ParticipationId,
     Guid? DraftResponseId,
     IReadOnlyList<SurveyDraftAnswer> DraftAnswers);
 
@@ -447,14 +521,13 @@ internal sealed record SurveyAnswerInput(
 internal sealed class SurveyWizardState
 {
     public Guid SurveyId { get; set; }
-    public Guid? InvitationId { get; set; }   // invite or tracked-public participation row (drives Completed; Started is invite-path only)
+    public Guid? InvitationId { get; set; }   // invite or tracked-public participation row (drives Completed)
     public Guid? UserId { get; set; }          // tracked respondent; the RESPONSE columns are written only for Identified (see submit)
-    public Guid? DraftResponseId { get; set; } // Identified draft only (set by StartIdentifiedDraftAsync)
+    public Guid? DraftResponseId { get; set; } // Identified draft only (set by StartInvitedAsync or StartPublicAsync)
     public ResponseAnonymity Anonymity { get; set; }
     public SurveyInputMethod InputMethod { get; set; } = SurveyInputMethod.UserSpecificLink;
     public string Culture { get; set; } = "en";
     public int CurrentPage { get; set; }
-    public bool Started { get; set; }
     public Dictionary<string, SurveyWizardAnswer> Answers { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>

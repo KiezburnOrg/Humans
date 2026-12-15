@@ -6,9 +6,7 @@
 
 # Holded (section) — Section Invariants
 
-Malformed or non-HTTP(S) API base URLs and missing or malformed API keys do not prevent client construction.
-`IsConfigured` requires a usable effective HTTP(S) base address and authorization header, so financial consumers retain their existing defer behavior for invalid configuration. Direct reads and writes fail as `HoldedPermanentException` before HTTP, retry delays or call logging when either is unusable; key refusals include no key value. The transport owns validation, including a supplied HttpClient base-address override.
-Invalid configuration never returns empty data, reports a successful write, or selects a fallback endpoint. Valid endpoints and keys retain their behavior.
+`IsConfigured` requires a usable authorization header. Missing or malformed keys retain their deferred behavior and key refusals omit credential values. Base's `ApiClientBase` applies the configured URL on first HTTP use, preserving a supplied HttpClient base-address override. URI and HTTP failures use framework behavior rather than special malformed-URL validation; construction does not parse the URL. Invalid settings never return empty data or report a successful write.
 
 ## Purpose
 
@@ -66,7 +64,7 @@ to this section too and has its own doc ([`Holded-connector.md`](Holded-connecto
 |---|---|
 | `holded_ledger_lines` | full daybook mirror, all accounts, unique `(EntryNumber, Line)` |
 | `holded_accounts` | chart-of-accounts cache with Holded's debit/credit/balance totals |
-| `holded_api_calls` | per-call metering (endpoint, status, rate-limit headers) |
+| `holded_api_calls` | per-call metering (endpoint, status, rate-limit headers); rows older than the app-wide retention period are deleted by Settings' daily retention job (`Service` is an `IRetentionPeriodContributor`) |
 | `holded_purchase_docs` | purchase-document mirror keyed on Holded's doc id: number, contact, description, Madrid date, amounts, approved (`draft == false`; absent reads as not approved), payments pending (null until re-synced, or when a draft omits it), notes, doc + line tags, first line's booked account |
 | `holded_bank_movements` | bank-feed mirror keyed on `(TreasuryAccountId, Id)`: date, `BookedAt` (`booking_date` to the second: a Stripe gateway line's only match key, with the amount), signed amount, description, status. Window replace: a sync is the truth for its date window plus any id it returned |
 | `holded_contacts` | contact mirror keyed on Holded's contact id: name, supplier account number, trade name, email, phone, mobile, IBAN, tax code, address. Full pull with replace semantics |
@@ -167,7 +165,8 @@ account-number resolution stays inside this section.
 
 Id-keyed writes for callers that already store Holded's ids, one step each:
 `CreateContactAsync` / `DeleteContactAsync` (each refreshes the contact mirror; a failed refresh is
-logged, the write stands), `CreatePurchaseDocumentAsync` (optionally with a document `number`, and per line explicit
+logged, the write stands), `UpdateContactIdentityAsync` (name and/or IBAN by read-merge-write, refusing to write unless
+the contact carries the expected creditor account, re-checked after the write; refreshes the mirror the same way), `CreatePurchaseDocumentAsync` (optionally with a document `number`, and per line explicit
 tax keys: an empty list books the line with no tax, omitted applies the contact's default), `UploadPurchaseAttachmentAsync`,
 `EnsurePurchaseDocumentApprovedAsync`, `DeletePurchaseDocumentByIdAsync`, and for sales documents
 `FindSalesDocumentsByTagAsync` (both kinds, read live: the issuance guard), `IssueSalesDocumentAsync`
@@ -201,6 +200,8 @@ it wrote.
 | Any human | None directly. |
 
 ## Invariants
+
+- A nightly purchase-document, contact or ledger phase skipped because another sync holds its gate appends `HoldedNightlySyncSkipped` to the retention-period audit log, attributed to the Holded nightly sync job. `/Holded` shows recent skips through the shared audit-log component, with phase and timestamp. The running sync retains ownership of its status row; manual requests retain their immediate toast feedback.
 
 - The Accounts controller orders PGC groups by leading digit and each group's accounts by number. Service grouping, filters and totals do not impose display order; summary counts are independent of row order.
 
@@ -261,15 +262,14 @@ it wrote.
 
 ## Triggers
 
-- `HoldedSyncJob` (nightly at 03:00, this section's `Jobs/`; scheduled by this section's `ISectionJobs`, job id `holded-sync`): `SyncPurchaseDocumentsAsync`, `SyncContactsAsync`, then `SyncLedgerAsync(full: false)`, under the `holded-api` Hangfire job lock so a long run never overlaps the next. Ordinary phase failures still allow later phases to run. A single failure propagates unchanged; multiple phase failures are reported together. Shutdown checkpoints precede each phase. Requested cancellation stops later attempts and propagates with a stack-free Warning when no earlier phase failed; otherwise the aggregate retains every earlier failure and the cancellation.
-- `HoldedMirrorCatchUp` (hosted service): at boot, with an API key and a purchase-document or contact mirror that has never synced (a fresh deployment), enqueues one `HoldedSyncJob` instead of leaving Finance's actuals empty until 03:00. Catch-up read or enqueue failures log a warning and let the app boot; scheduled and manual sync remain available. Requested startup cancellation propagates.
+- `HoldedSyncJob` (Cron, nightly at 03:00 UTC, this section's `Jobs/`; job id `holded-sync`): `SyncPurchaseDocumentsAsync`, `SyncContactsAsync`, then `SyncLedgerAsync(full: false)` Cron never starts a run while the last one is still going. Ordinary phase failures still allow later phases to run. A single failure propagates unchanged; multiple phase failures are reported together. Shutdown checkpoints precede each phase. Requested cancellation stops later attempts and propagates with a stack-free Warning when no earlier phase failed; otherwise the aggregate retains every earlier failure and the cancellation.
 - Usage responses require a nonblank period and an explicit integer usage count; zero is valid. Incomplete responses fail refresh and preserve the last good reading.
 - `/Holded` buttons: `SyncNow` (the admin service's `SyncNowAsync`: purchase docs, contacts, then incremental ledger + reconcile; each runs whatever the others did, and a failure names which), `FullSync` (ledger), `RefreshUsage` (one GET /usage into the `Usage` state row; a failure keeps the last reading and marks it).
 - Finance's `POST /Finance/HoldedSync/Run` ("Sync Now" on its unmatched queue) calls `SyncPurchaseDocumentsAsync`.
 
 ## Cross-Section Dependencies
 
-- Outbound: Finance's `FinancePolicies` constants only (`Humans.Finance.Contracts`).
+- Outbound: Finance's `FinancePolicies` constants (`Humans.Finance.Contracts`); Audit's `IAuditLogService` for nightly skip entries and its shared audit-log component for `/Holded` history.
 - Inbound:
   - Finance: every mirror and its sync through `IHoldedService` (creditors, actuals, recon, SEPA,
     Pleo), and through `IHoldedWrite` creditor contacts, expense accounts, contact and duplicate
@@ -283,7 +283,7 @@ it wrote.
 ## Architecture
 
 **Owning section:** `Holded` (`src/Sections/Humans.Holded`)
-**Public contract:** `Humans.Holded.Contracts` (the `Contracts/` folder): `IHoldedService` (+ `HoldedLedgerLineInfo`, `HoldedChartAccountInfo`, `HoldedPurchaseDocInfo`, `HoldedPurchaseDocMirror`, `HoldedContactMirror`, `HoldedBankMovementMirror`) for the mirrors, `IHoldedWrite` (+ its outcome records) for writes, and the DTOs both carry. Purchase-list and line DTOs stay inside the connector; Finance consumes `HoldedPurchaseDocInfo` directly. The connector itself, `IHoldedClient`, its options and connector-only response DTOs are internal in `Services/` (see [`Holded-connector.md`](Holded-connector.md))
+**Public contract:** `Humans.Holded.Contracts` (the `Contracts/` folder): `IHoldedService` (+ `HoldedLedgerLineInfo`, `HoldedChartAccountInfo`, `HoldedPurchaseDocInfo`, `HoldedPurchaseDocMirror`, `HoldedContactMirror`, `HoldedBankMovementMirror`) for the mirrors, `IHoldedWrite` (+ its outcome records) for writes, and the DTOs both carry. Purchase-list and line DTOs stay inside the connector; Finance consumes `HoldedPurchaseDocInfo` directly, with gross `Total`; subtotal remains in the stored mirror. The connector itself, `IHoldedClient`, its options and connector-only response DTOs are internal in `Services/` (see [`Holded-connector.md`](Holded-connector.md))
 
 **Inside:** `Service` serves the reads and the admin screen, runs every sync (gates, replacement,
 reconciliation, failure state, call-log drain) and builds balances, account rows, statements and entries. `HoldedWrite` is the write face. The connector is

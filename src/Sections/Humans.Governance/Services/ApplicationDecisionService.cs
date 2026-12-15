@@ -3,15 +3,13 @@ using Humans.Base.Threading;
 using Humans.Gdpr.Contracts;
 using Humans.Governance.Domain;
 using Humans.Governance.Data;
-using Microsoft.Extensions.Caching.Memory;
 using NodaTime;
 using Humans.Governance.Services.Dtos;
 using Humans.Base.Extensions;
-using Humans.Base.Interfaces;
 using Humans.Governance.Contracts;
 using Humans.Base.Constants;
 using MemberApplication = Humans.Governance.Domain.Application;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Email.Contracts;
 using Humans.Notifications.Contracts;
 using Humans.Users.Contracts;
@@ -29,17 +27,16 @@ internal sealed class ApplicationDecisionService(
     IEmailService emailService,
     GovernanceEmails emailMessages,
     INotificationEmitter notificationService,
+    INotificationAutoResolve notificationResolve,
     GovernanceBodySync bodySync,
-    IHumansMetrics metrics,
-    IMemoryCache cache,
+    CachingGovernanceService tierCache,
+    CachingGovernanceManagement badgeCache,
     IClock clock,
     ILogger<ApplicationDecisionService> logger) : IGovernanceManagement, IUserDataContributor, IUserMerge
 {
     private static readonly TrackedLock SubmissionLock = new("Governance.SubmitApplication");
 
     internal const string Applications = "Applications";
-
-    private static readonly TimeSpan BadgeCacheDuration = TimeSpan.FromMinutes(2);
 
     public async Task<ApplicationDecisionResult> ApproveAsync(
         Guid applicationId,
@@ -121,8 +118,6 @@ internal sealed class ApplicationDecisionService(
     private async Task FinalizeDecisionAsync(
         MemberApplication application, Guid reviewerUserId, CancellationToken cancellationToken)
     {
-        // Resolve the Board before the write so nothing awaitable sits between commit and audit.
-        var boardMemberIds = await GetBoardMemberIdsAsync(cancellationToken);
         var approved = application.Status == ApplicationStatus.Approved;
         // Downgrades happen only at term expiry: an in-term higher tier stays, and the expiry job
         // falls back to this approval when it ends.
@@ -137,21 +132,27 @@ internal sealed class ApplicationDecisionService(
             ExpiresAt = application.TermExpiresAt,
             GrantedByApplicationId = application.Id,
         } : null;
-        await repository.FinalizeAsync(application, cancellationToken, tierGrant);
-
-        InvalidateVotingBadges(boardMemberIds);
+        try
+        {
+            await repository.FinalizeAsync(application, cancellationToken, tierGrant);
+        }
+        finally
+        {
+            badgeCache.Clear();
+            if (tierGrant is not null) tierCache.Clear();
+        }
 
         var decision = approved ? "approved" : "rejected";
         await auditLogService.LogAsync(
             approved ? GovernanceAuditActions.TierApplicationApproved : GovernanceAuditActions.TierApplicationRejected,
-            AuditEntityTypes.Application,
+            GovernanceAuditSubjectTypes.Application,
             application.Id,
             keepsHigherTier
                 ? $"{application.MembershipTier} application {decision}; Asociado tier kept until its term ends"
                 : $"{application.MembershipTier} application {decision}",
             reviewerUserId);
 
-        metrics.RecordApplicationProcessed(decision);
+        GovernanceMetricsService.ApplicationsProcessed.Add(1, new KeyValuePair<string, object?>("action", decision));
         logger.LogInformation(
             "Application {ApplicationId} {Decision} by {UserId}",
             application.Id, decision, reviewerUserId);
@@ -221,10 +222,28 @@ internal sealed class ApplicationDecisionService(
         };
         application.ValidateTier();
 
-        var boardMemberIds = await GetBoardMemberIdsAsync(ct);
-        await repository.AddAsync(application, ct);
+        try
+        {
+            await repository.AddAsync(application, ct);
+        }
+        finally
+        {
+            badgeCache.Clear();
+        }
 
-        InvalidateVotingBadges(boardMemberIds);
+        try
+        {
+            var previous = (await repository.GetByUserIdAsync(userId, CancellationToken.None))
+                .Where(a => a.MembershipTier == tier && a.Status == ApplicationStatus.Approved)
+                .MaxBy(a => a.TermExpiresAt);
+            if (previous is not null)
+                await notificationResolve.ResolveBySourceAsync(userId, GovernanceNotificationSources.TermRenewalReminder,
+                    CancellationToken.None, GovernanceNotificationSources.Key(previous.Id));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to close renewal prompt for user {UserId}", userId);
+        }
 
         logger.LogInformation(
             "User {UserId} submitted application {ApplicationId}",
@@ -244,63 +263,28 @@ internal sealed class ApplicationDecisionService(
             return new ApplicationDecisionResult(false, "CannotWithdraw");
 
         application.Withdraw(clock);
-        var boardMemberIds = await GetBoardMemberIdsAsync(ct);
-        await repository.FinalizeAsync(application, ct);
+        try
+        {
+            await repository.FinalizeAsync(application, ct);
+        }
+        finally
+        {
+            badgeCache.Clear();
+        }
 
-        InvalidateVotingBadges(boardMemberIds);
+        await auditLogService.LogAsync(
+            GovernanceAuditActions.TierApplicationWithdrawn,
+            GovernanceAuditSubjectTypes.Application,
+            application.Id,
+            $"{application.MembershipTier} application withdrawn",
+            userId);
 
-        metrics.RecordApplicationProcessed("withdrawn");
+        GovernanceMetricsService.ApplicationsProcessed.Add(1, new KeyValuePair<string, object?>("action", "withdrawn"));
         logger.LogInformation(
             "User {UserId} withdrew application {ApplicationId}",
             userId, applicationId);
 
         return new ApplicationDecisionResult(true);
-    }
-
-    /// <summary>
-    /// Approved applications whose stored expiry disagrees with the calculator for their
-    /// approval date. Temporary: repairs rows approved under the pre-September-2026 rule.
-    /// </summary>
-    public async Task<IReadOnlyList<TermExpiryDriftRow>> GetTermExpiryDriftAsync(CancellationToken ct = default)
-    {
-        var (approved, _) = await repository.GetFilteredAsync(ApplicationStatus.Approved, null, null, 1, int.MaxValue, ct);
-        return approved
-            .Where(a => a.ResolvedAt is not null)
-            .Select(a =>
-            {
-                var resolvedOn = a.ResolvedAt!.Value.InUtc().Date;
-                return new TermExpiryDriftRow(
-                    a.Id, a.UserId, a.MembershipTier, resolvedOn, a.TermExpiresAt,
-                    TermExpiryCalculator.ComputeTermExpiry(resolvedOn));
-            })
-            .Where(r => r.StoredExpiry != r.ExpectedExpiry)
-            .OrderBy(r => r.ResolvedOn)
-            .ToList();
-    }
-
-    /// <summary>Rewrites every drifted expiry to the calculator's value; one audit entry per row. Returns the count.</summary>
-    public async Task<int> FixTermExpiryDriftAsync(Guid adminUserId, CancellationToken ct = default)
-    {
-        var drift = await GetTermExpiryDriftAsync(ct);
-        foreach (var row in drift)
-        {
-            var application = await repository.GetByIdAsync(row.ApplicationId, ct);
-            if (application is null)
-                continue;
-
-            application.TermExpiresAt = row.ExpectedExpiry;
-            await repository.UpdateAsync(application, ct, syncTierExpiry: true);
-
-            await auditLogService.LogAsync(
-                GovernanceAuditActions.TierTermExpiryCorrected,
-                AuditEntityTypes.Application,
-                application.Id,
-                $"{application.MembershipTier} term expiry {row.StoredExpiry.ToInvariantDate() ?? "null"} -> {row.ExpectedExpiry.ToInvariantDate()}",
-                adminUserId);
-        }
-
-        logger.LogInformation("Term expiry corrected on {Count} applications by {UserId}", drift.Count, adminUserId);
-        return drift.Count;
     }
 
     public async Task<ApplicationDecisionResult> CastBoardVoteAsync(
@@ -324,9 +308,14 @@ internal sealed class ApplicationDecisionService(
         }
 
         var now = clock.GetCurrentInstant();
-        await repository.UpsertBoardVoteAsync(applicationId, boardMemberUserId, vote, note, now, ct);
-
-        cache.Remove(VotingBadgeCacheKey(boardMemberUserId));
+        try
+        {
+            await repository.UpsertBoardVoteAsync(applicationId, boardMemberUserId, vote, note, now, ct);
+        }
+        finally
+        {
+            badgeCache.Invalidate(boardMemberUserId);
+        }
 
         logger.LogInformation(
             "Board member {UserId} voted {Vote} on application {ApplicationId}",
@@ -335,25 +324,9 @@ internal sealed class ApplicationDecisionService(
         return new ApplicationDecisionResult(true);
     }
 
-    public async Task<int> GetUnvotedApplicationCountAsync(
+    public Task<int> GetUnvotedApplicationCountAsync(
         Guid boardMemberUserId, CancellationToken ct = default) =>
-        await cache.GetOrCreateAsync(VotingBadgeCacheKey(boardMemberUserId), async entry =>
-        {
-            entry.AbsoluteExpirationRelativeToNow = BadgeCacheDuration;
-            return await repository.GetUnvotedCountForBoardMemberAsync(boardMemberUserId, ct);
-        });
-
-    private Task<IReadOnlyList<Guid>> GetBoardMemberIdsAsync(CancellationToken ct) =>
-        systemRoleService.GetActiveUserIdsInRoleAsync(RoleNames.Board, ct);
-
-    private void InvalidateVotingBadges(IReadOnlyList<Guid> boardMemberIds)
-    {
-        foreach (var boardMemberId in boardMemberIds)
-            cache.Remove(VotingBadgeCacheKey(boardMemberId));
-    }
-
-    /// <summary>One Board member's unvoted-application count; this service is its only reader and evicter.</summary>
-    internal static string VotingBadgeCacheKey(Guid boardMemberUserId) => $"NavBadge:Voting:{boardMemberUserId:N}";
+        repository.GetUnvotedCountForBoardMemberAsync(boardMemberUserId, ct);
 
     public async Task<IReadOnlyList<ApplicationRenewalReminderCandidate>> GetExpiringApplicationsNeedingReminderAsync(
         LocalDate today, LocalDate reminderThreshold, CancellationToken ct = default)
@@ -377,9 +350,18 @@ internal sealed class ApplicationDecisionService(
         Guid applicationId, Instant sentAt, CancellationToken ct = default) =>
         repository.MarkRenewalReminderSentAsync(applicationId, sentAt, ct);
 
-    public Task ReassignAsync(Guid sourceUserId, Guid targetUserId, Guid actorUserId, Instant updatedAt,
-        CancellationToken ct) =>
-        repository.ReassignApplicationsToUserAsync(sourceUserId, targetUserId, updatedAt, ct);
+    public async Task ReassignAsync(Guid sourceUserId, Guid targetUserId, Guid actorUserId, Instant updatedAt,
+        CancellationToken ct)
+    {
+        try
+        {
+            await repository.ReassignApplicationsToUserAsync(sourceUserId, targetUserId, updatedAt, ct);
+        }
+        finally
+        {
+            badgeCache.Clear();
+        }
+    }
 
     public async Task<IReadOnlyList<UserDataSlice>> ContributeForUserAsync(Guid userId, CancellationToken ct)
     {
@@ -400,12 +382,7 @@ internal sealed class ApplicationDecisionService(
             ResolvedAt = a.ResolvedAt.ToIso8601(),
             TermExpiresAt = a.TermExpiresAt.ToInvariantDate(),
             BoardMeetingDate = a.BoardMeetingDate.ToInvariantDate(),
-            StateHistory = a.StateHistory.OrderBy(sh => sh.ChangedAt).Select(sh => new
-            {
-                sh.Status,
-                ChangedAt = sh.ChangedAt.ToIso8601(),
-                sh.Notes
-            })
+            a.DecisionNote,
         }).ToList();
 
         return [new UserDataSlice(Applications, shaped)];
@@ -420,7 +397,7 @@ internal sealed class ApplicationDecisionService(
                 "(Ley Orgánica 1/2002 Art. 14 — register of members and book of Board acts; " +
                 "GDPR Art. 17(3)(b)). Every free-text field the human wrote or that was written " +
                 "about them — motivation, additional info, contribution, role understanding, " +
-                "review and decision notes, state-history notes, and their own Board-vote notes " +
+                "review and decision notes, and their own Board-vote notes " +
                 "— is cleared."
         };
 
@@ -491,7 +468,7 @@ internal sealed class ApplicationDecisionService(
         try
         {
             var user = await userService.GetUserInfoAsync(application.UserId, cancellationToken);
-            if (user is null || user.IsTombstone)
+            if (user is null)
             {
                 logger.LogWarning("Skipping {DecisionName} email for application {ApplicationId}: user {UserId} is unavailable",
                     decisionName, application.Id, application.UserId);
@@ -513,11 +490,7 @@ internal sealed class ApplicationDecisionService(
                     decisionName, application.Id, application.UserId);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogError(ex,
                 "Failed to send {DecisionName} email for {ApplicationId}",
@@ -565,7 +538,6 @@ internal sealed class ApplicationDecisionService(
         return applications
             .Select(application => new UserApplicationSnapshot(
                 application.Id,
-                application.UserId,
                 application.Status,
                 application.MembershipTier,
                 application.SubmittedAt,
@@ -667,18 +639,6 @@ internal sealed class ApplicationDecisionService(
             History: history);
     }
 
-    public async Task<SubmittedApplicationSnapshot?> GetSubmittedApplicationForUserAsync(
-        Guid userId, CancellationToken ct = default)
-    {
-        var application = await repository.GetSubmittedForUserAsync(userId, ct);
-        return application is null
-            ? null
-            : new SubmittedApplicationSnapshot(
-                application.Id,
-                application.MembershipTier,
-                application.Motivation);
-    }
-
     public async Task<BoardVotingDashboardData> GetBoardVotingDashboardAsync(
         CancellationToken ct = default)
     {
@@ -747,12 +707,17 @@ internal sealed class ApplicationDecisionService(
                 VotedAt: vote.VotedAt))
             .ToList();
 
-    private static IReadOnlyList<ApplicationStateHistoryDto> ProjectHistory(MemberApplication application) =>
-        application.StateHistory
-            .Select(h => new ApplicationStateHistoryDto(
-                Status: h.Status,
-                ChangedAt: h.ChangedAt,
-                ChangedByUserId: h.ChangedByUserId,
-                Notes: h.Notes))
-            .ToList();
+    /// <summary>Submission, then the resolution once there is one: a withdrawal is the applicant's, a decision the
+    /// reviewer's.</summary>
+    private static IReadOnlyList<ApplicationStateHistoryDto> ProjectHistory(MemberApplication application)
+    {
+        var submitted = new ApplicationStateHistoryDto(
+            ApplicationStatus.Submitted, application.SubmittedAt, application.UserId, Notes: null);
+        if (application.ResolvedAt is not { } resolvedAt)
+            return [submitted];
+
+        var resolution = new ApplicationStateHistoryDto(
+            application.Status, resolvedAt, application.ReviewedByUserId ?? application.UserId, application.DecisionNote);
+        return [submitted, resolution];
+    }
 }

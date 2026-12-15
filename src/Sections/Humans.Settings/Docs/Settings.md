@@ -3,7 +3,6 @@
   src/Sections/Humans.Camps/Services/CachingCampService.cs
   src/Sections/Humans.Events/Services/CachingEventService.cs
   src/Sections/Humans.Rideshare/Services/CachingRideshareService.cs
-  src/Sections/Humans.Shifts/Services/CachingShiftViewService.cs
 -->
 <!-- freshness:flag-on-change
   The at-most-one-Active invariant, and "Settings mints event ids" — re-read both when the section's code changes.
@@ -14,6 +13,13 @@
 App-wide settings: the `settings_system_values` key/value store every section may read
 and write through `ISettingsService`, and `settings_events`, the register of event
 cycles and of which one is active.
+
+## Purpose
+
+- **Purpose.** Settings keeps the values that belong to the whole app rather than to any one section: the register of event cycles (which one is current, its calendar, its early-entry window, the one timezone every event is read in), and a small named-value store other sections use for flags that have no better home yet. It also owns the `/Settings` page, where every section that has something to configure puts a tab.
+- **What good looks like.** One current event at most, cycles that never overlap, every admin change named and audited, and every section that derived a date from an event told at once when it moves. The page knows nothing about any tab's contents.
+- **Deliberate choices.** Everything is held in memory and reloaded on every write, before the change listeners are told. No generic browser over the named-value store. Rows are never deleted in production; a cycle ends by going inactive. The admin list and form are not localized.
+- **Out of scope.** Section-specific knobs (Shifts' browsing switch, Workgroups' Drive root): those live in their own sections and contribute a tab here.
 
 ## Concepts
 
@@ -34,10 +40,10 @@ with `DateFormattingExtensions.Iso8601InstantPattern`, using the shared seconds-
   Never hardcode a zone id.
 - **The retention period is global.** One `settings_system_values` key, `Retention:Days`
   (absent means 365, one event cycle), is how long temporary data is kept. The daily
-  `RetentionPeriodJob` (03:40) asks every Base `IRetentionPeriodContributor` to delete
+  `RetentionPeriodJob` (03:45) asks every Base `IRetentionPeriodContributor` to delete
   what is older and audits each deletion with its count (`RetentionPeriodDeleted`); one
   contributor failing does not stop the others, and the run then reports as failed.
-  Contributors never read the period. An admin sets it on `/Settings#retention`
+  The tab and job read days through `GetRetentionDaysAsync`; contributors never read the period. An admin sets it on `/Settings#retention`
   (`RetentionPeriodChanged`); below 1 day is refused.
 - **EventSettingsStatus** is `Active` (at most one row), `Inactive`, `Deleted`.
   Other sections store the id, so a cycle ends by going `Inactive`; nothing sets
@@ -61,9 +67,14 @@ with `DateFormattingExtensions.Iso8601InstantPattern`, using the shared seconds-
   member gets the active event read-only (name, gate date, build/event/strike
   windows) and no list. Member-facing strings live in `SettingsResource`; the admin
   list and form are admin-exempt (`memory/code/localization-admin-exempt.md`).
-- **`/Settings/Admin`** has no GET. Each POST is post-redirect-get on both outcomes:
-  a refusal flashes the failing rule and redirects back to the tab (by id when the
-  form carried one). `/Settings` is reached from the signed-in user menu
+- **`/Settings/Admin`** has no GET. Successful event-form saves redirect to the saved
+  event’s tab. Rejected saves render the existing Settings page with the submitted
+  model and ModelState: binding and parser errors stay attached to their fields,
+  and service refusals appear in the validation summary. The admin event tab prefers
+  this request-local model over stored values, including for a new event; read-only
+  viewers always receive the active stored event. No rejected form is persisted in
+  TempData or session. Other setting actions retain their flash-and-redirect behavior.
+  `/Settings` is reached from the signed-in user menu
   (`ISectionChrome` → `SettingsUserMenuViewComponent`) and the admin nav.
 
 ## Data Model
@@ -125,6 +136,8 @@ named by `SectionMigrationsHistory.TableFor`.
 
 ## Invariants
 
+- **Writes read the signed-in member themselves** and refuse system and anonymous
+  callers. Settings sits below Auth, so the Admin check stays on the route.
 - **At most one `Active` row in `settings_events`; zero is legal** (a cycle ends
   by deactivation). An admin save is refused while another row is active
   (`AnyOtherActiveEventSettingsAsync(excludingId)`); this is the only home of the
@@ -170,7 +183,7 @@ named by `SectionMigrationsHistory.TableFor`.
   strike-end window (inclusive days) overlaps any other non-Deleted event's,
   naming that event. Several events in one year are allowed. Seeded activation
   skips the check.
-- **The timezone is a known IANA id.** `SaveTimeZoneAsync` refuses anything else.
+- **The timezone is a known IANA id.** `SaveTimeZoneAsync` refuses anything else. Organization and event zone reads resolve it directly; an unknown stored id fails when used.
 - **The wiki link is an absolute https address, or empty.** One `settings_system_values`
   key, `Links:WikiUrl`, set by an admin from the `/Settings#event` tab
   (`SaveWikiUrlAsync`, audited as entity `WikiLink`). While it is set the top nav
@@ -310,13 +323,13 @@ too wide to keep in step by hand. Derive it from the call sites.
 | Direction | Section | Through |
 |---|---|---|
 | in | every section that renders a date, a phase or an early-entry window | `ISettingsService.GetActiveEventSettings` / `GetEventSettingsByIdAsync` / `GetAllEventSettingsAsync`. Not enumerated — see above |
-| in | Development | `IEventSettingsSeeding`, from the dashboard seeder |
 | in | Workgroups | `ISettingsService.GetValueAsync` — legacy root-folder fallback until its admin saves section-owned `workgroup_settings`; no new writes. `ISettingsService.GetTimeZoneIdAsync` — the default zone of the meeting form |
+| in | Budget | `ISettingsService.GetRetentionDaysAsync` — which `budget_audit_logs` rows its temporary copy into Audit still takes |
 | in | Email | `ISettingsService` (`IsEmailSendingPaused`) |
 | in | Monitor | `ISettingsService` (`DriveActivityMonitor:LastRunAt`) |
-| in (seam) | Camps, Events, Rideshare, Shifts | implement `IEventSettingsChangeListener`: Shifts' `CachingShiftViewService` (flushes every `ShiftUserView` and forwards the id to its dashboard aggregates), Events' `CachingEventService` (its guide settings carry the timezone), Camps' `CachingCampService` (open seasons derive from events), Rideshare's `CachingRideshareService` (clears its cache). Settings names no consumer and references no consuming section |
+| in (seam) | Camps, Events, Rideshare | implement `IEventSettingsChangeListener`: Events' `CachingEventService` (its guide settings carry the timezone), Camps' `CachingCampService` (open seasons derive from events), Rideshare's `CachingRideshareService` (clears its cache). Settings names no consumer and references no consuming section |
 | in (seam) | sections with settings | implement `ISectionSettings` to contribute a `/Settings` tab |
-| out (seam) | AuditLog (temporary side) | `IRetentionPeriodContributor` (Base): the retention job's fan-out. Settings names no contributor |
+| out (seam) | Audit (temporary side), CityPlanning (polygon history), Gate (scans), Google (sync log), Holded (API calls) | `IRetentionPeriodContributor` (Base): the retention job's fan-out. Settings names no contributor |
 
 - **Audit actions:** declared on `SettingsAuditActions` (`src/Sections/Humans.Settings/SettingsAuditActions.cs`), one `AuditActionDefinition` each, written through `IAuditLogService`: `EventSettingsUpdated`, `RetentionPeriodChanged`, `RetentionPeriodDeleted`.
 

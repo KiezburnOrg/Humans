@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 
 namespace Humans.Shifts;
 
@@ -17,6 +17,8 @@ internal sealed class ShiftsAuditActions : AuditActionContributor
 
     public static readonly AuditActionDefinition ShiftSignupCancelled = new("ShiftSignupCancelled", AuditKept.Forever, Verb: "removed signup for", DescriptionIsTail: true);
 
+    public static readonly AuditActionDefinition ShiftPlanChanged = new("ShiftPlanChanged", AuditKept.Forever);
+
     public static readonly AuditActionDefinition RotaMovedToTeam = new("RotaMovedToTeam", AuditKept.Forever);
 
     // Rows written before this name existed are stored as EventSettingsUpdated.
@@ -25,6 +27,7 @@ internal sealed class ShiftsAuditActions : AuditActionContributor
     public static readonly AuditActionDefinition ShiftTagRenamed = new("ShiftTagRenamed", AuditKept.Forever);
 
     public static readonly AuditActionDefinition ShiftTagDeleted = new("ShiftTagDeleted", AuditKept.Forever);
+    public static readonly AuditActionDefinition ShiftsCopiedFromEvent = new("ShiftsCopiedFromEvent", AuditKept.Forever);
 
     public static readonly AuditActionDefinition ShiftSignupCreated = new("ShiftSignupCreated", AuditKept.Forever, Verb: "created signup for", SelfVerb: "signed up for", DescriptionIsTail: true);
 

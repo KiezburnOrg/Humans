@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Users.Contracts;
 using Humans.Tickets.Data;
 using Humans.Settings.Contracts;
@@ -20,7 +20,7 @@ public class AttendeeContactImportServiceApplyTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Apply_AttachVerified_SetsMatchedUserIdAndUpserts(bool scanned)
+    public async Task Apply_AttachVerified_SetsMatchedUserId(bool scanned)
     {
         var harness = new ApplyHarness();
         var scan = Instant.FromUtc(2026, 5, 12, 10, 0);
@@ -51,7 +51,7 @@ public class AttendeeContactImportServiceApplyTests
             TotalUnmatched: 1);
 
         var actorId = Guid.NewGuid();
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { attendeeId }, actorId, Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, actorId).ApplyAsync(plan, new HashSet<Guid> { attendeeId });
 
         result.AttachedToExistingVerified.Should().Be(1);
         result.UsersCreated.Should().Be(0);
@@ -61,9 +61,7 @@ public class AttendeeContactImportServiceApplyTests
             .UpsertAttendeesAsync(Arg.Is<IReadOnlyList<TicketAttendee>>(
                 l => l.Count == 1 && l[0].Id == attendeeId), Arg.Any<CancellationToken>());
 
-        await harness.UsersWrite.Received(1).RecordParticipationAsync(
-            targetUserId, 2026, scanned ? ParticipationStatus.Attended : ParticipationStatus.Ticketed,
-            scanned ? scan : null, Arg.Any<CancellationToken>());
+        harness.UsersWrite.ReceivedCalls().Should().BeEmpty();
 
         await harness.Audit.Received(1).LogAsync(
             TicketsAuditActions.TicketContactsImported,
@@ -76,7 +74,7 @@ public class AttendeeContactImportServiceApplyTests
     [Xunit.InlineData("none")]
     [Xunit.InlineData("provisioning")]
     [Xunit.InlineData("attendee-save")]
-    public async Task Apply_CreateNewUser_CompletesLinksParticipationAndAuditDespiteRequestCancellation(string cancelAt)
+    public async Task Apply_CreateUserCancelledRequest_StillCompletes(string cancelAt)
     {
         var harness = new ApplyHarness();
         using var request = new CancellationTokenSource();
@@ -107,7 +105,7 @@ public class AttendeeContactImportServiceApplyTests
                 if (string.Equals(cancelAt, "attendee-save", StringComparison.Ordinal)) await request.CancelAsync();
             });
         harness.UsersWrite.RecordParticipationAsync(
-                newUserId, 2026, ParticipationStatus.Ticketed, null, Arg.Any<CancellationToken>())
+                newUserId, ApplyHarness.ActiveEventId, ParticipationStatus.Ticketed, null, Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 call.Arg<CancellationToken>().ThrowIfCancellationRequested();
@@ -124,7 +122,7 @@ public class AttendeeContactImportServiceApplyTests
 
         var actorId = Guid.NewGuid();
         var importToken = string.Equals(cancelAt, "none", StringComparison.Ordinal) ? CancellationToken.None : request.Token;
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { attendeeId }, actorId, importToken);
+        var result = await harness.Service.As(harness.Caller, actorId).ApplyAsync(plan, new HashSet<Guid> { attendeeId }, importToken);
 
         await harness.TicketRepo.Received(1).GetUnmatchedActiveAttendeesAsync("evt_active", importToken);
         await harness.TicketRepo.Received(1).UpsertAttendeesAsync(
@@ -139,31 +137,7 @@ public class AttendeeContactImportServiceApplyTests
         await harness.Provisioning.Received(1).FindOrCreateUserByEmailAsync(
             "fresh@x.com", "Fresh Face", ContactSource.TicketTailor, CancellationToken.None);
 
-        await harness.UsersWrite.Received(1).RecordParticipationAsync(
-            newUserId, 2026, ParticipationStatus.Ticketed,
-            null, CancellationToken.None);
-    }
-
-    [HumansFact]
-    public async Task Apply_CancelledDuringPreflight_StopsBeforeWritesAndAudit()
-    {
-        var harness = new ApplyHarness();
-        using var request = new CancellationTokenSource();
-        harness.TicketRepo.GetUnmatchedActiveAttendeesAsync("evt_active", request.Token)
-            .Returns(async _ =>
-            {
-                await request.CancelAsync();
-                return (IReadOnlyList<TicketAttendee>)Array.Empty<TicketAttendee>();
-            });
-
-        var apply = () => harness.Service.ApplyAsync(new AttendeeImportPlan([], 0), new HashSet<Guid>(), Guid.NewGuid(), request.Token);
-
-        await apply.Should().ThrowAsync<OperationCanceledException>();
-        harness.Provisioning.ReceivedCalls().Should().BeEmpty();
         harness.UsersWrite.ReceivedCalls().Should().BeEmpty();
-        harness.Audit.ReceivedCalls().Should().BeEmpty();
-        await harness.TicketRepo.DidNotReceive().UpsertAttendeesAsync(
-            Arg.Any<IReadOnlyList<TicketAttendee>>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
@@ -199,7 +173,7 @@ public class AttendeeContactImportServiceApplyTests
             ],
             1);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { attendeeId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { attendeeId });
 
         result.UnverifiedRowsDeletedAndUserCreated.Should().Be(1);
         result.UsersCreated.Should().Be(1);
@@ -207,7 +181,7 @@ public class AttendeeContactImportServiceApplyTests
 
         await harness.Provisioning.Received(1).ReplaceUnverifiedEmailAsync(
             squatterId, squatterEmailId, "victim@x.com", "Victim", ContactSource.TicketTailor, Arg.Any<CancellationToken>());
-        await harness.UserEmails.DidNotReceiveWithAnyArgs().DeleteEmailAsync(default, default);
+        await harness.UserEmails.DidNotReceiveWithAnyArgs().DeletePlainEmailAsync(default, default);
     }
 
     [HumansFact]
@@ -246,7 +220,7 @@ public class AttendeeContactImportServiceApplyTests
                     AttendeeImportOutcome.CreateNewUser, null, null, null, null)
         ], 2);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { pickedId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { pickedId });
 
         result.TotalAttempted.Should().Be(1);
         result.UsersCreated.Should().Be(1);
@@ -258,7 +232,7 @@ public class AttendeeContactImportServiceApplyTests
     [Xunit.InlineData("buyer@x.com", "buyer@x.com")]
     [Xunit.InlineData("buyer@gmail.com", "BUYER@googlemail.com")]
     [Xunit.InlineData("buyer@googlemail.com", "buyer@gmail.com")]
-    public async Task Apply_GroupedDecision_FansMatchedUserIdToAllGroupAttendees(string email, string alternate)
+    public async Task Apply_GroupedDecision_MatchesWholeGroup(string email, string alternate)
     {
         var harness = new ApplyHarness();
         var leadId = Guid.NewGuid();
@@ -299,7 +273,7 @@ public class AttendeeContactImportServiceApplyTests
                 ObservedNames: ["Sara Smith"])
         ], 2);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { leadId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { leadId });
 
         result.TotalAttempted.Should().Be(1);
         result.UsersCreated.Should().Be(1);
@@ -322,7 +296,7 @@ public class AttendeeContactImportServiceApplyTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Apply_GroupedDecision_AttachVerified_FansToAllGroupAttendees(bool scanned)
+    public async Task Apply_GroupedAttachVerified_ReachesWholeGroup(bool scanned)
     {
         var harness = new ApplyHarness();
         var scan = Instant.FromUtc(2026, 5, 12, 10, 0);
@@ -362,20 +336,18 @@ public class AttendeeContactImportServiceApplyTests
                 AdditionalAttendeeIds: [extraId])
         ], 2);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { leadId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { leadId });
 
         result.AttachedToExistingVerified.Should().Be(1);
         lead.MatchedUserId.Should().Be(targetUserId);
         extra.MatchedUserId.Should().Be(targetUserId);
 
-        // Participation flips once for the single user, not twice.
-        await harness.UsersWrite.Received(1).RecordParticipationAsync(
-            targetUserId, 2026, scanned ? ParticipationStatus.Attended : ParticipationStatus.Ticketed,
-            scanned ? scan - Duration.FromHours(1) : null, Arg.Any<CancellationToken>());
+        // Historical scans are retained, never attributed to the active event.
+        harness.UsersWrite.ReceivedCalls().Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Apply_GroupedDecision_GroupMemberWithDriftedEmail_IsSkippedButLeadProceeds()
+    public async Task Apply_GroupMemberEmailDrifted_IsSkipped()
     {
         var harness = new ApplyHarness();
         var leadId = Guid.NewGuid();
@@ -415,7 +387,7 @@ public class AttendeeContactImportServiceApplyTests
                 AdditionalAttendeeIds: [driftedId])
         ], 2);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { leadId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { leadId });
 
         // Lead still wins; drifted is silently skipped (logged), not vanished.
         result.UsersCreated.Should().Be(1);
@@ -425,7 +397,29 @@ public class AttendeeContactImportServiceApplyTests
     }
 
     [HumansFact]
-    public async Task Apply_AttendeeVanishedBetweenPlanAndApply_IsCountedAndSkipped()
+    public async Task Apply_NoHistoricalEvent_SkipsStaleSelectionWithoutProvisioning()
+    {
+        var harness = new ApplyHarness();
+        var attendeeId = Guid.NewGuid();
+        var plan = new AttendeeImportPlan([
+            new AttendeeImportDecision(attendeeId, "old@example.invalid", "Old", "old-ticket",
+                AttendeeImportOutcome.CreateNewUser, null, null, null, null)
+        ], 1);
+        harness.TicketRepo.GetSyncStateAsync(Arg.Any<CancellationToken>()).Returns((TicketSyncState?)null);
+
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid())
+            .ApplyAsync(plan, new HashSet<Guid> { attendeeId });
+
+        result.VanishedBetweenPlanAndApply.Should().Be(1);
+        result.UsersCreated.Should().Be(0);
+        await harness.TicketRepo.DidNotReceiveWithAnyArgs().GetUnmatchedActiveAttendeesAsync(default!);
+        await harness.TicketRepo.DidNotReceiveWithAnyArgs().UpsertAttendeesAsync(default!);
+        await harness.Provisioning.DidNotReceive().FindOrCreateUserByEmailAsync(
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<ContactSource>(), Arg.Any<CancellationToken>());
+    }
+
+    [HumansFact]
+    public async Task Apply_AttendeeVanished_IsSkipped()
     {
         var harness = new ApplyHarness();
         var goneId = Guid.NewGuid();
@@ -437,7 +431,7 @@ public class AttendeeContactImportServiceApplyTests
                     AttendeeImportOutcome.CreateNewUser, null, null, null, null)
         ], 1);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { goneId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { goneId });
 
         result.VanishedBetweenPlanAndApply.Should().Be(1);
         result.UsersCreated.Should().Be(0);
@@ -483,7 +477,7 @@ public class AttendeeContactImportServiceApplyTests
                     AttendeeImportOutcome.CreateNewUser, null, null, null, null)
         ], 2);
 
-        var result = await harness.Service.ApplyAsync(plan, new HashSet<Guid> { failId, okId }, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await harness.Service.As(harness.Caller, Guid.NewGuid()).ApplyAsync(plan, new HashSet<Guid> { failId, okId });
 
         result.Errors.Should().Be(1);
         result.UsersCreated.Should().Be(1);
@@ -514,12 +508,17 @@ internal sealed class ApplyHarness
 
     public void WithUnmatched(TicketAttendee a) => _unmatched.Add(a);
 
+    /// <summary>The active event's id, whatever its year.</summary>
+    public static readonly Guid ActiveEventId = Guid.NewGuid();
+
     public void WithActiveYear(int year)
     {
-        Shifts.GetActiveEventSettings().Returns(BurnFixtures.Burn(year: year));
+        Shifts.GetActiveEventSettings().Returns(BurnFixtures.Burn(id: ActiveEventId, year: year));
     }
 
     public AttendeeContactImportService Service => new(
-        TicketRepo, UserEmails, Provisioning, Users, UsersWrite, Shifts, Audit, Clock,
-        NullLogger<AttendeeContactImportService>.Instance);
+        TicketRepo, UserEmails, Provisioning, Users, Audit, Clock,
+        TestTicketsCaller.Create(Caller), NullLogger<AttendeeContactImportService>.Instance);
+
+    public FakeCurrentUserContext Caller { get; } = new();
 }

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using Humans.Events.Services.Dtos;
 using Humans.Base.Caching;
@@ -45,17 +44,12 @@ internal sealed class CachingEventService(
 
     public ICacheStats EventCacheStats => _eventCache;
 
-    public Task<EventGuideSettingsView?> GetGuideSettingsAsync(CancellationToken ct = default) =>
-        GetSettingsViewAsync(ct);
-
-    public IReadOnlyList<EventSettingsInfo> GetEventSettingsOptions()
+    public async Task<EventGuideSettingsView?> GetGuideSettingsAsync(CancellationToken ct = default)
     {
-        using var scope = scopeFactory.CreateScope();
-        return scope.ServiceProvider.GetRequiredKeyedService<IEventManagement>(InnerServiceKey).GetEventSettingsOptions();
+        using var gate = await AcquireLoadedAsync(ct);
+        await RefreshSettingsAsync(ct, onlyIfStale: true);
+        return _settings;
     }
-
-    public Task<EventSettingsInfo?> GetEventSettingsByIdAsync(Guid id, CancellationToken ct = default) =>
-        WithInnerAsync(inner => inner.GetEventSettingsByIdAsync(id, ct));
 
     public Task<bool> SaveGuideSettingsAsync(
         Guid? existingId, Guid eventSettingsId,
@@ -83,11 +77,9 @@ internal sealed class CachingEventService(
             .ToList();
     }
 
-    public async Task<IReadOnlyList<EventCategoryManageInfo>> GetAllCategoriesAsync(CancellationToken ct = default)
-    {
-        // The inner method includes .Events for management counts, which the cache doesn't carry.
-        return await WithInnerAsync(inner => inner.GetAllCategoriesAsync(ct));
-    }
+    // Management counts stay fresh rather than using the warmup snapshot.
+    public Task<IReadOnlyList<EventCategoryView>> GetAllCategoriesAsync(CancellationToken ct = default) =>
+        WithInnerAsync(inner => inner.GetAllCategoriesAsync(ct));
 
     public async Task<EventCategoryView?> GetCategoryAsync(Guid id, CancellationToken ct = default)
     {
@@ -149,11 +141,9 @@ internal sealed class CachingEventService(
             .ToList();
     }
 
-    public async Task<IReadOnlyList<EventVenueManageInfo>> GetAllVenuesAsync(CancellationToken ct = default)
-    {
-        // The inner method includes .Events for management counts.
-        return await WithInnerAsync(inner => inner.GetAllVenuesAsync(ct));
-    }
+    // The inner method includes .Events for management counts.
+    public Task<IReadOnlyList<EventVenueView>> GetAllVenuesAsync(CancellationToken ct = default) =>
+        WithInnerAsync(inner => inner.GetAllVenuesAsync(ct));
 
     public async Task<EventVenueView?> GetVenueAsync(Guid id, CancellationToken ct = default)
     {
@@ -233,18 +223,18 @@ internal sealed class CachingEventService(
             _eventCache.Invalidate(eventId);
         }, ct);
 
-    public Task<bool> ModeratorWithdrawAsync(Guid eventId, Guid actorUserId, CancellationToken ct = default) =>
+    public Task<bool> ModeratorWithdrawAsync(Guid eventId, CancellationToken ct = default) =>
         MutateAsync(async () =>
         {
-            var withdrawn = await WithInnerAsync(inner => inner.ModeratorWithdrawAsync(eventId, actorUserId, ct));
+            var withdrawn = await WithInnerAsync(inner => inner.ModeratorWithdrawAsync(eventId, ct));
             _eventCache.Invalidate(eventId);
             return withdrawn;
         }, ct);
 
-    public Task AdminUpdateAsync(Guid eventId, EventEdit edit, Guid actorUserId, string? note, CancellationToken ct = default) =>
+    public Task AdminUpdateAsync(Guid eventId, EventEdit edit, string? note, CancellationToken ct = default) =>
         MutateAsync(async () =>
         {
-            await WithInnerAsync(inner => inner.AdminUpdateAsync(eventId, edit, actorUserId, note, ct));
+            await WithInnerAsync(inner => inner.AdminUpdateAsync(eventId, edit, note, ct));
             // Status is preserved, so an edited Approved event stays approved with changed flattened fields.
             await RefreshEventEntryAsync(eventId, ct);
         }, ct);
@@ -264,10 +254,10 @@ internal sealed class CachingEventService(
         }, ct);
 
     public Task<BulkImportResult> AdminImportAsync(
-        Guid actorUserId, IReadOnlyList<BulkCsvRow> rows, EventSettingsInfo burn, CancellationToken ct = default) =>
+        IReadOnlyList<BulkCsvRow> rows, EventSettingsInfo burn, CancellationToken ct = default) =>
         MutateAsync(async () =>
         {
-            var result = await WithInnerAsync(inner => inner.AdminImportAsync(actorUserId, rows, burn, ct));
+            var result = await WithInnerAsync(inner => inner.AdminImportAsync(rows, burn, ct));
             // Imported events are Approved, so they enter the cached programme.
             if (result.CreatedCount > 0)
                 await RefreshAllEventsAsync(ct);
@@ -280,7 +270,7 @@ internal sealed class CachingEventService(
     {
         using var gate = await AcquireLoadedAsync(ct);
 
-        var excluded = excludedSlugs?.Count > 0
+        var excluded = excludedSlugs.Count > 0
             ? new HashSet<string>(excludedSlugs, StringComparer.Ordinal)
             : null;
 
@@ -377,11 +367,11 @@ internal sealed class CachingEventService(
         WithInnerAsync(inner => inner.GetEventForModerationAsync(eventId, ct));
 
     public Task<ModerationOutcome> ApplyModerationAsync(
-        Guid eventId, Guid actorUserId, EventModerationActionType actionType, string? reason,
+        Guid eventId, EventModerationActionType actionType, string? reason,
         string? submitterEditUrl = null, CancellationToken ct = default) =>
         MutateAsync(async () =>
         {
-            var outcome = await WithInnerAsync(inner => inner.ApplyModerationAsync(eventId, actorUserId, actionType, reason, submitterEditUrl, ct));
+            var outcome = await WithInnerAsync(inner => inner.ApplyModerationAsync(eventId, actionType, reason, submitterEditUrl, ct));
             if (outcome is not ModerationOutcome.Applied)
                 return outcome;
             // Every moderation action can change approved-ness; reload the one entry from the database.
@@ -393,9 +383,9 @@ internal sealed class CachingEventService(
         // Stays on the database: the approved-only cache cannot answer pending/rejected counts.
         WithInnerAsync(inner => inner.GetAllEventsForDashboardAsync(ct));
 
-    public Task<byte[]> GetApprovedEventsForExportAsync(Guid actorUserId, CancellationToken ct = default) =>
+    public Task<byte[]> GetApprovedEventsForExportAsync(CancellationToken ct = default) =>
         // Every CSV disclosure must audit, including repeated downloads of unchanged data.
-        WithInnerAsync(inner => inner.GetApprovedEventsForExportAsync(actorUserId, ct));
+        WithInnerAsync(inner => inner.GetApprovedEventsForExportAsync(ct));
 
     /// <summary>
     /// Marks the projection stale rather than refreshing inline: the seam is a synchronous void, and the next read
@@ -468,8 +458,8 @@ internal sealed class CachingEventService(
         var venues = await WithInnerAsync(inner => inner.GetAllVenuesAsync(ct));
         var approved = await WithInnerAsync(inner => inner.GetApprovedEventsAsync(null, null, null, null, [], ct));
 
-        _categories = categories.Select(ManageInfoToCategoryView).ToList();
-        _venues = venues.Select(ManageInfoToVenueView).ToList();
+        _categories = categories;
+        _venues = venues;
         await RefreshSettingsAsync(ct);
 
         _eventCache.Clear();
@@ -494,13 +484,6 @@ internal sealed class CachingEventService(
         }
     }
 
-    private async Task<EventGuideSettingsView?> GetSettingsViewAsync(CancellationToken ct)
-    {
-        using var gate = await AcquireLoadedAsync(ct);
-        await RefreshSettingsAsync(ct, onlyIfStale: true);
-        return _settings;
-    }
-
     private async Task RefreshSettingsAsync(CancellationToken ct, bool onlyIfStale = false)
     {
         using var gate = await _settingsLock.AcquireAsync(logger, ct);
@@ -523,13 +506,13 @@ internal sealed class CachingEventService(
     private async Task RefreshCategoriesAsync(CancellationToken ct)
     {
         var categories = await WithInnerAsync(inner => inner.GetAllCategoriesAsync(ct));
-        _categories = categories.Select(ManageInfoToCategoryView).ToList();
+        _categories = categories;
     }
 
     private async Task RefreshVenuesAsync(CancellationToken ct)
     {
         var venues = await WithInnerAsync(inner => inner.GetAllVenuesAsync(ct));
-        _venues = venues.Select(ManageInfoToVenueView).ToList();
+        _venues = venues;
     }
 
     private async Task RefreshEventEntryAsync(Guid eventId, CancellationToken ct)
@@ -556,32 +539,11 @@ internal sealed class CachingEventService(
 
         var approved = await WithInnerAsync(inner => inner.GetApprovedEventsAsync(null, null, null, null, [], ct));
 
-        // Rebuild the whole set: a category or venue rename touches every row's flattened fields.
-        var fresh = new ConcurrentDictionary<Guid, ApprovedEventView>();
-        foreach (var ev in approved)
-            fresh[ev.Id] = ev;
-
-        // TrackedCache owns its dict and exposes only Clear / Set / Invalidate.
+        // A category or venue rename touches every row's flattened fields.
         _eventCache.Clear();
-        foreach (var (id, view) in fresh)
-            _eventCache.Set(id, view);
+        foreach (var ev in approved)
+            _eventCache.Set(ev.Id, ev);
     }
-
-    private static EventCategoryView ManageInfoToCategoryView(EventCategoryManageInfo c) => new(
-        Id: c.Id,
-        Name: c.Name,
-        Slug: c.Slug,
-        IsSensitive: c.IsSensitive,
-        DisplayOrder: c.DisplayOrder,
-        IsActive: c.IsActive);
-
-    private static EventVenueView ManageInfoToVenueView(EventVenueManageInfo v) => new(
-        Id: v.Id,
-        Name: v.Name,
-        Description: v.Description,
-        LocationDescription: v.LocationDescription,
-        DisplayOrder: v.DisplayOrder,
-        IsActive: v.IsActive);
 
     // Include the write and its projection refresh in one failure boundary. Either can
     // fail after a commit; the next cached read must reload all four slices together.

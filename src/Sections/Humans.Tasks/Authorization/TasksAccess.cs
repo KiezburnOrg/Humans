@@ -1,38 +1,25 @@
-using System.Security.Claims;
-using Humans.Base.Extensions;
-using Humans.Permissions.Contracts;
+using Humans.Base.Constants;
 using Humans.Tasks.Contracts;
 using Humans.Tasks.Domain;
 using Humans.Tasks.Models;
 using Humans.Tasks.Services;
 using Humans.Teams.Contracts;
-using Microsoft.AspNetCore.Authorization;
 
 namespace Humans.Tasks.Authorization;
 
 /// <summary>
-/// Who may see and do what on tasks, built once per request by a controller from the facts it asked for. Services are
-/// auth-free, so every write and every filtered read goes through this first. Never cached: it holds one request's
+/// Who may see and do what on tasks, built by the service for the caller (<see cref="ITaskService.GetAccessAsync"/>).
+/// The service filters reads with it; pages and tools use it for their buttons. Never cached: it holds one request's
 /// answers.
 /// </summary>
 /// <param name="UserId">The signed-in person.</param>
 /// <param name="SeesAll">Passes <see cref="TasksPolicies.Read"/>: sees every task, hidden ones included. Changes nothing by itself.</param>
 /// <param name="ManagedTeamIds">The teams where the person holds <see cref="TasksPermissions.Manage"/>, sub-teams included.</param>
-internal sealed record TasksAccess(Guid UserId, bool SeesAll, IReadOnlySet<Guid> ManagedTeamIds)
+/// <param name="IsActive">The account is active. Every Tasks page waits for it; the team page, which carries the tasks card, does not.</param>
+internal sealed record TasksAccess(Guid UserId, bool SeesAll, IReadOnlySet<Guid> ManagedTeamIds, bool IsActive)
 {
-    /// <summary>Null when the principal carries no user id.</summary>
-    public static async Task<TasksAccess?> ForAsync(
-        ClaimsPrincipal user, IPermissionService permissions, IAuthorizationService authorization, CancellationToken ct = default)
-    {
-        if (user.GetUserId() is not { } userId)
-            return null;
-
-        var managed = await permissions.GetOwnersAsync(userId, TasksPermissions.Manage, ct);
-        return new TasksAccess(
-            userId,
-            (await authorization.AuthorizeAsync(user, TasksPolicies.Read)).Succeeded,
-            managed.Where(o => string.Equals(o.Kind, TeamOwner.Kind, StringComparison.Ordinal)).Select(o => o.Id).ToHashSet());
-    }
+    /// <summary>The system roles that see every task: <see cref="TasksPolicies.Read"/> requires the same.</summary>
+    public static readonly string[] SeesAllRoles = [TasksSystemRoles.TasksAdmin, RoleNames.Board, RoleNames.Admin];
 
     public bool Manages(Guid teamId) => ManagedTeamIds.Contains(teamId);
 
@@ -42,9 +29,6 @@ internal sealed record TasksAccess(Guid UserId, bool SeesAll, IReadOnlySet<Guid>
     public bool Manages(TaskInfo task) =>
         string.Equals(task.Owner.Kind, TeamOwner.Kind, StringComparison.Ordinal) && Manages(task.Owner.Id);
 
-    /// <summary>Moving a task needs <c>Tasks.Manage</c> on both teams.</summary>
-    public bool CanMove(TaskInfo task, Guid toTeamId) => Manages(task) && Manages(toTeamId);
-
     public bool IsConfirmedOn(TaskInfo task) =>
         task.Assignments.Any(a => a.IsConfirmed && a.UserId == UserId);
 
@@ -52,11 +36,11 @@ internal sealed record TasksAccess(Guid UserId, bool SeesAll, IReadOnlySet<Guid>
         task.Assignments.Any(a => !a.IsConfirmed && a.UserId == UserId);
 
     /// <summary>
-    /// Whether the claim button shows: a task the person can see, not done or cancelled, with a free slot, that they are
-    /// not already on or waiting on. The service enforces the same state rules; seeing the task is only checked here.
+    /// Whether the claim button shows: an active account, a task the person can see, not done or cancelled, with a free
+    /// slot, that they are not already on or waiting on. The service enforces the same state rules; seeing the task is only checked here.
     /// </summary>
     public bool CanClaim(TaskInfo task) =>
-        CanSee(task) && !task.IsFinished && task.OpenSlots > 0 && task.Assignments.All(a => a.UserId != UserId);
+        IsActive && CanSee(task) && !task.IsFinished && task.OpenSlots > 0 && task.Assignments.All(a => a.UserId != UserId);
 
     /// <summary>The person's own part in a task, for the buttons a page shows. Null when they have none and cannot claim.</summary>
     public MyPlace? PlaceOn(TaskInfo task) =>

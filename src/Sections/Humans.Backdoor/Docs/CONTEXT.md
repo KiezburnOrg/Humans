@@ -24,7 +24,7 @@ Making a key (for yourself, or Admin for someone else), swapping it for a fresh 
 _Avoid_: make, issue, allocate
 
 **MCP endpoint**:
-`/api/backdoor/mcp`, where an AI client connects with an API key or through Sign in with Humans, and asks which tools it may use.
+`/mcp`, where an AI client connects with an API key or through Sign in with Humans, and asks which tools it may use.
 
 **Sign in with Humans**:
 The way the Claude apps connect: the person signs in to Humans in a browser tab and presses Allow, instead of pasting a key.
@@ -35,11 +35,15 @@ One person's Allow for an app through Sign in with Humans. It acts as that perso
 _Avoid_: authorization, grant, session
 
 **Client id**:
-The fixed name (`humans-claude`) the person types into Claude so Humans knows which app is asking.
+How Humans knows which app is asking: the address of the app's own metadata page, which the app sends by itself; `humans-claude`, which people once typed into Claude, still works for their connections.
 _Avoid_: app id, client secret
 
 **Tool**:
 One named thing the MCP endpoint lets a client do, such as `hello`. Each declares a scope.
+
+**Gateway**:
+The four tools `/mcp` lists: `find_tools`, `describe_tool`, `read` and `write`. Every other tool is found and run through them.
+_Avoid_: proxy, router
 _Avoid_: function, command
 
 **Scope**:

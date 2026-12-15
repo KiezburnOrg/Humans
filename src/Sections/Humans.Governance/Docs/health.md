@@ -1,6 +1,5 @@
 <!-- freshness:triggers
   src/Sections/Humans.Governance/**
-  src/Sections/Humans.Governance.Contracts/**
 -->
 
 # Governance — target shape
@@ -36,7 +35,7 @@ every version is kept. An Admin who has to know the numbers early can look, and 
 recorded and published beside the result. At the announced time, or when an Admin stops it,
 the count is taken once and stored, the outcome is shown with every elimination round, and a
 plain-text block is produced for the Secretary to paste into the minutes. An Admin may also
-extend the deadline or call the whole thing off with a reason. Nothing reopens.
+call the whole thing off with a reason. Nothing reopens.
 
 **Membership standing.** Separately, this section answers "is this person in good standing?"
 for the rest of the app: are they approved, suspended, awaiting approval, deleting, or missing
@@ -49,7 +48,7 @@ The external surface, grouped by the question each group answers.
 
 | # | Question shape | Where it is answered | Surface |
 |---|---|---|---|
-| S1 | *What tier applications does this person have, and what happened to them?* | internal management + own pages | `GetUserApplicationsAsync`, `GetUserApplicationDetailAsync`, `GetSubmittedApplicationForUserAsync`; `GET /Governance`, `GET /Governance/Applications`, `GET /Governance/Applications/Details/{id}` |
+| S1 | *What tier applications does this person have, and what happened to them?* | internal management + own pages | `GetUserApplicationsAsync`, `GetUserApplicationDetailAsync`; `GET /Governance`, `GET /Governance/Applications`, `GET /Governance/Applications/Details/{id}` |
 | S2 | *What tier does this person hold today?* | contracts read surface | `HasActiveApprovedTierAsync`, `GetActiveApprovedTierUserIdsAsync`, `GetMembershipTierAsync`, `GetMembershipTiersAsync` |
 | S3 | *What is still on the Board's plate?* | internal management + admin pages + Notifications' meter contributor | `GetUnvotedApplicationCountAsync`, `GetPendingApplicationCountAsync`, `GetAdminStatsAsync`; `GET /Governance/Applications/Admin`, `GET /Governance/BoardVoting` |
 | S4 | *Move one application along its state machine* | the decision service, own pages only | `ValidateSubmission`, `SubmitAsync`, `WithdrawAsync`, `CastBoardVoteAsync`, `ApproveAsync`, `RejectAsync`; `POST /Governance/Applications/Create`, `POST /Governance/BoardVoting/Vote`, `POST /Governance/BoardVoting/Finalize` |
@@ -57,8 +56,8 @@ The external surface, grouped by the question each group answers.
 | S6 | *Is this person in good standing, and what are they missing?* | membership-calculator read surface | the whole of `IMembershipCalculator`: consent completeness (per person, per team, batched), the consolidated snapshot, the standing partition, required-team resolution |
 | S7 | *What is the association voting on, and may I vote?* | own pages only | `GetVotesForMemberAsync`, `GetVoteForMemberAsync`; `GET /Governance/Votes`, `GET /Governance/Votes/{id}` |
 | S8 | *Record what I choose, and let me change it* | own pages only | `CastBallotAsync`; `POST /Governance/Votes/{id}/Ballot` |
-| S9 | *Author a motion and run its lifecycle* | own admin pages only | `GetAllForAdminAsync`, `GetDraftAsync`, `CreateDraftAsync`, `UpdateDraftAsync`, `PreFillTranslationsAsync`, `DeleteDraftAsync`, `OpenAsync`, `StopAsync`, `ExtendAsync`, `CancelAsync`; `GET /Governance/Votes/Admin`, `GET/POST /Governance/Votes/Admin/Create`, `GET/POST /Governance/Votes/Admin/{id}/Edit`, `POST /Governance/Votes/Admin/{id}/Delete`, `POST /Governance/Votes/Admin/{id}/Open`, `POST /Governance/Votes/Admin/{id}/Stop`, `POST /Governance/Votes/Admin/{id}/Extend`, `POST /Governance/Votes/Admin/{id}/Cancel` |
-| S10 | *What did the vote decide, and who looked early?* | own pages only | `GetResultsAsync`, `PeekAsync`, `GetBallotsForBoardAsync`; `GET /Governance/Votes/{id}/Results`, `GET /Governance/Votes/{id}/Results.csv`, `GET /Governance/Votes/Admin/{id}/Peek`, `GET /Governance/Votes/Admin/{id}/Ballots` |
+| S9 | *Author a motion and run its lifecycle* | own admin pages only | `GetAllForAdminAsync`, `GetDraftAsync`, `CreateDraftAsync`, `UpdateDraftAsync`, `PreFillTranslationsAsync`, `DeleteDraftAsync`, `OpenAsync`, `StopAsync`, `CancelAsync`; `GET /Governance/Assembly/Admin/{id}/Edit` (agenda rows), `GET/POST /Governance/Votes/Admin/Create`, `GET/POST /Governance/Votes/Admin/{id}/Edit`, `POST /Governance/Votes/Admin/{id}/Delete`, `POST /Governance/Votes/Admin/{id}/Stop`, `POST /Governance/Votes/Admin/{id}/Cancel` |
+| S10 | *What did the vote decide, and who looked early?* | own pages only | `GetResultsAsync`, `PeekAsync`; `GET /Governance/Votes/{id}/Results`, `GET /Governance/Votes/{id}/Results.csv`, `GET /Governance/Votes/Admin/{id}/Peek` |
 | S11 | *Keep the automation honest while nobody is looking* | job-only | `RunSweepAsync`; `AssemblyVoteLapseJob` |
 | S12 | *GDPR and identity plumbing* | crosscut contracts | three `IUserDataContributor` export and erasure declarations (applications, membership tier, assembly votes), three `IUserMerge` re-FK paths |
 
@@ -76,8 +75,8 @@ Load-bearing consequences of the grouping:
 
 Written fresh from the shapes, not from today's folders.
 
-- **`applications` aggregate**: `Application` (+ `ApplicationStateHistory`, `BoardVote` as
-  aggregate-local children) and the per-member tier row it grants, one repository as the sole
+- **`applications` aggregate**: `Application` (+ `BoardVote` as
+  an aggregate-local child) and the per-member tier row it grants, one repository as the sole
   reader/writer of those tables, one service holding the state-machine rules and the fan-out to
   email / notifications / audit / system teams. S1–S5 are this. The tier register is a second
   table in the same repository because an approval writes both in one save.
@@ -93,8 +92,7 @@ Written fresh from the shapes, not from today's folders.
 - **Presentation**: one controller per audience (own applications, Board voting, the section
   index, member-facing votes, vote administration); view components for the member dashboard
   and the admin dashboard; one admin nav group; one job contribution carrying three jobs.
-- **Contracts leaf**: membership-tier and active-term reads, `MembershipTier` and
-  `MembershipStatusLabels`. Applications, state snapshots and `ApplicationStatus` stay
+- **Contracts leaf**: membership-tier and active-term reads and `MembershipTier`. Applications, state snapshots and `ApplicationStatus` stay
   internal. Governance publishes no write interface.
 
 Nothing that is only called from inside the section belongs on an interface.
@@ -122,10 +120,7 @@ Each cites the line that enforces it.
 - A tier lapses only when no Approved application for it is still in term; the member drops to
   their other in-term tier, or to Volunteer, and each drop is audited
   (`Services/MembershipTierService.cs:47`).
-- `application_state_history` is append-only in normal operation: the repository offers no
-  update or delete for it. GDPR erasure is the one exception, nulling `Notes` on the rows of the
-  person's own applications and on the rows they authored as a Board member
-  (`Data/ApplicationRepository.cs:317`, `:337`).
+- The history line renders from the application row; the old state-history table is dropped.
 - Casting a Board vote is Board-only and finalizing is Admin-only
   (`Controllers/GovernanceBoardVotingController.cs:113`, `:156`).
 
@@ -201,15 +196,13 @@ Specified but not built. Reserved, not ranked, not to be built by a doctor run.
   decision, and is meant to become Board-or-Admin once the process has run once or twice
   (`Controllers/GovernanceVotesAdminController.cs:127`). A policy-constant change, not a
   redesign.
-- **The temporary term-expiry repair page.** `GET /Governance/Applications/Admin/TermExpiry`
-  and its POST exist to rewrite rows approved under the pre-September-2026 rule, and are marked
-  for deletion once QA and production are clean (`Section.cs:184`).
 
 ## 6. Deliberately not done
 
 - **No caching decorator on either aggregate.** A handful of Board-driven writes a week does
-  not pay for one, and on votes a cached tally is a leaked tally. The per-Board-member voting
-  badge is the one cached read, inline in the service, two minutes.
+  not pay for one, and on votes a cached tally is a leaked tally. The two cached reads are
+  decorators over the read interfaces: every non-Volunteer tier (the tier pill) and each Board
+  member's unvoted count (the voting pill).
 - **No concurrency token.** Repo-wide rule. The vote lane does not need one either: it takes
   the row's lock and compares the state it read, which is a narrower guarantee than a version
   column and does not put one on every table.
@@ -237,8 +230,8 @@ Settled decisions. Do not re-litigate.
   `ISystemRoleService`. It is not: injecting them directly closes a DI cycle through
   `ISystemTeamSync` and trips `ValidateOnBuild`. Same for the lazy `IConsentService`
   resolve through `IServiceProvider` inside `MembershipCalculator`.
-- `Humans.Governance` references whole sections, `Humans.Consent` and `Humans.Onboarding`,
-  for their resource markers alone. Both are acyclic and disclosed in the csproj.
+- `Humans.Governance` references the whole `Humans.Consent` section for `ILegalDocumentService`
+  (the statutes on `/Governance`). It is acyclic and disclosed in the csproj.
 - The Contracts leaf exists as a separate project, not a folder, because Base-resident consumers
   read through it; a folder inside the section would make Base reference a section.
 - `FinalizeAsync` loads the votes and calls `RemoveRange` rather than `ExecuteDeleteAsync`

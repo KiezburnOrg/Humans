@@ -1,7 +1,6 @@
 using Humans.Governance.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using AwesomeAssertions;
-using Humans.Budget.Contracts;
 using Humans.Campaigns.Contracts;
 using Humans.Users.Contracts;
 using Humans.Tickets.Data;
@@ -19,6 +18,8 @@ namespace Humans.Tickets.Tests.Services;
 
 public sealed class TicketQueryServiceHoldingsTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
+
     private static readonly Guid UserA = Guid.NewGuid();
     private static readonly Guid UserB = Guid.NewGuid();
 
@@ -35,7 +36,6 @@ public sealed class TicketQueryServiceHoldingsTests
         _service = new TicketQueryService(
             FixedOrgTimeZone.Madrid, _ticketRepo,
             _transferRepo,
-            Substitute.For<IBudgetService>(),
             Substitute.For<ICampaignService>(),
             _users,
             Substitute.For<IUserEmailService>(),
@@ -45,7 +45,7 @@ public sealed class TicketQueryServiceHoldingsTests
             Substitute.For<IAuditLogService>(),
             SystemClock.Instance,
             Substitute.For<IEventParticipationRepository>(),
-            Substitute.For<ITicketCheckoutService>());
+            Substitute.For<ITicketCheckoutService>(), TestTicketsCaller.Create(Caller));
 
         // Default: no orders, no visible attendees
         _ticketRepo.GetOrdersMatchedToUserAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
@@ -55,15 +55,15 @@ public sealed class TicketQueryServiceHoldingsTests
     }
 
     [HumansFact]
-    public async Task ReturnsEmpty_WhenUserHasNoOrdersAndNoAttendees()
+    public async Task Holdings_NoOrdersOrAttendees_ReturnsEmpty()
     {
-        var result = await _service.GetUserTicketHoldingsAsync(UserA, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTicketHoldingsAsync(UserA);
         result.OrderCount.Should().Be(0);
         result.Tickets.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task CountsOrdersByBuyerAndAttendeeNamesByCurrentOwner()
+    public async Task Holdings_Orders_CountByBuyer()
     {
         // UserA bought 2 orders.
         var order1Id = Guid.NewGuid();
@@ -105,14 +105,14 @@ public sealed class TicketQueryServiceHoldingsTests
                 attendeeMatchedAOrder3
             ]);
 
-        var result = await _service.GetUserTicketHoldingsAsync(UserA, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTicketHoldingsAsync(UserA);
 
         result.OrderCount.Should().Be(2);
         result.Tickets.Should().HaveCount(2);
     }
 
     [HumansFact]
-    public async Task IncludesActiveAndVoidedTickets()
+    public async Task Holdings_VoidedTickets_AreIncluded()
     {
         var orderId = Guid.NewGuid();
         var order = new TicketOrder { Id = orderId, MatchedUserId = UserA };
@@ -139,7 +139,7 @@ public sealed class TicketQueryServiceHoldingsTests
         _ticketRepo.GetAttendeesVisibleToUserAsync(UserA, Arg.Any<CancellationToken>())
             .Returns([voided, active]);
 
-        var result = await _service.GetUserTicketHoldingsAsync(UserA, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTicketHoldingsAsync(UserA);
 
         result.Tickets.Should().HaveCount(2);
         result.Tickets.Should().ContainSingle(t => t.Status == TicketAttendeeStatus.Valid);
@@ -147,18 +147,16 @@ public sealed class TicketQueryServiceHoldingsTests
     }
 
     [HumansFact]
-    public async Task ExcludesTicketsTheUserBoughtButDoesNotHold_AndCarriesCheckedInAt()
+    public async Task Holdings_BoughtButNotHeld_AreExcluded()
     {
         var orderId = Guid.NewGuid();
         var order = new TicketOrder { Id = orderId, MatchedUserId = UserA };
-        var scannedAt = Instant.FromUtc(2026, 7, 1, 20, 0);
         var mine = new TicketAttendee
         {
             Id = Guid.NewGuid(),
             AttendeeName = "Mine",
             MatchedUserId = UserA,
             Status = TicketAttendeeStatus.Valid,
-            CheckedInAt = scannedAt,
             TicketOrder = order,
             TicketOrderId = orderId,
         };
@@ -181,11 +179,10 @@ public sealed class TicketQueryServiceHoldingsTests
         _ticketRepo.GetAttendeesVisibleToUserAsync(UserA, Arg.Any<CancellationToken>())
             .Returns([mine, someoneElses, unmatched]);
 
-        var result = await _service.GetUserTicketHoldingsAsync(UserA, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTicketHoldingsAsync(UserA);
 
         var row = result.Tickets.Should().ContainSingle().Subject;
-        row.AttendeeId.Should().Be(mine.Id);
-        row.CheckedInAt.Should().Be(scannedAt);
+        row.Should().Be(new UserTicketHoldingRow(mine.AttendeeName, mine.AttendeeEmail, mine.Status));
     }
 
     private static UserInfo UserWithVerifiedEmail(Guid id, string email) =>
@@ -202,13 +199,13 @@ public sealed class TicketQueryServiceHoldingsTests
         _users.GetAllUserInfosAsync(Arg.Any<CancellationToken>()).Returns([UserWithVerifiedEmail(UserA, "Ada@GoogleMail.com")]);
         _ticketRepo.GetValidAttendeeEmailsAsync(Arg.Any<CancellationToken>()).Returns(["ada@gmail.com", "other@example.com"]);
 
-        var result = await _service.GetUserTicketHoldingsAsync(UserA, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTicketHoldingsAsync(UserA);
 
         result.TicketCount.Should().Be(1);
     }
 
     [HumansFact]
-    public async Task TicketCountFallback_CountsNothingForAnAliasVerifiedByTwoUsers()
+    public async Task TicketCountFallback_AliasOfTwoUsers_CountsNothing()
     {
         // The sync leaves such an attendee unmatched; the fallback must not hand the ticket
         // to both users instead.
@@ -219,8 +216,7 @@ public sealed class TicketQueryServiceHoldingsTests
         ]);
         _ticketRepo.GetValidAttendeeEmailsAsync(Arg.Any<CancellationToken>()).Returns(["ada@gmail.com"]);
 
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        (await _service.GetUserTicketHoldingsAsync(UserA, ct)).TicketCount.Should().Be(0);
-        (await _service.GetUserTicketHoldingsAsync(UserB, ct)).TicketCount.Should().Be(0);
+        (await _service.GetUserTicketHoldingsAsync(UserA)).TicketCount.Should().Be(0);
+        (await _service.GetUserTicketHoldingsAsync(UserB)).TicketCount.Should().Be(0);
     }
 }

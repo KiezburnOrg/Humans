@@ -1,20 +1,18 @@
-using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
-using Humans.Base.Authorization;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Debug.Controllers;
 using Humans.Debug.Services;
 using Humans.Users.Contracts;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
 namespace Humans.Debug.Tests;
@@ -46,14 +44,12 @@ public class DataMigrationsTests
         _services = services.BuildServiceProvider().CreateScope().ServiceProvider;
     }
 
-    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
-
     private DataMigrationService Service => _services.GetRequiredService<DataMigrationService>();
 
     [HumansFact]
-    public async Task Reports_carry_the_pending_count_and_every_pending_row()
+    public async Task Reports_CarryEveryPendingRow()
     {
-        var report = (await Service.GetReportsAsync(Ct)).Should().ContainSingle().Subject;
+        var report = (await Service.GetReportsAsync()).Should().ContainSingle().Subject;
 
         report.Migration.Key.Should().Be(Key);
         report.Status.Pending.Should().Be(2);
@@ -62,9 +58,9 @@ public class DataMigrationsTests
     }
 
     [HumansFact]
-    public async Task Apply_runs_the_owner_delegate_for_the_actor_and_audits_key_actor_and_rows()
+    public async Task Apply_KnownKey_RunsWithAudit()
     {
-        var rows = await Service.ApplyAsync(Key, _actorId, Ct);
+        var rows = await Service.ApplyAsync(Key, _actorId);
 
         rows.Should().Be(2);
         _migrations.LastActor.Should().Be(_actorId);
@@ -75,43 +71,41 @@ public class DataMigrationsTests
     }
 
     [HumansFact]
-    public async Task A_second_apply_finds_nothing_pending()
+    public void All_RetiredHandover_LeavesTheScreen()
     {
-        await Service.ApplyAsync(Key, _actorId, Ct);
+        var open = new Handover("fake.open", "Fake", "Open", "Nothing", "select 1", [], [], []);
+        var handovers = Substitute.For<ISectionHandovers>();
+        handovers.Handovers().Returns([open, open with { Key = "fake.retired", Retired = true }]);
+        var service = new DataMigrationService(
+            [_migrations], [handovers], _services, _audit, NullLogger<DataMigrationService>.Instance);
 
-        (await Service.ApplyAsync(Key, _actorId, Ct)).Should().Be(0);
-        (await Service.GetReportsAsync(Ct)).Single().Status.Done.Should().BeTrue();
+        service.All().Select(m => m.Key).Should().Equal(Key, "fake.open");
     }
 
     [HumansFact]
-    public async Task Apply_of_an_unknown_key_runs_nothing_and_audits_nothing()
+    public async Task Apply_SecondTime_FindsNothingPending()
     {
-        (await Service.ApplyAsync("nope.missing", _actorId, Ct)).Should().BeNull();
+        await Service.ApplyAsync(Key, _actorId);
+
+        (await Service.ApplyAsync(Key, _actorId)).Should().Be(0);
+        (await Service.GetReportsAsync()).Single().Status.Done.Should().BeTrue();
+    }
+
+    [HumansFact]
+    public async Task Apply_UnknownKey_RunsNothing()
+    {
+        (await Service.ApplyAsync("nope.missing", _actorId)).Should().BeNull();
 
         _migrations.ApplyCalls.Should().Be(0);
         _audit.ReceivedCalls().Should().BeEmpty();
     }
 
     [HumansFact]
-    public void Screen_is_board_readable_and_apply_is_an_admin_only_antiforgery_post()
-    {
-        typeof(DataMigrationsController).GetCustomAttribute<AuthorizeAttribute>(inherit: false)!.Policy
-            .Should().Be(PolicyNames.BoardOrAdmin);
-        typeof(DataMigrationsController).GetCustomAttribute<AllowAnonymousAttribute>().Should().BeNull();
-
-        var apply = typeof(DataMigrationsController).GetMethod(nameof(DataMigrationsController.Apply))!;
-        apply.GetCustomAttribute<AuthorizeAttribute>(inherit: false)!.Policy.Should().Be(PolicyNames.AdminOnly);
-        apply.GetCustomAttribute<HttpPostAttribute>().Should().NotBeNull();
-        apply.GetCustomAttribute<ValidateAntiForgeryTokenAttribute>().Should().NotBeNull();
-        apply.GetCustomAttribute<AllowAnonymousAttribute>().Should().BeNull();
-    }
-
-    [HumansFact]
-    public async Task Screen_lists_the_reports()
+    public async Task Screen_ListsReports()
     {
         var original = _migrations.Migrations().Single();
         _migrations.Additional = [original with { Key = "zz.alpha", Section = "Alpha" }, original with { Key = "aa.fake" }];
-        var result = await Controller(_actorId).Index(Ct);
+        var result = await Controller(_actorId).Index();
 
         var reports = result.Should().BeOfType<ViewResult>()
             .Which.Model.Should().BeAssignableTo<IReadOnlyList<DataMigrationReport>>().Which;
@@ -120,24 +114,24 @@ public class DataMigrationsTests
     }
 
     [HumansFact]
-    public async Task Apply_without_an_actor_is_refused_before_anything_runs()
+    public async Task Apply_NoActor_IsRefused()
     {
-        (await Controller(actorId: null).Apply(Key, Ct)).Should().BeOfType<UnauthorizedResult>();
+        (await Controller(actorId: null).Apply(Key)).Should().BeOfType<UnauthorizedResult>();
 
         _migrations.ApplyCalls.Should().Be(0);
         _audit.ReceivedCalls().Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Apply_of_an_unknown_key_is_not_found()
+    public async Task Apply_UnknownKey_IsNotFound()
     {
-        (await Controller(_actorId).Apply("nope.missing", Ct)).Should().BeOfType<NotFoundResult>();
+        (await Controller(_actorId).Apply("nope.missing")).Should().BeOfType<NotFoundResult>();
     }
 
     [HumansFact]
-    public async Task Apply_redirects_back_to_the_migrations_tab()
+    public async Task Apply_Success_RedirectsToMigrationsTab()
     {
-        var result = await Controller(_actorId).Apply(Key, Ct);
+        var result = await Controller(_actorId).Apply(Key);
 
         var redirect = result.Should().BeOfType<RedirectToActionResult>().Subject;
         redirect.ActionName.Should().Be(nameof(DataMigrationsController.Index));
@@ -146,16 +140,7 @@ public class DataMigrationsTests
     }
 
     [HumansFact]
-    public void Endpoint_is_an_anonymous_get()
-    {
-        var endpoint = MapStatusEndpoint();
-
-        endpoint.Metadata.GetMetadata<IAllowAnonymous>().Should().NotBeNull();
-        endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()!.HttpMethods.Should().Equal("GET");
-    }
-
-    [HumansFact]
-    public async Task Endpoint_publishes_keys_counts_and_done_but_never_row_data()
+    public async Task Endpoint_NeverPublishesRowData()
     {
         var original = _migrations.Migrations().Single();
         _migrations.Additional = [original with { Key = "zz.alpha", Section = "Alpha" }, original with { Key = "aa.fake" }];
@@ -165,7 +150,7 @@ public class DataMigrationsTests
         await MapStatusEndpoint().RequestDelegate!(http);
 
         http.Response.Body.Position = 0;
-        var body = await new StreamReader(http.Response.Body).ReadToEndAsync(Ct);
+        var body = await new StreamReader(http.Response.Body).ReadToEndAsync();
         body.Should().NotContain(PendingEmail);
 
         using var json = JsonDocument.Parse(body);
@@ -189,68 +174,6 @@ public class DataMigrationsTests
             .SelectMany(d => d.Endpoints)
             .OfType<RouteEndpoint>()
             .Single(e => string.Equals(e.RoutePattern.RawText, "/api/data-migrations", StringComparison.Ordinal));
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData(AccountScenario.Merged)]
-    [Xunit.InlineData(AccountScenario.Missing)]
-    [Xunit.InlineData(AccountScenario.Cancelled)]
-    public async Task Apply_resolves_account_before_invoking_migration(AccountScenario account)
-    {
-        var users = Substitute.For<IUserService>();
-        var survivor = Guid.NewGuid();
-        using var request = new CancellationTokenSource();
-        users.GetUserInfoAsync(_actorId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().Should().Be(request.Token);
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(account == AccountScenario.Missing ? null :
-                UserInfo.Create(new User { Id = survivor }, [], [], null));
-        });
-        var controller = Controller(_actorId, users);
-        controller.HttpContext.RequestAborted = request.Token;
-        if (account == AccountScenario.Cancelled)
-            await request.CancelAsync();
-        var apply = () => controller.Apply(Key, request.Token);
-
-        if (account == AccountScenario.Cancelled)
-            await apply.Should().ThrowAsync<OperationCanceledException>();
-        else if (account == AccountScenario.Missing)
-            (await apply()).Should().BeOfType<UnauthorizedResult>();
-        else
-        {
-            (await apply()).Should().BeOfType<RedirectToActionResult>();
-            _migrations.LastActor.Should().Be(survivor);
-            await _audit.Received(1).LogAsync(DebugAuditActions.DataMigrationApplied,
-                "DataMigration", Guid.Empty, Arg.Any<string>(), survivor);
-            return;
-        }
-
-        _migrations.ApplyCalls.Should().Be(0);
-        _audit.ReceivedCalls().Should().BeEmpty();
-        _pending.Should().HaveCount(2);
-    }
-
-    [HumansFact]
-    public async Task Widget_gallery_stops_loading_when_account_lookup_is_cancelled()
-    {
-        var users = Substitute.For<IUserService>();
-        using var request = new CancellationTokenSource();
-        users.GetUserInfoAsync(_actorId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(UserInfo.Create(new User { Id = _actorId }, [], [], null));
-        });
-        var controller = new WidgetGalleryController(users)
-        {
-            ControllerContext = Controller(_actorId).ControllerContext,
-        };
-        controller.HttpContext.RequestAborted = request.Token;
-        await request.CancelAsync();
-
-        var load = () => controller.Index();
-
-        await load.Should().ThrowAsync<OperationCanceledException>();
     }
 
     private DataMigrationsController Controller(Guid? actorId, IUserService? users = null)

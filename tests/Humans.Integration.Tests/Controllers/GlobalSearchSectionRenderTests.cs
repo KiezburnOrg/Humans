@@ -35,18 +35,17 @@ namespace Humans.Integration.Tests.Controllers;
 public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact(Timeout = 180000)]
-    public async Task Every_bucket_renders_through_its_own_sections_view_component()
+    public async Task Buckets_Render_UseOwnViewComponent()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var token = $"Zqx{Guid.NewGuid():N}"[..12];
         var eventId = await Factory.SeedActiveEventAsync();
-        var seeded = await SeedOneRowPerBucketAsync(token, 0, eventId, Factory.Services, ct);
+        var seeded = await SeedOneRowPerBucketAsync(token, 0, eventId, Factory.Services);
 
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
-        var response = await Client.GetAsync($"/Search?q={token}", ct);
+        var response = await Client.GetAsync($"/Search?q={token}");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         html.Should().Contain($"{token} Team", because: "Teams' component fetched the name off the id");
         html.Should().Contain($"href=\"/Teams/{seeded.TeamSlug}\"",
@@ -62,44 +61,30 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
         html.Should().Contain("/Events/Browse?q=", because: "Events' component built the Browse link");
     }
 
-    /// <summary>The widget gallery catalogs all four rows, so it needs its own <c>@addTagHelper</c> lines.</summary>
-    /// <remarks>
-    /// The gallery keys each card off the first real row it finds, so for the two kinds the environment already has
-    /// it asserts the fallback is absent and no literal tag survives. The rota and the event are the only ones a fresh
-    /// database holds, so those carry the token assertion.
-    /// </remarks>
     [HumansFact(Timeout = 180000)]
-    public async Task The_widget_gallery_binds_all_four_rows()
+    public async Task WidgetGallery_SeededSearchResults_UsesSampleRows()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var token = $"Zqx{Guid.NewGuid():N}"[..12];
         var eventId = await Factory.SeedActiveEventAsync();
-        await SeedOneRowPerBucketAsync(token, 0, eventId, Factory.Services, ct);
+        await SeedOneRowPerBucketAsync(token, 0, eventId, Factory.Services);
 
-        await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
-        var response = await Client.GetAsync("/Debug/WidgetGallery", ct);
+        await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
+        var response = await Client.GetAsync("/Development/Components");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
-
-        foreach (var fallback in new[] { "No team in", "No camp in", "No rota in", "No approved event" })
-        {
-            html.Should().NotContain(fallback,
-                because: $"the seeding gives every card a key, so \"{fallback}…\" means the component never ran");
-        }
-
-        html.Should().Contain($"{token} Rota", because: "the seeded rota is the only one, so Shifts' card must show it");
-        html.Should().Contain($"{token} Event", because: "the seeded event is the only one, so Events' card must show it");
+        var html = await response.Content.ReadAsStringAsync();
+        html.Should().Contain("Sample department").And.Contain("Sample barrio")
+            .And.Contain("Gate Support").And.Contain("Sample workshop");
+        html.Should().NotContain(token, "the gallery must not pick a real row from any search bucket");
     }
 
     /// <summary>Tripling the rows in each bucket must not move the query count.</summary>
     [HumansFact(Timeout = 180000)]
-    public async Task Tripling_the_rows_costs_no_extra_query()
+    public async Task Search_TripledRows_AddsNoQuery()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var token = $"Zqx{Guid.NewGuid():N}"[..12];
         var eventId = await Factory.SeedActiveEventAsync();
-        await SeedOneRowPerBucketAsync(token, 0, eventId, Factory.Services, ct);
+        await SeedOneRowPerBucketAsync(token, 0, eventId, Factory.Services);
 
         var counter = new DbCommandCounter();
         // Replace the factory outright: Program.cs's UseSerilog swaps ILoggerFactory and drops added providers. Scoped to
@@ -109,29 +94,29 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
         var client = counted.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
         // Dev login against this host directly: the factory helper resolves the id through the other host's caches,
         // which never saw it.
-        await client.GetAsync($"/dev/login/{DevPersona.Admin.Slug}", ct);
+        await client.GetAsync($"/dev/login/{DevPersona.Admin.Slug}");
 
         // A counter that never moves would make the comparison below pass vacuously.
-        await client.GetAsync($"/Search?q={token}", ct);
+        await client.GetAsync($"/Search?q={token}");
         counter.Count.Should().BeGreaterThan(0, because: "the cold pass has to reach the database");
 
-        var oneRowPerBucket = await MeasureSearchAsync(counter, client, token, ct);
+        var oneRowPerBucket = await MeasureSearchAsync(counter, client, token);
 
-        await SeedOneRowPerBucketAsync(token, 1, eventId, counted.Services, ct);
-        await SeedOneRowPerBucketAsync(token, 2, eventId, counted.Services, ct);
-        var threeRowsPerBucket = await MeasureSearchAsync(counter, client, token, ct);
+        await SeedOneRowPerBucketAsync(token, 1, eventId, counted.Services);
+        await SeedOneRowPerBucketAsync(token, 2, eventId, counted.Services);
+        var threeRowsPerBucket = await MeasureSearchAsync(counter, client, token);
 
         threeRowsPerBucket.Should().Be(oneRowPerBucket,
             because: "every row is served from its section's cache, so row count must not reach the database");
     }
 
     private static async Task<int> MeasureSearchAsync(
-        DbCommandCounter counter, HttpClient client, string token, CancellationToken ct)
+        DbCommandCounter counter, HttpClient client, string token)
     {
         // Warm first: the per-rota view cache fills a row at a time, so the cold pass isn't the steady state.
-        await client.GetAsync($"/Search?q={token}", ct);
+        await client.GetAsync($"/Search?q={token}", CancellationToken.None);
         counter.Reset();
-        var response = await client.GetAsync($"/Search?q={token}", ct);
+        var response = await client.GetAsync($"/Search?q={token}", CancellationToken.None);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         return counter.Count;
     }
@@ -172,7 +157,7 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
     /// asserts on.
     /// </summary>
     private static async Task<SeededRows> SeedOneRowPerBucketAsync(
-        string token, int index, Guid eventId, IServiceProvider rootServices, CancellationToken ct)
+        string token, int index, Guid eventId, IServiceProvider rootServices)
     {
         var suffix = index == 0 ? string.Empty : $" {index}";
         var slugSuffix = index == 0 ? string.Empty : $"-{index}";
@@ -191,7 +176,7 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
             UpdatedAt = now,
         };
         teamsDb.Teams.Add(team);
-        await teamsDb.SaveChangesAsync(ct);
+        await teamsDb.SaveChangesAsync(CancellationToken.None);
 
         var campsDb = sp.GetRequiredService<CampsDbContext>();
         var camp = new Camp
@@ -215,7 +200,7 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
             CreatedAt = now,
             UpdatedAt = now,
         });
-        await campsDb.SaveChangesAsync(ct);
+        await campsDb.SaveChangesAsync(CancellationToken.None);
 
         // Through Shifts' own verbs: a rota hangs off the section's knobs row for the event, and a rota with no shifts
         // is invisible to every rota-listing read, so the gallery card would be untestable.
@@ -232,7 +217,7 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
 
         await using var eventsDb = await sp
             .GetRequiredService<IDbContextFactory<EventGuideDbContext>>()
-            .CreateDbContextAsync(ct);
+            .CreateDbContextAsync(CancellationToken.None);
         var category = new EventCategory
         {
             Id = Guid.NewGuid(),
@@ -256,13 +241,13 @@ public class GlobalSearchSectionRenderTests(HumansTestDatabase database) : Integ
             SubmittedAt = now,
             LastUpdatedAt = now,
         });
-        await eventsDb.SaveChangesAsync(ct);
+        await eventsDb.SaveChangesAsync(CancellationToken.None);
 
         // Teams, Camps and Events serve search from Singleton snapshots warmed at startup. Events has no reload hook,
         // so a category save, its stale-projection signal, drives the reload.
         sp.GetRequiredService<CachingTeamService>().InvalidateActiveTeamsCache();
         sp.GetRequiredService<CachingCampService>().Clear();
-        await sp.GetRequiredService<IEventManagement>().UpdateCategoryAsync(category, ct);
+        await sp.GetRequiredService<IEventManagement>().UpdateCategoryAsync(category, CancellationToken.None);
 
         return new SeededRows(team.Slug, team.Id, camp.Slug);
     }

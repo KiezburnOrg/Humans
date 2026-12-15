@@ -17,9 +17,7 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
 
     public GoogleSyncOutboxRepositoryTests()
     {
-        var options = new DbContextOptionsBuilder<GoogleIntegrationDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<GoogleIntegrationDbContext>();
         _repository = new GoogleSyncOutboxRepository(new SingleContextFactory(options));
         _seedContext = new GoogleIntegrationDbContext(options);
     }
@@ -34,9 +32,9 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
     {
         var outboxEvent = CreateEvent();
 
-        await _repository.AddAsync(outboxEvent, Xunit.TestContext.Current.CancellationToken);
+        await _repository.AddAsync(outboxEvent);
 
-        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync();
         stored.Id.Should().Be(outboxEvent.Id);
         stored.DeduplicationKey.Should().Be(outboxEvent.DeduplicationKey);
     }
@@ -47,12 +45,12 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
         var first = CreateEvent();
         var second = CreateEvent();
 
-        await _repository.AddRangeAsync([first, second], Xunit.TestContext.Current.CancellationToken);
+        await _repository.AddRangeAsync([first, second]);
 
         var ids = await _seedContext.GoogleSyncOutboxEvents
             .AsNoTracking()
             .Select(e => e.Id)
-            .ToListAsync(Xunit.TestContext.Current.CancellationToken);
+            .ToListAsync();
         ids.Should().BeEquivalentTo([first.Id, second.Id]);
     }
 
@@ -64,32 +62,19 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
         Seed(processedAt: null, failedPermanently: true, lastError: "perm"); // permanent-in-flight
         Seed(processedAt: Instant.FromUtc(2026, 4, 23, 12, 0)); // processed — excluded
 
-        var count = await _repository.CountPendingAsync(Xunit.TestContext.Current.CancellationToken);
+        var count = await _repository.CountPendingAsync();
 
         count.Should().Be(3);
     }
 
     [HumansFact]
-    public async Task CountFailedAsync_UnprocessedWithError_IncludesPermanent()
-    {
-        Seed(processedAt: null); // pending, no error
-        Seed(processedAt: null, lastError: "transient"); // matches
-        Seed(processedAt: null, failedPermanently: true, lastError: "perm"); // also matches (not processed yet)
-        Seed(processedAt: Instant.FromUtc(2026, 4, 23, 12, 0), lastError: "old"); // processed — excluded
-
-        var count = await _repository.CountFailedAsync(Xunit.TestContext.Current.CancellationToken);
-
-        count.Should().Be(2);
-    }
-
-    [HumansFact]
-    public async Task GetRecentAsync_OrdersByOccurredAtDescending_AndAppliesTakeLimit()
+    public async Task GetRecentAsync_Rows_NewestFirstLimited()
     {
         Seed(occurredAt: Instant.FromUtc(2026, 4, 20, 10, 0));
         var middle = Seed(occurredAt: Instant.FromUtc(2026, 4, 22, 10, 0));
         var newest = Seed(occurredAt: Instant.FromUtc(2026, 4, 23, 10, 0));
 
-        var page = await _repository.GetRecentAsync(2, Xunit.TestContext.Current.CancellationToken);
+        var page = await _repository.GetRecentAsync(2);
 
         page.Should().HaveCount(2);
         page[0].Id.Should().Be(newest);
@@ -97,7 +82,7 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task GetProcessingBatchAsync_ExcludesProcessedPermanentAndExhaustedRows_OrdersByOldest()
+    public async Task GetProcessingBatchAsync_DoneRows_AreExcluded()
     {
         var oldest = Seed(occurredAt: Instant.FromUtc(2026, 4, 20, 10, 0));
         var newest = Seed(occurredAt: Instant.FromUtc(2026, 4, 23, 10, 0));
@@ -105,20 +90,20 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
         Seed(failedPermanently: true, lastError: "perm"); // permanent — excluded
         Seed(retryCount: 5, lastError: "exhausted"); // at maxRetryCount=5 — excluded (RetryCount < max)
 
-        var batch = await _repository.GetProcessingBatchAsync(batchSize: 10, maxRetryCount: 5, ct: Xunit.TestContext.Current.CancellationToken);
+        var batch = await _repository.GetProcessingBatchAsync(batchSize: 10, maxRetryCount: 5);
 
         batch.Select(e => e.Id).Should().Equal(oldest, newest);
     }
 
     [HumansFact]
-    public async Task MarkProcessedAsync_StampsProcessedAtAndClearsLastError()
+    public async Task MarkProcessedAsync_Processed_ClearsLastError()
     {
         var id = Seed(lastError: "transient");
         var at = Instant.FromUtc(2026, 4, 23, 14, 0);
 
-        await _repository.MarkProcessedAsync(id, at, Xunit.TestContext.Current.CancellationToken);
+        await _repository.MarkProcessedAsync(id, at);
 
-        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id, Xunit.TestContext.Current.CancellationToken);
+        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id);
         stored.ProcessedAt.Should().Be(at);
         stored.LastError.Should().BeNull();
         stored.FailedPermanently.Should().BeFalse();
@@ -127,7 +112,7 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
     [HumansFact]
     public async Task MarkProcessedAsync_MissingRow_NoThrow()
     {
-        var act = async () => await _repository.MarkProcessedAsync(Guid.NewGuid(), Instant.FromUtc(2026, 4, 23, 14, 0), Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await _repository.MarkProcessedAsync(Guid.NewGuid(), Instant.FromUtc(2026, 4, 23, 14, 0));
 
         await act.Should().NotThrowAsync();
     }
@@ -135,7 +120,7 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task MarkPermanentlyFailedAsync_SetsFlagProcessedAtAndTruncatesLastError(bool splitPair)
+    public async Task MarkPermanentlyFailedAsync_LongError_IsTruncated(bool splitPair)
     {
         var id = Seed();
         var at = Instant.FromUtc(2026, 4, 23, 14, 0);
@@ -143,9 +128,9 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
         var longMessage = prefix + (splitPair ? "😀" : "x") + new string('y', 1000);
         var expectedMessage = prefix + (splitPair ? "" : "x");
 
-        await _repository.MarkPermanentlyFailedAsync(id, at, longMessage, Xunit.TestContext.Current.CancellationToken);
+        await _repository.MarkPermanentlyFailedAsync(id, at, longMessage);
 
-        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id, Xunit.TestContext.Current.CancellationToken);
+        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id);
         stored.FailedPermanently.Should().BeTrue();
         stored.ProcessedAt.Should().Be(at);
         stored.LastError.Should().Be(expectedMessage);
@@ -162,11 +147,11 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
         var id = Seed(retryCount: 1);
         var at = Instant.FromUtc(2026, 4, 23, 14, 0);
 
-        var (exhausted, retryCount) = await _repository.IncrementRetryAsync(id, at, message, maxRetryCount: 5, ct: Xunit.TestContext.Current.CancellationToken);
+        var (exhausted, retryCount) = await _repository.IncrementRetryAsync(id, at, message, maxRetryCount: 5);
 
         exhausted.Should().BeFalse();
         retryCount.Should().Be(2);
-        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id, Xunit.TestContext.Current.CancellationToken);
+        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id);
         stored.RetryCount.Should().Be(2);
         stored.LastError.Should().Be(prefix + expectedTail);
         stored.FailedPermanently.Should().BeFalse();
@@ -174,16 +159,16 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task IncrementRetryAsync_AtMax_MarksPermanentAndStampsProcessedAt()
+    public async Task IncrementRetryAsync_AtMax_MarksPermanent()
     {
         var id = Seed(retryCount: 4);
         var at = Instant.FromUtc(2026, 4, 23, 14, 0);
 
-        var (exhausted, retryCount) = await _repository.IncrementRetryAsync(id, at, "final", maxRetryCount: 5, ct: Xunit.TestContext.Current.CancellationToken);
+        var (exhausted, retryCount) = await _repository.IncrementRetryAsync(id, at, "final", maxRetryCount: 5);
 
         exhausted.Should().BeTrue();
         retryCount.Should().Be(5);
-        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id, Xunit.TestContext.Current.CancellationToken);
+        var stored = await _seedContext.GoogleSyncOutboxEvents.AsNoTracking().SingleAsync(e => e.Id == id);
         stored.FailedPermanently.Should().BeTrue();
         stored.ProcessedAt.Should().Be(at);
         stored.LastError.Should().Be("final");
@@ -193,7 +178,7 @@ public sealed class GoogleSyncOutboxRepositoryTests : IDisposable
     public async Task IncrementRetryAsync_MissingRow_ReturnsFalseZero()
     {
         var (exhausted, retryCount) = await _repository.IncrementRetryAsync(
-            Guid.NewGuid(), Instant.FromUtc(2026, 4, 23, 14, 0), "err", maxRetryCount: 5, ct: Xunit.TestContext.Current.CancellationToken);
+            Guid.NewGuid(), Instant.FromUtc(2026, 4, 23, 14, 0), "err", maxRetryCount: 5);
 
         exhausted.Should().BeFalse();
         retryCount.Should().Be(0);

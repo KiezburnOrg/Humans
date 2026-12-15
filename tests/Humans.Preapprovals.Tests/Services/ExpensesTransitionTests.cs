@@ -15,6 +15,36 @@ namespace Humans.Preapprovals.Tests.Services;
 /// </summary>
 public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
 {
+    [HumansFact]
+    public async Task Release_RevokedHolder_ResolvesAfterCommit()
+    {
+        var program = await SeedProgramAsync();
+        var person = SeedUser();
+        var grant = await SeedGrantAsync(program, person, status: GrantStatus.Revoked, expenseReportId: Report);
+        var completions = new List<Func<CancellationToken, Task>>();
+        var service = NewService();
+        var result = await service.ReleaseAsync(grant.Id, Report, person, CancellationToken.None, completions.Add);
+        result.Refusal.Should().BeNull();
+        NotificationResolve.ReceivedCalls().Should().BeEmpty();
+        foreach (var completion in completions) await completion(CancellationToken.None);
+        await NotificationResolve.Received(1).ResolveBySourceKeyAsync(PreapprovalsNotificationSources.PreapprovalGrantDecided,
+            PreapprovalNotices.CorrectionSourceKey(grant.Id, Report), person, CancellationToken.None);
+        var after = await ReadGrantAsync(grant.Id);
+        after.Status.Should().Be(GrantStatus.Revoked);
+        after.ExpenseReportId.Should().Be(Report);
+        after.UpdatedAt.Should().Be(grant.UpdatedAt);
+    }
+
+    [HumansFact]
+    public async Task GetGrants_RevokedHolder_ProvidesExactPrompt()
+    {
+        var program = await SeedProgramAsync();
+        var grant = await SeedGrantAsync(program, status: GrantStatus.Revoked, expenseReportId: Report);
+        var option = (await NewService().GetGrantsAsync(CancellationToken.None)).Single(g => g.Id == grant.Id);
+        option.CorrectionPrompt.Should().Be((Report, PreapprovalsNotificationSources.PreapprovalGrantDecided.Name,
+            PreapprovalNotices.CorrectionSourceKey(grant.Id, Report)));
+    }
+
     private static readonly Guid Report = Guid.NewGuid();
     private static readonly Guid OtherReport = Guid.NewGuid();
 
@@ -43,9 +73,9 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         {
             var result = transition switch
             {
-                "claim" or "restamp" => await service.ClaimAsync(grant.Id, Report, person, Ct, afterCommit.Add),
-                "release" => await service.ReleaseAsync(grant.Id, Report, person, Ct, afterCommit.Add),
-                _ => await service.ConsumeAsync(grant.Id, Report, person, Ct, afterCommit.Add)
+                "claim" or "restamp" => await service.ClaimAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: afterCommit.Add),
+                "release" => await service.ReleaseAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: afterCommit.Add),
+                _ => await service.ConsumeAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: afterCommit.Add)
             };
             result.Refusal.Should().BeNull();
             AuditLog.ReceivedCalls().Should().BeEmpty();
@@ -58,11 +88,11 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
 
         AuditLog.ReceivedCalls().Should().HaveCount(commits ? 1 : 0);
         Notifications.ReceivedCalls().Should().HaveCount(commits && string.Equals(transition, "release", StringComparison.Ordinal) ? 1 : 0);
-        NotificationResolve.ReceivedCalls().Should().HaveCount(commits && string.Equals(transition, "claim", StringComparison.Ordinal) ? 1 : 0);
+        NotificationResolve.ReceivedCalls().Should().HaveCount(commits && transition is "claim" or "release" ? 1 : 0);
     }
 
     [HumansFact]
-    public async Task GetGrants_CarriesProgramManagers_UnderTheIdsTheyWereNamedWith()
+    public async Task GetGrants_ProgramManagers_KeepNamedIds()
     {
         var archivedId = Guid.NewGuid();
         var mine = await SeedProgramAsync(status: ProgramStatus.Closed, managers: archivedId);
@@ -70,20 +100,20 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         var consumed = await SeedGrantAsync(mine, status: GrantStatus.Consumed, expenseReportId: Report);
         var elsewhere = await SeedGrantAsync(other);
 
-        var grants = await NewService().GetGrantsAsync(Ct);
+        var grants = await NewService().GetGrantsAsync(CancellationToken.None);
 
         grants.Single(g => g.Id == consumed.Id).ManagerUserIds.Should().BeEquivalentTo([archivedId]);
         grants.Single(g => g.Id == elsewhere.Id).ManagerUserIds.Should().NotContain(archivedId);
     }
 
     [HumansFact]
-    public async Task Claim_Open_StampsAndHolds_ResolvesFileBy_Audits()
+    public async Task Claim_OpenGrant_IsHeld()
     {
         var program = await SeedProgramAsync(perPerson: 300m);
         var person = SeedUser("Person");
         var grant = await SeedGrantAsync(program, person);
 
-        var stamp = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, person, Ct, c));
+        var stamp = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: c));
 
         stamp.Claimed.Should().BeEquivalentTo(new { MaxAmount = 300m, HoldedAccountNumber = 62900150, HoldedAccountId = "acc-62900150", program.ClaimBy, Status = GrantStatus.Claimed });
         var stored = await ReadGrantAsync(grant.Id);
@@ -91,24 +121,24 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         stored.ExpenseReportId.Should().Be(Report);
         await NotificationResolve.Received(1).ResolveBySourceKeyAsync(
             PreapprovalsNotificationSources.PreapprovalFileBy, PreapprovalNotices.FileBySourceKey(grant.Id), person, Arg.Any<CancellationToken>());
-        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantClaimed, AuditEntityTypes.Grant, grant.Id,
-            Arg.Is<string>(d => d.Contains(Report.ToString())), person, Report, AuditEntityTypes.ExpenseReport);
+        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantClaimed, PreapprovalsAuditSubjectTypes.Grant, grant.Id,
+            Arg.Is<string>(d => d.Contains(Report.ToString())), person, Report, PreapprovalsAuditSubjectTypes.ExpenseReport);
     }
 
     [HumansFact]
-    public async Task Claim_ByHoldingReport_IsIdempotent_EvenAfterDeadline()
+    public async Task Claim_ByHoldingReport_IsIdempotent()
     {
         var program = await SeedProgramAsync(claimBy: Today.PlusDays(10));
         var person = SeedUser("Person");
         var grant = await SeedGrantAsync(program, person, status: GrantStatus.Claimed, expenseReportId: Report);
         SetToday(Today.PlusDays(20));
 
-        var stamp = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, person, Ct, c));
+        var stamp = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: c));
 
         stamp.Claimed!.MaxAmount.Should().Be(300m);
         (await ReadGrantAsync(grant.Id)).Status.Should().Be(GrantStatus.Claimed);
-        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantClaimed, AuditEntityTypes.Grant, grant.Id,
-            Arg.Is<string>(d => d.Contains("resubmit")), person, Report, AuditEntityTypes.ExpenseReport);
+        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantClaimed, PreapprovalsAuditSubjectTypes.Grant, grant.Id,
+            Arg.Is<string>(d => d.Contains("resubmit")), person, Report, PreapprovalsAuditSubjectTypes.ExpenseReport);
     }
 
     [HumansTheory]
@@ -122,19 +152,19 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         var program = await SeedProgramAsync();
         var grant = await SeedGrantAsync(program, status: status, expenseReportId: status == GrantStatus.Applied ? null : OtherReport);
 
-        var result = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, SeedUser(), Ct, c));
+        var result = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c));
 
         result.Refusal.Should().Contain(reason);
         (await ReadGrantAsync(grant.Id)).Status.Should().Be(status);
     }
 
     [HumansFact]
-    public async Task Claim_AfterDeadline_ReturnsRefusal_AndGrantStaysOpen()
+    public async Task Claim_AfterDeadline_IsRefused()
     {
         var program = await SeedProgramAsync(claimBy: Today.PlusDays(-1));
         var grant = await SeedGrantAsync(program);
 
-        var result = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, SeedUser(), Ct, c));
+        var result = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c));
 
         result.Refusal.Should().Contain("deadline");
         var stored = await ReadGrantAsync(grant.Id);
@@ -147,7 +177,7 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
     {
         var program = await SeedProgramAsync(claimBy: Today);
         var grant = await SeedGrantAsync(program);
-        var stamp = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, SeedUser(), Ct, c));
+        var stamp = await CommittedAsync(c => NewService().ClaimAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c));
         stamp.Claimed!.ClaimBy.Should().Be(Today);
     }
 
@@ -157,34 +187,34 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         var program = await SeedProgramAsync(claimBy: Today.PlusDays(-1));
         var grant = await SeedGrantAsync(program);
         var service = NewService();
-        (await CommittedAsync(c => service.ClaimAsync(grant.Id, Report, SeedUser(), Ct, c))).Refusal.Should().Contain("deadline");
+        (await CommittedAsync(c => service.ClaimAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c))).Refusal.Should().Contain("deadline");
 
         await using (var db = OpenContext())
         {
-            var p = await db.Programs.FindAsync([program.Id], Ct);
+            var p = await db.Programs.FindAsync([program.Id]);
             p!.ClaimBy = Today.PlusDays(30);
-            await db.SaveChangesAsync(Ct);
+            await db.SaveChangesAsync();
         }
 
-        var stamp = await CommittedAsync(c => service.ClaimAsync(grant.Id, Report, SeedUser(), Ct, c));
+        var stamp = await CommittedAsync(c => service.ClaimAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c));
         stamp.Claimed!.ClaimBy.Should().Be(Today.PlusDays(30));
     }
 
     [HumansFact]
     public async Task Claim_Unknown_ReturnsRefusal()
     {
-        (await CommittedAsync(c => NewService().ClaimAsync(Guid.NewGuid(), Report, SeedUser(), Ct, c)))
+        (await CommittedAsync(c => NewService().ClaimAsync(Guid.NewGuid(), Report, SeedUser(), CancellationToken.None, afterCommit: c)))
             .Refusal.Should().Contain("does not exist");
     }
 
     [HumansFact]
-    public async Task Release_ByHoldingReport_OpensAgain_KeepsReportId_Notifies_Audits()
+    public async Task Release_ByHoldingReport_OpensAgain()
     {
         var program = await SeedProgramAsync();
         var person = SeedUser("Person");
         var grant = await SeedGrantAsync(program, person, status: GrantStatus.Claimed, expenseReportId: Report);
 
-        (await CommittedAsync(c => NewService().ReleaseAsync(grant.Id, Report, person, Ct, c))).Refusal.Should().BeNull();
+        (await CommittedAsync(c => NewService().ReleaseAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: c))).Refusal.Should().BeNull();
 
         var stored = await ReadGrantAsync(grant.Id);
         stored.Status.Should().Be(GrantStatus.Open);
@@ -192,23 +222,23 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         await Notifications.Received(1).SendAsync(PreapprovalsNotificationSources.PreapprovalFileBy, NotificationClass.Actionable, NotificationPriority.Normal,
             Arg.Any<string>(), Arg.Is<IReadOnlyList<Guid>>(r => r.Single() == person), Arg.Any<string?>(), Arg.Any<string?>(),
             Arg.Any<string?>(), Arg.Any<string?>(), PreapprovalNotices.FileBySourceKey(grant.Id), Arg.Any<CancellationToken>());
-        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantReleased, AuditEntityTypes.Grant, grant.Id, Arg.Any<string>(), person, Report, AuditEntityTypes.ExpenseReport);
+        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantReleased, PreapprovalsAuditSubjectTypes.Grant, grant.Id, Arg.Any<string>(), person, Report, PreapprovalsAuditSubjectTypes.ExpenseReport);
     }
 
     [HumansFact]
-    public async Task Consume_ByHoldingReport_Terminal_Audits()
+    public async Task Consume_ByHoldingReport_IsTerminal()
     {
         var program = await SeedProgramAsync();
         var person = SeedUser("Person");
         var grant = await SeedGrantAsync(program, person, status: GrantStatus.Claimed, expenseReportId: Report);
 
-        (await CommittedAsync(c => NewService().ConsumeAsync(grant.Id, Report, person, Ct, c))).Refusal.Should().BeNull();
+        (await CommittedAsync(c => NewService().ConsumeAsync(grant.Id, Report, person, CancellationToken.None, afterCommit: c))).Refusal.Should().BeNull();
 
         var stored = await ReadGrantAsync(grant.Id);
         stored.Status.Should().Be(GrantStatus.Consumed);
         stored.ExpenseReportId.Should().Be(Report);
         stored.MaxAmount.Should().Be(300m);
-        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantConsumed, AuditEntityTypes.Grant, grant.Id, Arg.Any<string>(), person, Report, AuditEntityTypes.ExpenseReport);
+        await AuditLog.Received(1).LogAsync(PreapprovalsAuditActions.PreapprovalGrantConsumed, PreapprovalsAuditSubjectTypes.Grant, grant.Id, Arg.Any<string>(), person, Report, PreapprovalsAuditSubjectTypes.ExpenseReport);
         await Notifications.DidNotReceiveWithAnyArgs().SendAsync(default!, default, default, default!, default!);
     }
 
@@ -222,8 +252,8 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         var open = await SeedGrantAsync(program);
         var service = NewService();
         Func<Guid, Task<PreapprovalWriteResult>> act = release
-            ? id => CommittedAsync(c => service.ReleaseAsync(id, Report, SeedUser(), Ct, c))
-            : id => CommittedAsync(c => service.ConsumeAsync(id, Report, SeedUser(), Ct, c));
+            ? id => CommittedAsync(c => service.ReleaseAsync(id, Report, SeedUser(), CancellationToken.None, afterCommit: c))
+            : id => CommittedAsync(c => service.ConsumeAsync(id, Report, SeedUser(), CancellationToken.None, afterCommit: c));
 
         (await act(held.Id)).Refusal.Should().Contain("not held by");
         (await act(open.Id)).Refusal.Should().Contain("not held by");
@@ -234,17 +264,17 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
     }
 
     [HumansFact]
-    public async Task RevokedWhileClaimed_RefusesClaimAndConsume_WithRevokedReason()
+    public async Task Claim_RevokedWhileClaimed_IsRefused()
     {
         var program = await SeedProgramAsync();
         var manager = SeedUser("Manager");
         var grant = await SeedGrantAsync(program, status: GrantStatus.Claimed, expenseReportId: Report);
         var service = NewService();
-        (await service.RevokeAsync(program.Id, grant.Id, "budget cut", manager, Ct)).Refusal.Should().BeNull();
+        (await service.As(Caller, manager).RevokeAsync(program.Id, grant.Id, "budget cut")).Refusal.Should().BeNull();
 
-        (await CommittedAsync(c => service.ClaimAsync(grant.Id, Report, SeedUser(), Ct, c))).Refusal.Should().Contain("revoked");
-        (await CommittedAsync(c => service.ConsumeAsync(grant.Id, Report, SeedUser(), Ct, c))).Refusal.Should().Contain("revoked");
-        (await CommittedAsync(c => service.ReleaseAsync(grant.Id, Report, SeedUser(), Ct, c))).Refusal.Should().Contain("revoked");
+        (await CommittedAsync(c => service.ClaimAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c))).Refusal.Should().Contain("revoked");
+        (await CommittedAsync(c => service.ConsumeAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c))).Refusal.Should().Contain("revoked");
+        (await CommittedAsync(c => service.ReleaseAsync(grant.Id, Report, SeedUser(), CancellationToken.None, afterCommit: c))).Refusal.Should().BeNull();
         var stored = await ReadGrantAsync(grant.Id);
         stored.Status.Should().Be(GrantStatus.Revoked);
         stored.ExpenseReportId.Should().Be(Report);
@@ -263,7 +293,7 @@ public sealed class ExpensesTransitionTests : PreapprovalsTestHarness
         var consumed = await SeedGrantAsync(live, person, status: GrantStatus.Consumed, expenseReportId: OtherReport);
         var lapsed = await SeedGrantAsync(past, person);
 
-        var grants = await NewService().GetGrantsAsync(Ct);
+        var grants = await NewService().GetGrantsAsync(CancellationToken.None);
 
         grants.Where(g => g.ClaimableToday).Select(g => g.Id).Should().BeEquivalentTo([mine.Id]);
         grants.Select(g => g.Id).Should().Contain([claimed.Id, applied.Id, consumed.Id, lapsed.Id]);

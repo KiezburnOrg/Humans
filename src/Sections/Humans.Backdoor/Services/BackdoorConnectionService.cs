@@ -1,5 +1,5 @@
 using System.Security.Claims;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Backdoor.Data;
 using Humans.Backdoor.OAuth;
 using Humans.Base.Extensions;
@@ -20,6 +20,7 @@ internal sealed class BackdoorConnectionService(
     IBackdoorApiKeyService keys,
     INotificationEmitter notifications,
     IAuditLogService audit,
+    BackdoorCaller caller,
     IStringLocalizer<BackdoorResource> localizer,
     ILogger<BackdoorConnectionService> logger) : IBackdoorConnectionService, IUserDataContributor, IUserMerge
 {
@@ -31,7 +32,7 @@ internal sealed class BackdoorConnectionService(
     public async Task<ClaimsIdentity?> ApproveAsync(
         Guid userId, BackdoorOAuthClient client, string resource, CancellationToken ct = default)
     {
-        if (!await keys.IsEligibleAsync(userId, ct))
+        if (!await keys.MayConnectAsync(userId, ct))
         {
             logger.LogWarning("Sign in with Humans refused for {UserId}: no Backdoor scope admits them", userId);
             return null;
@@ -57,12 +58,12 @@ internal sealed class BackdoorConnectionService(
 
         await audit.LogAsync(
             BackdoorAuditActions.BackdoorConnectionApproved,
-            AuditEntityTypes.BackdoorConnection,
+            BackdoorAuditSubjectTypes.BackdoorConnection,
             connectionId,
             $"Sign in with Humans: {client.ClientName} connected",
             userId,
-            relatedEntityId: userId,
-            relatedEntityType: AuditSubjectTypes.User);
+            targetId: userId,
+            targetType: AuditSubjectTypes.User);
 
         await notifications.SendAsync(
             BackdoorNotificationSources.ConnectionApproved,
@@ -79,13 +80,18 @@ internal sealed class BackdoorConnectionService(
         return identity;
     }
 
-    public async Task<IReadOnlyList<BackdoorConnectionRow>> ListAsync(CancellationToken ct = default) =>
-        [.. (await repository.GetConnectionsAsync(ct))
-            .Where(c => string.Equals(c.Status, Statuses.Valid, StringComparison.Ordinal))
+    public async Task<IReadOnlyList<BackdoorConnectionRow>> ListAsync(CancellationToken ct = default)
+    {
+        var (viewerId, seesEveryConnection, isAdmin) = await caller.GetViewerAsync(ct);
+        return [.. (await repository.GetConnectionsAsync(ct))
+            .Where(c => string.Equals(c.Status, Statuses.Valid, StringComparison.Ordinal)
+                && (seesEveryConnection || c.UserId == viewerId))
             .Select(c => new BackdoorConnectionRow(
-                c.Id, c.UserId, BackdoorOAuthClients.Find(c.ClientId)?.ClientName ?? c.ClientId, c.CreatedAt))];
+                c.Id, c.UserId, BackdoorOAuthClients.DisplayName(c.ClientId), c.CreatedAt,
+                isAdmin || c.UserId == viewerId))];
+    }
 
-    public async Task<bool> RevokeAsync(Guid connectionId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<bool> RevokeAsync(Guid connectionId, CancellationToken ct = default)
     {
         var connection = await repository.GetConnectionAsync(connectionId, ct);
         if (connection is null)
@@ -100,15 +106,18 @@ internal sealed class BackdoorConnectionService(
             return false;
         }
 
+        if (await caller.GetManagerOfAsync(connection.UserId, ct) is not { } actorUserId)
+            return false;
+
         await RevokeWithTokensAsync([connectionId], ct);
         await audit.LogAsync(
             BackdoorAuditActions.BackdoorConnectionRevoked,
-            AuditEntityTypes.BackdoorConnection,
+            BackdoorAuditSubjectTypes.BackdoorConnection,
             connectionId,
-            $"Sign in with Humans: {BackdoorOAuthClients.Find(connection.ClientId)?.ClientName ?? connection.ClientId} connection revoked",
+            $"Sign in with Humans: {BackdoorOAuthClients.DisplayName(connection.ClientId)} connection revoked",
             actorUserId,
-            relatedEntityId: connection.UserId,
-            relatedEntityType: AuditSubjectTypes.User);
+            targetId: connection.UserId,
+            targetType: AuditSubjectTypes.User);
         return true;
     }
 
@@ -121,8 +130,8 @@ internal sealed class BackdoorConnectionService(
         foreach (var id in connectionIds)
         {
             var identifier = OAuthStoreValues.FormatId(id)!;
-            if (await authorizations.FindByIdAsync(identifier, ct) is { } authorization)
-                await authorizations.TryRevokeAsync(authorization, ct);
+            if (await authorizations.FindByIdAsync(identifier, ct) is { } existing)
+                await authorizations.TryRevokeAsync(existing, ct);
             await tokens.RevokeByAuthorizationIdAsync(identifier, ct);
         }
     }
@@ -134,7 +143,7 @@ internal sealed class BackdoorConnectionService(
             .OrderByDescending(c => c.CreatedAt)
             .Select(c => new
             {
-                Client = BackdoorOAuthClients.Find(c.ClientId)?.ClientName ?? c.ClientId,
+                Client = BackdoorOAuthClients.DisplayName(c.ClientId),
                 c.Status,
                 CreatedAt = c.CreatedAt.ToIso8601(),
             })
@@ -170,12 +179,12 @@ internal sealed class BackdoorConnectionService(
         {
             await audit.LogAsync(
                 BackdoorAuditActions.BackdoorConnectionRevoked,
-                AuditEntityTypes.BackdoorConnection,
+                BackdoorAuditSubjectTypes.BackdoorConnection,
                 id,
                 "Sign in with Humans connection revoked: account merged",
                 actorUserId,
-                relatedEntityId: mergedFromUserId,
-                relatedEntityType: AuditSubjectTypes.User);
+                targetId: mergedFromUserId,
+                targetType: AuditSubjectTypes.User);
         }
     }
 }

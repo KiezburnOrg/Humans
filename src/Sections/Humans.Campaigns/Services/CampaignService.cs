@@ -1,5 +1,5 @@
 using System.ComponentModel.DataAnnotations;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Attributes;
 using Humans.Base.Extensions;
 using Humans.Email.Contracts;
@@ -28,14 +28,16 @@ internal sealed class CampaignService(
     ITicketDiscountCodes ticketDiscountCodes,
     IClock clock,
     IAuditLogService audit,
+    CampaignsCaller caller,
     ILogger<CampaignService> logger) : ICampaignManagement, IUserDataContributor, IUserMerge
 {
     internal const string CampaignGrants = "CampaignGrants";
 
     public async Task<CampaignCreateResult> CreateAsync(string title, string? description,
         string emailSubject, string emailBodyTemplate, string? replyToAddress,
-        Guid createdByUserId, CancellationToken ct = default)
+        CancellationToken ct = default)
     {
+        var createdByUserId = await caller.RequireAdminAsync(ct);
         var errorKey = ValidateCampaignInput(title, description, emailSubject, emailBodyTemplate, replyToAddress);
         if (errorKey is not null)
             return new CampaignCreateResult(false, ErrorKey: errorKey);
@@ -86,7 +88,6 @@ internal sealed class CampaignService(
     }
 
     public async Task<CampaignUpdateResult> UpdateAsync(
-        Guid actorUserId,
         Guid id,
         string title,
         string? description,
@@ -95,6 +96,7 @@ internal sealed class CampaignService(
         string? replyToAddress,
         CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireAdminAsync(ct);
         var errorKey = ValidateCampaignInput(title, description, emailSubject, emailBodyTemplate, replyToAddress);
         if (errorKey is not null)
             return new CampaignUpdateResult(false, errorKey);
@@ -114,8 +116,9 @@ internal sealed class CampaignService(
         return new CampaignUpdateResult(true);
     }
 
-    public async Task<CampaignUpdateResult> ActivateAsync(Guid actorUserId, Guid campaignId, CancellationToken ct = default)
+    public async Task<CampaignUpdateResult> ActivateAsync(Guid campaignId, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireAdminAsync(ct);
         var campaign = await repository.FindForMutationWithCodesAsync(campaignId, ct);
         if (campaign is null)
             return new CampaignUpdateResult(false, "NotFound");
@@ -141,8 +144,9 @@ internal sealed class CampaignService(
         return new CampaignUpdateResult(true);
     }
 
-    public async Task<CampaignUpdateResult> CompleteAsync(Guid actorUserId, Guid campaignId, CancellationToken ct = default)
+    public async Task<CampaignUpdateResult> CompleteAsync(Guid campaignId, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireAdminAsync(ct);
         var campaign = await repository.FindForMutationAsync(campaignId, ct);
         if (campaign is null)
             return new CampaignUpdateResult(false, "NotFound");
@@ -200,7 +204,11 @@ internal sealed class CampaignService(
         CancellationToken ct) =>
         repository.ReassignGrantsToUserAsync(sourceUserId, targetUserId, updatedAt, ct);
 
-    public async Task<CampaignImportResult> ImportCodesAsync(Guid actorUserId, Guid campaignId, IEnumerable<string> codes, CancellationToken ct = default)
+    public async Task<CampaignImportResult> ImportCodesAsync(Guid campaignId, IEnumerable<string> codes, CancellationToken ct = default) =>
+        await ImportCodesCoreAsync(await caller.RequireAdminAsync(ct), campaignId, codes, ct);
+
+    private async Task<CampaignImportResult> ImportCodesCoreAsync(
+        Guid actorUserId, Guid campaignId, IEnumerable<string> codes, CancellationToken ct)
     {
         var campaign = await repository.FindForMutationWithCodesAsync(campaignId, ct);
         if (campaign is null)
@@ -211,7 +219,6 @@ internal sealed class CampaignService(
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var now = clock.GetCurrentInstant();
-        var imported = 0;
         var skipped = 0;
         var maxOrder = campaign.Codes.Any() ? campaign.Codes.Max(c => c.ImportOrder) : 0;
         var newCodes = new List<CampaignCode>();
@@ -246,7 +253,6 @@ internal sealed class CampaignService(
                 ImportedAt = now
             });
             existingCodes.Add(trimmed);
-            imported++;
         }
 
         await repository.AddCampaignCodesAsync(newCodes, ct);
@@ -255,19 +261,19 @@ internal sealed class CampaignService(
 
         logger.LogInformation(
             "Campaign {CampaignId}: imported {Imported} codes, skipped {Skipped} duplicates",
-            campaignId, imported, skipped);
-        return new CampaignImportResult(true, imported, skipped);
+            campaignId, newCodes.Count, skipped);
+        return new CampaignImportResult(true, newCodes.Count, skipped);
     }
 
     [ExternalWrite]
     public async Task<CampaignGenerateCodesResult> GenerateDiscountCodesAsync(
-        Guid actorUserId,
         Guid campaignId,
         int count,
         string discountType,
         decimal discountValue,
         CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireTicketsAdminAsync(ct);
         var campaign = await GetByIdAsync(campaignId, ct);
         if (campaign is null)
             return new CampaignGenerateCodesResult(false, "NotFound");
@@ -292,7 +298,7 @@ internal sealed class CampaignService(
         // Through Tickets' contract, never the Base vendor port: Tickets is the only door to ticketing.
         var request = new TicketDiscountCodeRequest(count, parsedKind, discountValue, ExpiresAt: null);
         var codes = await ticketDiscountCodes.GenerateAsync(request, ct);
-        var imported = await ImportCodesAsync(actorUserId, campaignId, codes, ct);
+        var imported = await ImportCodesCoreAsync(actorUserId, campaignId, codes, ct);
 
         return imported.Success
             ? new CampaignGenerateCodesResult(true, GeneratedCount: imported.Imported)
@@ -333,11 +339,7 @@ internal sealed class CampaignService(
     public async Task<CampaignEditSnapshot?> GetByIdAsync(Guid id, CancellationToken ct = default)
     {
         var campaign = await repository.GetByIdAsync(id, ct);
-        return campaign is null ? null : ToEditSnapshot(campaign);
-    }
-
-    private static CampaignEditSnapshot ToEditSnapshot(Campaign campaign) =>
-        new(
+        return campaign is null ? null : new CampaignEditSnapshot(
             campaign.Id,
             campaign.Title,
             campaign.Description,
@@ -345,23 +347,18 @@ internal sealed class CampaignService(
             campaign.EmailBodyTemplate,
             campaign.ReplyToAddress,
             campaign.Status);
+    }
 
     public async Task<IReadOnlyList<CampaignListSummary>> GetAllAsync(CancellationToken ct = default)
     {
         var campaigns = await repository.GetAllAsync(ct);
-        return campaigns.Select(ToListSummary).ToList();
-    }
-
-    private static CampaignListSummary ToListSummary(Campaign campaign)
-    {
-        var assignedCodes = campaign.Grants.Select(g => g.CampaignCodeId).Distinct().Count();
-        return new CampaignListSummary(
+        return campaigns.Select(campaign => new CampaignListSummary(
             campaign.Id,
             campaign.Title,
             campaign.Status,
             campaign.Codes.Count,
-            assignedCodes,
-            campaign.CreatedAt);
+            campaign.Grants.Select(g => g.CampaignCodeId).Distinct().Count(),
+            campaign.CreatedAt)).ToList();
     }
 
     public async Task<CampaignDetailPageDto?> GetDetailPageAsync(Guid id, CancellationToken ct = default)
@@ -471,31 +468,31 @@ internal sealed class CampaignService(
             CodesRemainingAfterSend: availableCodes - eligibleCount);
     }
 
-    public async Task<CampaignSendWaveResult> SendWaveAsync(Guid actorUserId, Guid campaignId, Guid teamId, CancellationToken ct = default)
+    public async Task<CampaignSendWaveResult> SendWaveAsync(Guid campaignId, Guid teamId, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireAdminAsync(ct);
         var campaign = await repository.FindForMutationAsync(campaignId, ct);
         if (campaign is null)
-            return new CampaignSendWaveResult(false, "NotFound");
+            return new CampaignSendWaveResult("NotFound");
 
         if (campaign.Status != CampaignStatus.Active)
-            return new CampaignSendWaveResult(false, "NotActive");
+            return new CampaignSendWaveResult("NotActive");
 
         var (users, _) = await GetWaveRecipientsAsync(campaignId, teamId, ct);
         var eligibleUserIds = users.Keys.ToList();
 
         if (eligibleUserIds.Count == 0)
-            return new CampaignSendWaveResult(true, SentCount: 0);
+            return new CampaignSendWaveResult(SentCount: 0);
 
         var availableCodes = await repository.GetAvailableCodesAsync(
             campaignId, eligibleUserIds.Count, ct);
 
         if (availableCodes.Count < eligibleUserIds.Count)
-            return new CampaignSendWaveResult(false, "NotEnoughCodes",
+            return new CampaignSendWaveResult("NotEnoughCodes",
                 CodesNeeded: eligibleUserIds.Count, CodesAvailable: availableCodes.Count);
 
         var now = clock.GetCurrentInstant();
         var failedCount = 0;
-        var grantedUserIds = new List<Guid>(eligibleUserIds.Count);
 
         // Per-grant commit: an enqueue throw is logged for just that grant, so later grants still process and an
         // admin can resend it.
@@ -517,20 +514,17 @@ internal sealed class CampaignService(
             await repository.AddGrantAsync(grant, ct);
             await audit.LogAsync(CampaignsAuditActions.CampaignWaveSent, "Campaign", campaignId,
                 $"Assigned grant {grant.Id} in wave to team {teamId}.", actorUserId,
-                relatedEntityId: userId, relatedEntityType: AuditSubjectTypes.User);
-            grantedUserIds.Add(userId);
+                targetId: userId, targetType: AuditSubjectTypes.User);
 
             try
             {
                 await emailService.SendAsync(emailMessages.CampaignCode(
-                    BuildCampaignCodeRequest(campaign, user, user.Email!, code.Code)),
+                    BuildCampaignCodeRequest(
+                        campaign.EmailSubject, campaign.EmailBodyTemplate, campaign.ReplyToAddress,
+                        user, user.Email!, code.Code, campaign.Id)),
                     ct);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 logger.LogError(ex,
                     "Failed to enqueue campaign code email for user {UserId} grant {GrantId} in campaign {CampaignId}",
@@ -541,12 +535,9 @@ internal sealed class CampaignService(
 
         logger.LogInformation(
             "Campaign {CampaignId}: sent wave to team {TeamId}, {Count} grants created, {FailedCount} failed to enqueue",
-            campaignId, teamId, grantedUserIds.Count, failedCount);
+            campaignId, teamId, eligibleUserIds.Count, failedCount);
 
-        if (grantedUserIds.Count == 0)
-            return new CampaignSendWaveResult(true, SentCount: 0);
-
-        foreach (var recipients in grantedUserIds.GroupBy(
+        foreach (var recipients in eligibleUserIds.GroupBy(
             id => users[id].PreferredLanguage.IsSupportedCultureCode()
                 ? users[id].PreferredLanguage : CultureCatalog.DefaultCultureCode,
             StringComparer.Ordinal))
@@ -569,28 +560,25 @@ internal sealed class CampaignService(
                     actionLabel: NoticeResources.GetString("Campaigns_Notification_MyCodes", culture),
                     cancellationToken: ct);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 logger.LogError(ex, "Failed to dispatch CampaignReceived notifications for campaign {CampaignId} in {Culture}",
                     campaignId, recipients.Key);
             }
         }
 
-        return new CampaignSendWaveResult(true, SentCount: grantedUserIds.Count, EnqueueFailedCount: failedCount);
+        return new CampaignSendWaveResult(SentCount: eligibleUserIds.Count, EnqueueFailedCount: failedCount);
     }
 
-    public async Task ResendToGrantAsync(Guid actorUserId, Guid grantId, CancellationToken ct = default)
+    public async Task ResendToGrantAsync(Guid grantId, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireAdminAsync(ct);
         var grant = await repository.GetGrantForResendAsync(grantId, ct)
             ?? throw new InvalidOperationException($"Grant {grantId} not found.");
 
         await audit.LogAsync(CampaignsAuditActions.CampaignGrantResent, "CampaignGrant", grantId,
             $"Started resend for campaign {grant.CampaignId}.", actorUserId,
-            relatedEntityId: grant.UserId, relatedEntityType: AuditSubjectTypes.User);
+            targetId: grant.UserId, targetType: AuditSubjectTypes.User);
 
         try
         {
@@ -609,11 +597,7 @@ internal sealed class CampaignService(
                     user, recipientEmail, grant.CodeString, grant.CampaignId)),
                 ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Failed to resend campaign code email for grant {GrantId}", grantId);
             throw;
@@ -659,12 +643,6 @@ internal sealed class CampaignService(
         }
         return (recipients, grantedHumans.Count);
     }
-
-    private static CampaignCodeEmailRequest BuildCampaignCodeRequest(
-        Campaign campaign, UserInfo user, string recipientEmail, string code)
-        => BuildCampaignCodeRequest(
-            campaign.EmailSubject, campaign.EmailBodyTemplate, campaign.ReplyToAddress,
-            user, recipientEmail, code, campaign.Id);
 
     private static CampaignCodeEmailRequest BuildCampaignCodeRequest(
         string emailSubject, string emailBody, string? replyToAddress,

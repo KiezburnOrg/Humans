@@ -16,13 +16,13 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
     private WorkgroupCalendarContributor NewContributor() => new(NewService());
 
     [HumansFact]
-    public async Task PersonalFeed_IncludesMeetingsOfActiveGroupsTheUserBelongsTo()
+    public async Task PersonalFeed_ActiveGroupMember_IncludesMeetings()
     {
         var workgroup = await SeedWorkgroupAsync(status: WorkgroupStatus.Active);
         var member = workgroup.Members.Single().UserId;
         var meeting = await AddMeetingAsync(workgroup.Id, Clock.GetCurrentInstant().Plus(Duration.FromDays(1)));
 
-        var items = await NewContributor().GetCalendarItemsForUserAsync(member, Ct);
+        var items = await NewContributor().GetCalendarItemsForUserAsync(member, CancellationToken.None);
 
         items.Should().ContainSingle(i => i.Uid == $"workgroup-meeting-{meeting.Id}@humans.nobodies.team");
     }
@@ -35,19 +35,19 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
         var member = workgroup.Members.Single().UserId;
         await AddMeetingAsync(workgroup.Id, Clock.GetCurrentInstant().Plus(Duration.FromDays(1)));
 
-        var items = await NewContributor().GetCalendarItemsForUserAsync(member, Ct);
+        var items = await NewContributor().GetCalendarItemsForUserAsync(member, CancellationToken.None);
 
         items.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task PersonalFeed_ExcludesMeetingsOfGroupsTheUserIsNotAMemberOf()
+    public async Task PersonalFeed_NotMember_ExcludesMeetings()
     {
         var workgroup = await SeedWorkgroupAsync(status: WorkgroupStatus.Active);
         await AddMeetingAsync(workgroup.Id, Clock.GetCurrentInstant().Plus(Duration.FromDays(1)));
         var outsider = SeedUser("Outsider");
 
-        var items = await NewContributor().GetCalendarItemsForUserAsync(outsider, Ct);
+        var items = await NewContributor().GetCalendarItemsForUserAsync(outsider, CancellationToken.None);
 
         items.Should().BeEmpty();
     }
@@ -60,7 +60,7 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
         var now = Clock.GetCurrentInstant();
         await AddMeetingAsync(workgroup.Id, now.Plus(Duration.FromDays(1)), deletedAt: now);
 
-        var items = await NewContributor().GetCalendarItemsForUserAsync(member, Ct);
+        var items = await NewContributor().GetCalendarItemsForUserAsync(member, CancellationToken.None);
 
         items.Should().BeEmpty();
     }
@@ -75,7 +75,7 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
         await AddMeetingAsync(workgroup.Id, now.Plus(Duration.FromDays(30)), isPublic: true);
 
         var items = await NewContributor().GetPublicItemsForWindowAsync(
-            now, now.Plus(Duration.FromDays(7)), Ct);
+            now, now.Plus(Duration.FromDays(7)), CancellationToken.None);
 
         items.Should().ContainSingle(i => i.Uid == $"workgroup-meeting-{inWindowPublic.Id}@humans.nobodies.team");
     }
@@ -87,7 +87,7 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
         var now = Clock.GetCurrentInstant();
         await AddMeetingAsync(workgroup.Id, now.Minus(Duration.FromDays(30)), isPublic: true, weeklyIn: "Europe/Madrid");
 
-        var items = await NewContributor().GetPublicItemsForWindowAsync(now, now.Plus(Duration.FromDays(7)), Ct);
+        var items = await NewContributor().GetPublicItemsForWindowAsync(now, now.Plus(Duration.FromDays(7)), CancellationToken.None);
 
         items.Should().ContainSingle().Which.Should().Match<Calendar.Contracts.CalendarFeedItem>(
             i => i.RecurrenceRule == "FREQ=WEEKLY" && i.RecurrenceTimezone == "Europe/Madrid");
@@ -102,21 +102,21 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
         await AddMeetingAsync(workgroup.Id, now.Plus(Duration.FromDays(1)), isPublic: true);
 
         var items = await NewContributor().GetPublicItemsForWindowAsync(
-            now, now.Plus(Duration.FromDays(7)), Ct);
+            now, now.Plus(Duration.FromDays(7)), CancellationToken.None);
 
         items.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task PublicItems_ExcludeMeetingsOfSensitiveGroups_MembersStillGetThem()
+    public async Task PublicItems_SensitiveGroup_ExcludeMeetings()
     {
         var workgroup = await SeedWorkgroupAsync(status: WorkgroupStatus.Active, isSensitive: true);
         var member = workgroup.Members.Single().UserId;
         var now = Clock.GetCurrentInstant();
         await AddMeetingAsync(workgroup.Id, now.Plus(Duration.FromDays(1)), isPublic: true);
 
-        var publicItems = await NewContributor().GetPublicItemsForWindowAsync(now, now.Plus(Duration.FromDays(7)), Ct);
-        var memberItems = await NewContributor().GetCalendarItemsForUserAsync(member, Ct);
+        var publicItems = await NewContributor().GetPublicItemsForWindowAsync(now, now.Plus(Duration.FromDays(7)), CancellationToken.None);
+        var memberItems = await NewContributor().GetCalendarItemsForUserAsync(member, CancellationToken.None);
 
         publicItems.Should().BeEmpty();
         memberItems.Should().ContainSingle();
@@ -130,7 +130,7 @@ public sealed class WorkgroupCalendarContributorTests : WorkgroupsTestHarness
         await AddMeetingAsync(workgroup.Id, now.Plus(Duration.FromDays(1)), isPublic: true, deletedAt: now);
 
         var items = await NewContributor().GetPublicItemsForWindowAsync(
-            now, now.Plus(Duration.FromDays(7)), Ct);
+            now, now.Plus(Duration.FromDays(7)), CancellationToken.None);
 
         items.Should().BeEmpty();
     }

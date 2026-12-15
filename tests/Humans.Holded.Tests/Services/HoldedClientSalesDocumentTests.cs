@@ -44,7 +44,7 @@ public class HoldedClientSalesDocumentTests
     [HumansTheory]
     [InlineData(HoldedSalesDocumentKind.Invoice, "/api/v2/invoices")]
     [InlineData(HoldedSalesDocumentKind.SalesReceipt, "/api/v2/sales-receipts")]
-    public async Task CreateSalesDocumentAsync_PostsExpectedJson_AndReturnsId(
+    public async Task CreateSalesDocumentAsync_Posted_ReturnsId(
         HoldedSalesDocumentKind kind, string expectedPath)
     {
         string? body = null;
@@ -58,7 +58,7 @@ public class HoldedClientSalesDocumentTests
         });
 
         var id = await Make(handler).CreateSalesDocumentAsync(
-            kind, Input(), TestContext.Current.CancellationToken);
+            kind, Input());
 
         id.Should().Be("doc-9");
         body.Should().Contain("\"contact_id\":\"contact-1\"");
@@ -76,7 +76,7 @@ public class HoldedClientSalesDocumentTests
     [HumansTheory]
     [InlineData(HoldedSalesDocumentKind.Invoice, "/api/v2/invoices?limit=200")]
     [InlineData(HoldedSalesDocumentKind.SalesReceipt, "/api/v2/sales-receipts?limit=200")]
-    public async Task FindSalesDocumentIdsByTagAsync_ReturnsOnlyTheTaggedDocuments(
+    public async Task FindSalesDocumentIdsByTagAsync_Tag_ReturnsTaggedOnly(
         HoldedSalesDocumentKind kind, string expectedPath)
     {
         // v2 has no server-side tag filter, so the whole collection is walked and matched here.
@@ -96,7 +96,7 @@ public class HoldedClientSalesDocumentTests
         });
 
         var ids = await Make(handler).FindSalesDocumentIdsByTagAsync(
-            kind, "humans-order-2", TestContext.Current.CancellationToken);
+            kind, "humans-order-2");
 
         ids.Should().Equal("doc-2", "doc-4");
     }
@@ -106,7 +106,7 @@ public class HoldedClientSalesDocumentTests
     [InlineData(",\"id\":null")]
     [InlineData(",\"id\":\"\"")]
     [InlineData(",\"id\":\"   \"")]
-    public async Task FindSalesDocumentIdsByTagAsync_RefusesAMatchWithNoId(string identity)
+    public async Task FindSalesDocumentIdsByTagAsync_NoId_IsRefused(string identity)
     {
         // An empty result reads as "nothing issued yet" and lets a second document be created,
         // so a match that cannot be identified must fail the search rather than be dropped.
@@ -115,7 +115,7 @@ public class HoldedClientSalesDocumentTests
             $$"""{"items":[{"tags":["humans-order-1"]{{identity}}}],"has_more":false}"""));
 
         var act = async () => await Make(handler).FindSalesDocumentIdsByTagAsync(
-            HoldedSalesDocumentKind.Invoice, "humans-order-1", TestContext.Current.CancellationToken);
+            HoldedSalesDocumentKind.Invoice, "humans-order-1");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
@@ -134,11 +134,11 @@ public class HoldedClientSalesDocumentTests
         });
 
         await Make(handler).ApproveSalesDocumentAsync(
-            kind, "doc-9", TestContext.Current.CancellationToken);
+            kind, "doc-9");
     }
 
     [HumansFact]
-    public async Task GetSalesDocumentAsync_ParsesTotalsAndKeepsTheRawBody()
+    public async Task GetSalesDocumentAsync_Document_KeepsRawBody()
     {
         // Decimals arrive as strings, per the connector invariant.
         const string json = """
@@ -152,7 +152,7 @@ public class HoldedClientSalesDocumentTests
         });
 
         var doc = await Make(handler).GetSalesDocumentAsync(
-            HoldedSalesDocumentKind.Invoice, "doc-9", TestContext.Current.CancellationToken);
+            HoldedSalesDocumentKind.Invoice, "doc-9");
 
         doc.Id.Should().Be("doc-9");
         doc.DocNumber.Should().Be("2026-0007");
@@ -163,7 +163,7 @@ public class HoldedClientSalesDocumentTests
     }
 
     [HumansFact]
-    public async Task GetSalesDocumentAsync_ParsesLinesWithTheLineTaxAsAPercent()
+    public async Task GetSalesDocumentAsync_LineTax_IsPercent()
     {
         // v2 returns `lines` (not v1's `products`), every number a string. 10 x EUR 5 at 21% keeps the line's
         // rate (21) apart from the document's tax amount (10.50).
@@ -174,7 +174,7 @@ public class HoldedClientSalesDocumentTests
         """;
 
         var doc = await Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json))).GetSalesDocumentAsync(
-            HoldedSalesDocumentKind.Invoice, "doc-9", TestContext.Current.CancellationToken);
+            HoldedSalesDocumentKind.Invoice, "doc-9");
 
         doc.Tax.Should().Be(10.50m);
         doc.Lines.Should().Equal(
@@ -183,7 +183,7 @@ public class HoldedClientSalesDocumentTests
     }
 
     [HumansFact]
-    public async Task GetSalesDocumentAsync_ReadsAnUnreadableLineAsNoLinesWithoutFailing()
+    public async Task GetSalesDocumentAsync_UnreadableLine_HasNoLines()
     {
         // This read follows an approval; failing it would strand an approved factura.
         var logger = new CapturingLogger<HoldedClient>();
@@ -195,7 +195,7 @@ public class HoldedClientSalesDocumentTests
             logger, new HoldedCallLog(), new FakeClock(Instant.FromUtc(2026, 9, 1, 12, 0)), FixedOrgTimeZone.Madrid);
 
         var doc = await client.GetSalesDocumentAsync(
-            HoldedSalesDocumentKind.Invoice, "doc-9", TestContext.Current.CancellationToken);
+            HoldedSalesDocumentKind.Invoice, "doc-9");
 
         doc.Total.Should().Be(6.05m);
         doc.Lines.Should().BeEmpty();
@@ -213,7 +213,7 @@ public class HoldedClientSalesDocumentTests
         var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, json));
 
         var act = async () => await Make(handler).GetSalesDocumentAsync(
-            kind, "doc-9", TestContext.Current.CancellationToken);
+            kind, "doc-9");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
@@ -227,7 +227,7 @@ public class HoldedClientSalesDocumentTests
     {
         var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, $$"""{"id":"{{id}}","total":"0.00"}"""));
 
-        var act = async () => await Make(handler).GetSalesDocumentAsync(kind, "doc-9", TestContext.Current.CancellationToken);
+        var act = async () => await Make(handler).GetSalesDocumentAsync(kind, "doc-9");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
@@ -240,7 +240,7 @@ public class HoldedClientSalesDocumentTests
         var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, "{\"total\":\"0.00\"}"));
 
         var document = await Make(handler).GetSalesDocumentAsync(
-            kind, "doc-9", TestContext.Current.CancellationToken);
+            kind, "doc-9");
 
         document.Total.Should().Be(0m);
         document.Id.Should().Be("doc-9");
@@ -259,8 +259,7 @@ public class HoldedClientSalesDocumentTests
 
         await Make(handler).CreateSalesDocumentAsync(
             HoldedSalesDocumentKind.SalesReceipt,
-            Input() with { ContactId = null },
-            TestContext.Current.CancellationToken);
+            Input() with { ContactId = null });
 
         body.Should().NotContain("contact_id");
         body.Should().Contain("\"contact_name\":\"Camp Frio SL\"");

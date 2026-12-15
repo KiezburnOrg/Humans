@@ -30,13 +30,11 @@ public class CashFlowServiceTests
         model.Periods.Should().HaveCount(2);
         var jan = model.Periods[0];
         jan.PeriodStart.Should().Be(new LocalDate(2026, 1, 1));
-        jan.PeriodEnd.Should().Be(new LocalDate(2026, 1, 31));
         jan.IncomeTotal.Should().Be(100m);
         jan.ExpenseTotal.Should().Be(-30m);
         jan.Net.Should().Be(70m);
         var feb = model.Periods[1];
         feb.PeriodStart.Should().Be(new LocalDate(2026, 2, 1));
-        feb.PeriodEnd.Should().Be(new LocalDate(2026, 2, 28));
         feb.ExpenseTotal.Should().Be(-20m);
         model.ScheduledIncomeTotal.Should().Be(100m);
         model.ScheduledExpenseTotal.Should().Be(-50m);
@@ -54,9 +52,9 @@ public class CashFlowServiceTests
         var model = CashFlowService.Build(year, "weekly", 0m);
 
         model.Period.Should().Be("weekly");
-        model.Periods.Select(p => (p.PeriodStart, p.PeriodEnd, p.ExpenseTotal)).Should().Equal(
-            (new LocalDate(2026, 3, 9), new LocalDate(2026, 3, 15), -30m),
-            (new LocalDate(2026, 3, 16), new LocalDate(2026, 3, 22), -40m));
+        model.Periods.Select(p => (p.PeriodStart, p.ExpenseTotal)).Should().Equal(
+            (new LocalDate(2026, 3, 9), -30m),
+            (new LocalDate(2026, 3, 16), -40m));
     }
 
     [HumansFact]
@@ -101,7 +99,7 @@ public class CashFlowServiceTests
     }
 
     [HumansFact]
-    public void Build_FundsExhausted_MarksOnlyTheFirstPeriodTheExpenseBalanceHitsZero()
+    public void Build_FundsExhausted_MarksFirstZeroPeriodOnly()
     {
         // Runway 100: Jan leaves 40 (income never extends it), Feb hits -10, Mar stays below.
         var year = Year(
@@ -146,7 +144,7 @@ public class CashFlowServiceTests
     }
 
     [HumansFact]
-    public void ComputeVatEntries_IncomeOwesVat_ExpenseReclaimsIt_SettledAfterQuarterEnd()
+    public void ComputeVatEntries_IncomeVsExpense_SettledAfterQuarterEnd()
     {
         var groups = Year(
             Item(121m, new LocalDate(2026, 2, 10), vatRate: 21),
@@ -177,7 +175,7 @@ public class CashFlowServiceTests
     [InlineData(TicketPaymentStatus.Pending)]
     [InlineData(TicketPaymentStatus.Refunded)]
     [InlineData(TicketPaymentStatus.Cancelled)]
-    public async Task GetGrossTicketRevenueAsync_ConfiguredEvent_ExcludesOtherEventAndUnpaidOrders(TicketPaymentStatus unpaidStatus)
+    public async Task GetGrossTicketRevenueAsync_ConfiguredEvent_ExcludesUnpaidOrders(TicketPaymentStatus unpaidStatus)
     {
         var year = new BudgetYearDetail(_yearId, "2026", "2026", BudgetYearStatus.Active, false, [], PlatformEventId: "event-2026");
         var order = Order(100m);
@@ -189,13 +187,13 @@ public class CashFlowServiceTests
                 order with { VendorEventId = "event-2026", PaymentStatus = unpaidStatus, TotalAmount = 50m },
             });
 
-        var total = await CreateSut().GetGrossTicketRevenueAsync(year, TestContext.Current.CancellationToken);
+        var total = await CreateSut().GetGrossTicketRevenueAsync(year);
 
         total.Should().Be(100m);
     }
 
     [HumansFact]
-    public async Task GetGrossTicketRevenueAsync_UnconfiguredYear_FallsBackToCurrentEvent()
+    public async Task GetGrossTicketRevenueAsync_UnconfiguredYear_UsesCurrentEvent()
     {
         var year = new BudgetYearDetail(_yearId, "2026", "2026", BudgetYearStatus.Active, false, []);
         var order = Order(100m);
@@ -206,20 +204,39 @@ public class CashFlowServiceTests
                 order with { IsCurrentEvent = false, TotalAmount = 999m },
             });
 
-        var total = await CreateSut().GetGrossTicketRevenueAsync(year, TestContext.Current.CancellationToken);
+        var total = await CreateSut().GetGrossTicketRevenueAsync(year);
 
         total.Should().Be(100m);
     }
 
     [HumansFact]
-    public async Task GetActiveYearCashFlowAsync_SeedsRunwayFromGrossTicketRevenue()
+    public async Task GetGrossTicketRevenueAsync_CheckoutEvent_CountsNetPaidOrders()
+    {
+        var eventId = Guid.NewGuid().ToString();
+        var year = new BudgetYearDetail(_yearId, "2027", "2027", BudgetYearStatus.Active, false, [], PlatformEventId: eventId);
+        var checkout = Order(220m) with { VendorEventId = eventId, IsCheckout = true };
+        _tickets.GetTicketOrdersAsync(Arg.Any<CancellationToken>())
+            .Returns(new List<TicketOrderInfo>
+            {
+                Order(999m) with { IsCurrentEvent = false },
+                checkout,
+                checkout with { PaymentStatus = TicketPaymentStatus.Refunded, TotalAmount = 0m },
+            });
+
+        var total = await CreateSut().GetGrossTicketRevenueAsync(year);
+
+        total.Should().Be(220m);
+    }
+
+    [HumansFact]
+    public async Task GetActiveYearCashFlowAsync_Runway_SeededFromTicketRevenue()
     {
         _budget.GetActiveYearAsync(Arg.Any<CancellationToken>())
             .Returns(Year(Item(-150m, new LocalDate(2026, 1, 3)), Item(-50m, new LocalDate(2026, 2, 3))));
         _tickets.GetTicketOrdersAsync(Arg.Any<CancellationToken>())
             .Returns(new List<TicketOrderInfo> { Order(200m) });
 
-        var model = await CreateSut().GetActiveYearCashFlowAsync("monthly", TestContext.Current.CancellationToken);
+        var model = await CreateSut().GetActiveYearCashFlowAsync("monthly");
 
         model!.Periods.Select(p => p.FundsExhausted).Should().Equal(false, true);
     }
@@ -229,7 +246,7 @@ public class CashFlowServiceTests
     {
         _budget.GetActiveYearAsync(Arg.Any<CancellationToken>()).Returns((BudgetYearDetail?)null);
 
-        var model = await CreateSut().GetActiveYearCashFlowAsync("monthly", TestContext.Current.CancellationToken);
+        var model = await CreateSut().GetActiveYearCashFlowAsync("monthly");
 
         model.Should().BeNull();
         _ = _tickets.DidNotReceive().GetTicketOrdersAsync(Arg.Any<CancellationToken>());

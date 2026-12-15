@@ -95,13 +95,13 @@
   <data name="Google_Notification_WorkspaceReadyWithoutCredentialsBody" xml:space="preserve"><value>La tua email Workspace {0} è stata creata. Contatta un amministratore per le credenziali di accesso.</value></data>
   <data name="Google_NobodiesEmailBadge_HasAccount" xml:space="preserve"><value>Ha un account email @nobodies.team</value></data>
   <data name="Google_Identity_SyncRejectedTitle" xml:space="preserve">
-    <value>Sincronizzazione Google sospesa per questo indirizzo.</value>
+    <value>Google Drive non può condividere con questo indirizzo.</value>
   </data>
   <data name="Google_Identity_SyncRejectedBody" xml:space="preserve">
-    <value>Google ha rifiutato l’indirizzo Google selezionato durante il tentativo di concedere l’accesso a Drive o di aggiungerti a un Gruppo — di solito perché l’indirizzo non è collegato a un account Google. I nuovi tentativi di sincronizzazione sono sospesi finché un amministratore non risolve il problema. Seleziona un altro indirizzo supportato da Google e chiedi a un amministratore di cancellare lo stato rifiutato.</value>
+    <value>Google Drive ha rifiutato l’indirizzo Google selezionato, di solito perché l’indirizzo non ha un account Google. Le cartelle Drive non verranno condivise con esso finché non selezioni un indirizzo che ne abbia uno. I tuoi gruppi Google non sono interessati.</value>
   </data>
   <data name="Google_Identity_Problem" xml:space="preserve">
-    <value>Problema di sincronizzazione Google</value>
+    <value>Problema con Google Drive</value>
   </data>
   <data name="Google_Identity_Ok" xml:space="preserve">
     <value>Google OK</value>
@@ -155,8 +155,6 @@
   <data name="Google_TeamResources_ResourceSynced" xml:space="preserve"><value>Permessi delle risorse sincronizzati con successo.</value></data>
   <data name="Google_TeamResources_ResourceSyncFailed" xml:space="preserve"><value>Sincronizzazione dei permessi delle risorse non riuscita: {0}</value><comment>{0} = error message</comment></data>
   <data name="Google_TeamResources_ServiceAccount" xml:space="preserve"><value>Account di servizio: {0}</value><comment>{0} = service account email</comment></data>
-  <data name="Google_Meter_FailedSyncEvents" xml:space="preserve"><value>Sincronizzazioni Google non riuscite</value></data>
-  <data name="Google_Meter_AudienceAdmin" xml:space="preserve"><value>amministratori</value></data>
   <data name="Google_Permission_ManageResources_Title" xml:space="preserve"><value>Gestire le risorse Google</value></data>
   <data name="Google_Permission_ManageResources_Blurb" xml:space="preserve"><value>Collegare e scollegare le cartelle Drive e i Gruppi Google del dipartimento.</value></data>
 </root>

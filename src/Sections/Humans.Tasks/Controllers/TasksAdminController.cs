@@ -12,18 +12,16 @@ namespace Humans.Tasks.Controllers;
 internal sealed class TasksAdminController(ITaskService tasks, IUserService userService) : HumansControllerBase(userService)
 {
     [HttpGet("")]
-    public async Task<IActionResult> Index(CancellationToken ct)
+    public async Task<IActionResult> Index()
     {
-        var summary = await tasks.GetAdminSummaryAsync(ct);
-        return View(summary with
-        {
-            Teams = [.. summary.Teams.OrderBy(r => r.TeamName, StringComparer.CurrentCultureIgnoreCase)],
-            BlockedTasks =
+        var summary = await tasks.GetAdminSummaryAsync();
+        return View(new TasksAdminSummary(
+            Teams: [.. summary.Teams.OrderBy(r => r.TeamName, StringComparer.CurrentCultureIgnoreCase)],
+            BlockedTasks:
             [
                 .. summary.BlockedTasks
                     .OrderBy(t => t.TeamName, StringComparer.CurrentCultureIgnoreCase)
                     .ThenBy(t => t.Title, StringComparer.CurrentCultureIgnoreCase),
-            ],
-        });
+            ]));
     }
 }

@@ -38,25 +38,25 @@ public class BackdoorStoreControllerTests
     }
 
     [HumansFact]
-    public async Task OrderLines_without_a_year_is_a_BadRequest()
+    public async Task OrderLines_NoYear_IsBadRequest()
     {
-        var result = await _sut.OrderLines(null, Xunit.TestContext.Current.CancellationToken);
+        var result = await _sut.OrderLines(null);
 
         result.Should().BeOfType<BadRequestObjectResult>();
         await _store.DidNotReceive().GetOrderLinesAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Payments_without_a_year_is_a_BadRequest()
+    public async Task Payments_NoYear_IsBadRequest()
     {
-        var result = await _sut.Payments(null, Xunit.TestContext.Current.CancellationToken);
+        var result = await _sut.Payments(null);
 
         result.Should().BeOfType<BadRequestObjectResult>();
         await _store.DidNotReceive().GetPaymentsAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task OrderLines_projects_every_field_with_enums_as_strings()
+    public async Task OrderLines_WithYear_ProjectsEveryField()
     {
         var orderId = Guid.NewGuid();
         var lineId = Guid.NewGuid();
@@ -68,7 +68,7 @@ public class BackdoorStoreControllerTests
                 3, 4m, 3.50m, 10m, 13.20m, 12m, 1.20m, 0m, Instant.FromUtc(2026, 6, 1, 9, 30)),
         ]);
 
-        var result = await _sut.OrderLines(2026, Xunit.TestContext.Current.CancellationToken);
+        var result = await _sut.OrderLines(2026);
 
         var json = JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value);
         json.Should().Contain(@"""year"":2026");
@@ -94,7 +94,7 @@ public class BackdoorStoreControllerTests
     }
 
     [HumansFact]
-    public async Task Payments_projects_every_field_and_keeps_refunds_negative()
+    public async Task Payments_Refunds_StayNegative()
     {
         var orderId = Guid.NewGuid();
         var paymentId = Guid.NewGuid();
@@ -104,7 +104,7 @@ public class BackdoorStoreControllerTests
                 -10m, "Manual", null, "refund-1", Instant.FromUtc(2026, 6, 4, 0, 0)),
         ]);
 
-        var result = await _sut.Payments(2026, Xunit.TestContext.Current.CancellationToken);
+        var result = await _sut.Payments(2026);
 
         var json = JsonSerializer.Serialize(result.Should().BeOfType<OkObjectResult>().Subject.Value);
         json.Should().Contain(@"""counterpartyType"":""Camp""");
@@ -118,22 +118,21 @@ public class BackdoorStoreControllerTests
     }
 
     [HumansFact]
-    public async Task OrderHistory_requires_a_year_and_projects_every_field()
+    public async Task OrderHistory_WithYear_ProjectsEveryField()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        (await _sut.OrderHistory(null, ct)).Should().BeOfType<BadRequestObjectResult>();
-        await _store.DidNotReceive().GetOrderHistoryAsync(Arg.Any<int>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        (await _sut.OrderHistory(null)).Should().BeOfType<BadRequestObjectResult>();
+        await _store.DidNotReceive().GetOrderHistoryAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
 
         var orderId = Guid.NewGuid();
         var actorId = Guid.NewGuid();
-        _store.GetOrderHistoryAsync(2026, KeyOwnerId, Arg.Any<CancellationToken>()).Returns([
+        _store.GetOrderHistoryAsync(2026, Arg.Any<CancellationToken>()).Returns([
             new AccountingOrderHistoryDto(
                 2026, orderId, OrderCounterpartyType.Camp, "Camp Alpha", Instant.FromUtc(2026, 6, 2, 8, 0),
                 "StoreLineRemoved", actorId, "Lead", "Removed 3 lines"),
         ]);
 
         var json = JsonSerializer.Serialize(
-            (await _sut.OrderHistory(2026, ct)).Should().BeOfType<OkObjectResult>().Subject.Value);
+            (await _sut.OrderHistory(2026)).Should().BeOfType<OkObjectResult>().Subject.Value);
         json.Should().Contain($@"""orderId"":""{orderId}""");
         json.Should().Contain(@"""counterpartyType"":""Camp""");
         json.Should().Contain(@"""counterpartyLabel"":""Camp Alpha""");
@@ -150,9 +149,9 @@ public class BackdoorStoreControllerTests
         _sut.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, KeyOwnerId.ToString()), new Claim(ClaimTypes.Role, "Board")], "test"));
 
-        var result = await _sut.OrderHistory(2026, Xunit.TestContext.Current.CancellationToken);
+        var result = await _sut.OrderHistory(2026);
 
-        result.Should().BeOfType<ForbidResult>();
-        await _store.DidNotReceive().GetOrderHistoryAsync(Arg.Any<int>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        result.Should().BeOfType<StatusCodeResult>().Which.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        await _store.DidNotReceive().GetOrderHistoryAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
     }
 }

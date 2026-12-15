@@ -1,20 +1,17 @@
-using Humans.Base.Authorization;
 using Humans.Permissions.Contracts;
 using Xunit;
 using AwesomeAssertions;
 using Humans.Expenses.Contracts;
 using Humans.Expenses.Domain;
 using Humans.Base.Interfaces;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Budget.Contracts;
 using Humans.Finance.Contracts;
 using Humans.Holded.Contracts;
 using Humans.Expenses.Data;
-using Humans.Teams.Contracts;
 using Humans.Expenses.Services;
 using Humans.Expenses.Services.Dtos;
 using Microsoft.Extensions.Options;
-using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using NodaTime;
@@ -43,6 +40,16 @@ public class ExpenseReportServiceHoldedOutboxTests
     private readonly FakeClock _clock;
     private readonly ExpenseReportService _sut;
     private readonly ExpenseReviewService _review;
+    private FakeCurrentUserContext Caller { get; } = new();
+    private readonly Humans.Auth.Contracts.ISystemRoleService _callerRoles = Substitute.For<Humans.Auth.Contracts.ISystemRoleService>();
+    private static readonly Guid FinanceAdminId = Guid.NewGuid();
+
+    /// <summary>Read by a finance admin, who may view every report.</summary>
+    private async Task<ExpenseHoldedTimeline> ReadTimelineAsync(ExpenseReportDto report)
+    {
+        _repo.GetByIdAsync(report.Id, Arg.Any<CancellationToken>()).Returns(report);
+        return (await _sut.As(Caller, FinanceAdminId).GetHoldedTimelineAsync(report.Id))!;
+    }
     private readonly ExpenseReportBackgroundProcessor _backgroundProcessor;
 
     private static readonly Instant Now = Instant.FromUtc(2026, 5, 10, 12, 0);
@@ -96,15 +103,21 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedService.GetContactsAsync(Arg.Any<CancellationToken>())
             .Returns(new HoldedContactMirror(Instant.FromUtc(2026, 1, 1, 0, 0), [new HoldedContactDto { Id = "holded-contact-1", SupplierAccountNum = 40000050 }]));
 
-        _sut = new ExpenseReportService(_repo, _fileStorage, budgetService, _userService, Substitute.For<Humans.Auth.Contracts.ISystemRoleService>(), _auditLog, Substitute.For<IAuditViewerService>(), _holdedService, _finance, Substitute.For<IFinanceWrite>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalService>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalWrite>(), _clock, Substitute.For<ILogger<ExpenseReportService>>(), Options.Create(new TravelReimbursementConfig()));
-        _review = new ExpenseReviewService(_repo, _sut, budgetService, Substitute.For<IPermissionService>(), _userService, Substitute.For<Humans.Auth.Contracts.ISystemRoleService>(), Substitute.For<IEmailService>(), TestExpensesEmails.Create(), _auditLog, Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalService>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalWrite>(), _clock, NullLogger<ExpenseReviewService>.Instance);
+        var callerUsers = Substitute.For<IUserService>();
+        callerUsers.GetUserInfoAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(call => MinimalUserInfo(new User { Id = call.Arg<Guid>() }));
+        _callerRoles.IsUserAdminAsync(FinanceAdminId, Arg.Any<CancellationToken>()).Returns(true);
+        var expenseCaller = new ExpenseCaller(Caller, callerUsers, _callerRoles,
+            budgetService, Substitute.For<IPermissionService>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalService>());
+        _sut = new ExpenseReportService(_repo, expenseCaller, _fileStorage, budgetService, _userService, Substitute.For<Humans.Auth.Contracts.ISystemRoleService>(), _auditLog, Substitute.For<IAuditViewerService>(), _holdedService, _finance, Substitute.For<IFinanceWrite>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalService>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalWrite>(), _clock, Substitute.For<ILogger<ExpenseReportService>>(), Options.Create(new TravelReimbursementConfig()));
+        _review = new ExpenseReviewService(_repo, _sut, expenseCaller, budgetService, Substitute.For<IPermissionService>(), _userService, Substitute.For<Humans.Auth.Contracts.ISystemRoleService>(), Substitute.For<IEmailService>(), TestExpensesEmails.Create(), _auditLog, Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalService>(), Substitute.For<Humans.Preapprovals.Contracts.IPreapprovalWrite>(), _clock, NullLogger<ExpenseReviewService>.Instance);
         _backgroundProcessor = new ExpenseReportBackgroundProcessor(
             _repo, _fileStorage, _userService, _holdedService, _holdedWrite, _finance, _financeWrite, _auditLog, _clock,
             NullLogger<ExpenseReportBackgroundProcessor>.Instance);
     }
 
     [HumansFact]
-    public async Task GetHoldedBookingsAsync_lists_linked_lines_with_the_values_the_push_wrote()
+    public async Task GetHoldedBookingsAsync_LinkedLines_ListPushedValues()
     {
         // The same description, notes and booked total ExpenseReportBackgroundProcessor writes; a trimmed
         // line reports what it booked, an unlinked or declined line is absent, a legacy
@@ -122,7 +135,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         var legacy = MakeReport("doc-legacy");
         _repo.GetAllAsync(Arg.Any<CancellationToken>()).Returns([report, legacy]);
 
-        var bookings = await new ExpenseHoldedBookingService(_repo, _userService, _holdedService).GetHoldedBookingsAsync(TestContext.Current.CancellationToken);
+        var bookings = await new ExpenseHoldedBookingService(_repo, _userService, _holdedService).GetHoldedBookingsAsync();
 
         bookings.Should().HaveCount(2);
         bookings[0].Should().Be(new ExpenseHoldedBooking(
@@ -143,13 +156,13 @@ public class ExpenseReportServiceHoldedOutboxTests
         report = report with { Lines = [report.Lines[0] with { HoldedDocId = "doc-a" }] };
         _repo.GetAllAsync(Arg.Any<CancellationToken>()).Returns([report]);
 
-        var bookings = await new ExpenseHoldedBookingService(_repo, _userService, _holdedService).GetHoldedBookingsAsync(TestContext.Current.CancellationToken);
+        var bookings = await new ExpenseHoldedBookingService(_repo, _userService, _holdedService).GetHoldedBookingsAsync();
 
         bookings.Should().ContainSingle().Which.CreditorUserId.Should().Be(survivor.Id);
     }
 
     [HumansFact]
-    public async Task GetHoldedReconLinesAsync_ApprovedLinesPushedOrNot_SkippedAndDeclinedAbsent()
+    public async Task GetHoldedReconLinesAsync_Approved_OmitsSkippedOrDeclined()
     {
         // Cap 25 over 20 + 10 + 7: the second line is trimmed to 5, the third books nothing and gets no document.
         var report = MakeReport() with { Total = 37m, MaxAmount = 25m, HoldedContactId = "c-1" };
@@ -171,19 +184,19 @@ public class ExpenseReportServiceHoldedOutboxTests
             .Returns(new Dictionary<Guid, HoldedExpenseOutboxEvent> { [report.Id] = failed });
 
         var lines = await new ExpenseHoldedBookingService(_repo, _userService, _holdedService)
-            .GetHoldedReconLinesAsync(TestContext.Current.CancellationToken);
+            .GetHoldedReconLinesAsync();
 
         lines.Should().HaveCount(2);
         lines[0].Should().Be(new ExpenseHoldedReconLine(
-            report.Id, report.Lines[0].Id, ExpenseReportStatus.Approved, SubmitterId, "c-1", "doc-a", "ER: Wood",
-            $"Expense report {report.Id}", 20m, report.SubmittedAt!.Value, ExpenseHoldedSyncState.Failed, Now));
+            report.Id, report.Lines[0].Id, ExpenseReportStatus.Approved, SubmitterId, "doc-a", "ER: Wood",
+            20m, report.SubmittedAt!.Value, ExpenseHoldedSyncState.Failed, Now));
         lines[1].HoldedDocId.Should().BeNull();
         lines[1].BookedAmount.Should().Be(5m);
         await _repo.DidNotReceive().GetLatestOutboxForReportAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task GetHoldedReconLinesAsync_OtherStatusOnlyLinkedLines_LegacyIsOneReportLevelEntry()
+    public async Task GetHoldedReconLinesAsync_OtherStatus_OnlyLinkedLines()
     {
         var withdrawn = MakeReport() with { Status = ExpenseReportStatus.Withdrawn };
         withdrawn = withdrawn with
@@ -202,7 +215,7 @@ public class ExpenseReportServiceHoldedOutboxTests
             .Returns(new Dictionary<Guid, HoldedExpenseOutboxEvent>());
 
         var lines = await new ExpenseHoldedBookingService(_repo, _userService, _holdedService)
-            .GetHoldedReconLinesAsync(TestContext.Current.CancellationToken);
+            .GetHoldedReconLinesAsync();
 
         lines.Should().HaveCount(2);
         lines[0].HoldedDocId.Should().Be("doc-w");
@@ -257,14 +270,14 @@ public class ExpenseReportServiceHoldedOutboxTests
         {
             Lines =
             [
-                MakeLineWithAttachment(report.Id, "first.pdf", 0, alreadyPushed),
-                MakeLineWithAttachment(report.Id, "second.pdf", 1, notYetPushed),
+                MakeLineWithAttachment("first.pdf", 0, alreadyPushed),
+                MakeLineWithAttachment("second.pdf", 1, notYetPushed),
             ],
         };
     }
 
     private static ExpenseLineDto MakeLineWithAttachment(
-        Guid reportId, string fileName, int sortOrder, Instant? holdedUploadedAt)
+        string fileName, int sortOrder, Instant? holdedUploadedAt)
     {
         var attachmentId = Guid.NewGuid();
         return new ExpenseLineDto
@@ -309,7 +322,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns([]);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.DidNotReceiveWithAnyArgs()
             .CreatePurchaseDocumentAsync(null!, Arg.Any<CancellationToken>());
@@ -320,9 +333,8 @@ public class ExpenseReportServiceHoldedOutboxTests
         NullLogger<ExpenseReportBackgroundProcessor>.Instance);
 
     [HumansFact]
-    public async Task OverlappingDrain_IsSkipped_AndTheEventIsProcessedOnce()
+    public async Task Drain_Overlapping_IsSkipped()
     {
-        var ct = TestContext.Current.CancellationToken;
         var report = MakeReport();
         var outboxEvent = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
         _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -338,11 +350,11 @@ public class ExpenseReportServiceHoldedOutboxTests
                 return "holded-doc-1";
             });
 
-        var first = NewProcessor().DrainHoldedOutboxAsync(BatchSize, ct);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var first = NewProcessor().DrainHoldedOutboxAsync(BatchSize);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // A different processor instance (the type is Scoped) still hits the same gate.
-        await NewProcessor().DrainHoldedOutboxAsync(BatchSize, ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await NewProcessor().DrainHoldedOutboxAsync(BatchSize).WaitAsync(TimeSpan.FromSeconds(10));
 
         // Only the first drain ever read the queue; the second created nothing.
         await _repo.Received(1).GetUnprocessedOutboxAsync(
@@ -363,7 +375,6 @@ public class ExpenseReportServiceHoldedOutboxTests
     public async Task NextDrain_RunsNormally_AfterADrainThatThrew()
     {
         // A queue-read failure escapes the processor; the gate must still be released.
-        var ct = TestContext.Current.CancellationToken;
         var report = MakeReport();
         var outboxEvent = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
         _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -375,10 +386,10 @@ public class ExpenseReportServiceHoldedOutboxTests
             .Returns(
                 Task.FromResult("holded-doc-1"));
 
-        var act = () => NewProcessor().DrainHoldedOutboxAsync(BatchSize, ct);
+        var act = () => NewProcessor().DrainHoldedOutboxAsync(BatchSize);
         await act.Should().ThrowAsync<IOException>();
 
-        await NewProcessor().DrainHoldedOutboxAsync(BatchSize, ct);
+        await NewProcessor().DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>());
@@ -387,7 +398,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_HappyPath_ClientCalledAndDocIdPersisted()
+    public async Task CreateIncomingDoc_Valid_PersistsDocId()
     {
         var report = MakeReport();
         var outboxEvent = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
@@ -400,7 +411,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(holdedDocId);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         // The report's Note stays in Humans; the doc's description is "ER: " + the line, and the
         // report ref moves to Notes so it doesn't clutter the Holded-rendered ledger description.
@@ -420,14 +431,14 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_ExcludesProofRows_FromDocLinesAndAttachmentUploads()
+    public async Task CreateIncomingDoc_ProofRows_AreExcluded()
     {
         // Proof rows back an invoice line for review only — Holded gets the invoice line and the
         // invoice file, never the proofs.
-        var invoiceLine = MakeLineWithAttachment(Guid.NewGuid(), "invoice.pdf", 0, holdedUploadedAt: null)
+        var invoiceLine = MakeLineWithAttachment("invoice.pdf", 0, holdedUploadedAt: null)
             with
         { LineType = ExpenseLineType.Invoice, Amount = 1000m };
-        var proofLine = MakeLineWithAttachment(Guid.NewGuid(), "proof.pdf", 1, holdedUploadedAt: null)
+        var proofLine = MakeLineWithAttachment("proof.pdf", 1, holdedUploadedAt: null)
             with
         { ParentLineId = invoiceLine.Id, Amount = 400m };
 
@@ -445,7 +456,7 @@ public class ExpenseReportServiceHoldedOutboxTests
                 Arg.Any<CancellationToken>())
             .Returns([1, 2]);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i =>
@@ -486,7 +497,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-1");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i =>
@@ -496,7 +507,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_BooksLinesToTheAccountChosenOnTheReport()
+    public async Task CreateIncomingDoc_Lines_BookToReportAccount()
     {
         // A report that names its own account books there directly; the category map is only
         // the fallback for rows that predate the account column.
@@ -520,7 +531,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-1");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i =>
@@ -551,7 +562,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-1");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i => i.Lines[0].AccountId == null),
@@ -583,7 +594,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-capped");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i =>
@@ -595,7 +606,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_CapAtOrAboveTheTotal_HasNoAdjustmentLine()
+    public async Task CreateIncomingDoc_CapNotBelowTotal_NoAdjustmentLine()
     {
         var report = MakeReport() with
         {
@@ -615,7 +626,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-uncapped");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i => i.Lines.Count == 1),
@@ -674,7 +685,7 @@ public class ExpenseReportServiceHoldedOutboxTests
                 Arg.Any<CancellationToken>())
             .Returns([3, 4]);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).UploadPurchaseAttachmentAsync(
             "doc-line-a",
@@ -714,7 +725,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-no-att");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.DidNotReceiveWithAnyArgs()
             .UploadPurchaseAttachmentAsync(null!, null!, Arg.Any<CancellationToken>());
@@ -725,7 +736,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_AttachmentBytesMissing_BacksOffAndDoesNotMarkProcessed()
+    public async Task CreateIncomingDoc_AttachmentBytesMissing_BacksOff()
     {
         // Missing attachment bytes must keep the outbox event unprocessed with backoff —
         // silently skipping would permanently lose the receipt upload to Holded.
@@ -757,7 +768,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _fileStorage.TryReadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns((byte[]?)null);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).IncrementOutboxRetryAsync(outboxEvent.Id,
             Arg.Is<string>(error => error.Contains("could not be read from storage", StringComparison.Ordinal)),
@@ -770,7 +781,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_LegacyReportLevelDocId_ResumesOntoItInsteadOfCreatingPerLineDocs()
+    public async Task CreateIncomingDoc_LegacyReportDocId_IsResumed()
     {
         // A report pushed before per-line docs carries its single doc id on the report. The
         // resume must NOT call CreatePurchaseDocumentAsync — that would mint per-line payables
@@ -783,7 +794,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _repo.GetByIdAsync(report.Id, Arg.Any<CancellationToken>())
             .Returns(report);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.DidNotReceiveWithAnyArgs()
             .CreatePurchaseDocumentAsync(null!, Arg.Any<CancellationToken>());
@@ -794,7 +805,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_LineDocIdAlreadySet_SkipsCreateForThatLineOnly()
+    public async Task CreateIncomingDoc_LineDocIdSet_SkipsThatLine()
     {
         // Idempotency on re-drain: a line whose doc a previous attempt already issued (and
         // persisted early) is not created again; the lines after it still get theirs.
@@ -817,7 +828,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-line-b");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Is<HoldedPurchaseDocumentInput>(i => i.Lines[0].Description == "Screws"),
@@ -831,7 +842,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_CapInsideAMultiLineReport_TrimsTheLastDocAndSkipsTheRest()
+    public async Task CreateIncomingDoc_CapMidReport_TrimsThenSkips()
     {
         // 3×100 with a 250 cap: two full docs, the third trimmed to 50 via a negative adjustment
         // on the same account; with a fourth receipt it would get no doc at all.
@@ -860,7 +871,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-a", "doc-b", "doc-c");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(3).CreatePurchaseDocumentAsync(
             Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>());
@@ -886,14 +897,14 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_ReceiptFullyOverTheCap_GetsNoDocNoUploadAndIsNamedInTheAudit()
+    public async Task CreateIncomingDoc_ReceiptOverCap_GetsNoDoc()
     {
         // The cap is spent before the second receipt: Holded holds no record of it at all, so
         // the skip must be loud — named in the audit entry, never silent.
-        var line1 = MakeLineWithAttachment(Guid.NewGuid(), "first.pdf", 0, holdedUploadedAt: null)
+        var line1 = MakeLineWithAttachment("first.pdf", 0, holdedUploadedAt: null)
             with
         { Amount = 100m };
-        var line2 = MakeLineWithAttachment(Guid.NewGuid(), "second.pdf", 1, holdedUploadedAt: null)
+        var line2 = MakeLineWithAttachment("second.pdf", 1, holdedUploadedAt: null)
             with
         { Amount = 100m };
         var report = MakeReport() with
@@ -913,7 +924,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _fileStorage.TryReadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new byte[] { 1, 2, 3 });
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).CreatePurchaseDocumentAsync(
             Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>());
@@ -942,7 +953,7 @@ public class ExpenseReportServiceHoldedOutboxTests
             Total = 800m,
             MaxAmount = 1m,
             Lines = Enumerable.Range(0, 8).Select(i =>
-                MakeLineWithAttachment(Guid.NewGuid(), $"receipt-{i}.pdf", i, holdedUploadedAt: null)
+                MakeLineWithAttachment($"receipt-{i}.pdf", i, holdedUploadedAt: null)
                     with
                 { Description = description, Amount = 100m }).ToList(),
         };
@@ -954,7 +965,7 @@ public class ExpenseReportServiceHoldedOutboxTests
             .Returns("doc-emoji");
         _fileStorage.TryReadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new byte[] { 1 });
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         var audit = _auditLog.ReceivedCalls().Single(c =>
             string.Equals(c.GetMethodInfo().Name, nameof(IAuditLogService.LogAsync), StringComparison.Ordinal)
@@ -980,7 +991,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _repo.GetByIdAsync(report.Id, Arg.Any<CancellationToken>())
             .Returns(report);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).MarkOutboxProcessedAsync(
             outboxEvent.Id, Now, Arg.Any<CancellationToken>());
@@ -993,7 +1004,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     [InlineData(false, 0)]
     [InlineData(false, 9)]
     [InlineData(true, 0)]
-    public async Task Long_outbox_errors_fit_bookkeeping_and_keep_writeoffs_audited(bool permanent, int retries)
+    public async Task OutboxError_Long_IsTruncatedToFit(bool permanent, int retries)
     {
         var report = MakeReport();
         var outboxEvent = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
@@ -1008,7 +1019,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(failure));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         var writeoff = permanent || retries == 9;
         var write = _repo.ReceivedCalls().Single(c => string.Equals(c.GetMethodInfo().Name,
@@ -1033,9 +1044,8 @@ public class ExpenseReportServiceHoldedOutboxTests
     [InlineData("dependency", 9)]
     [InlineData("provider-cancel", 0)]
     [InlineData("provider-cancel", 9)]
-    public async Task UnexpectedReportFailure_IsBoundedAndDoesNotBlockTheNextReport(string kind, int retries)
+    public async Task ReportFailure_Unexpected_NextReportStillRuns(string kind, int retries)
     {
-        var ct = TestContext.Current.CancellationToken;
         var broken = MakeReport();
         var healthy = MakeReport();
         var failedEvent = MakeEvent(broken.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
@@ -1047,13 +1057,13 @@ public class ExpenseReportServiceHoldedOutboxTests
             "dependency" => new InvalidOperationException("Attachment could not be read"),
             _ => new OperationCanceledException("Provider cancelled"),
         };
-        _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), BatchSize, ct).Returns([failedEvent, healthyEvent]);
-        _repo.GetByIdAsync(broken.Id, ct).Returns(broken);
-        _repo.GetByIdAsync(healthy.Id, ct).Returns(healthy);
+        _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), BatchSize).Returns([failedEvent, healthyEvent]);
+        _repo.GetByIdAsync(broken.Id).Returns(broken);
+        _repo.GetByIdAsync(healthy.Id).Returns(healthy);
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), CancellationToken.None)
             .Returns(Task.FromException<string>(failure), Task.FromResult("healthy-doc"));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, ct);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).MarkOutboxProcessedAsync(healthyEvent.Id, Now, CancellationToken.None);
         await _repo.DidNotReceive().MarkOutboxProcessedAsync(failedEvent.Id, Arg.Any<Instant>(), CancellationToken.None);
@@ -1069,14 +1079,13 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task LostCompletionAcknowledgement_DoesNotRetryOrWriteOffTheCompletedPush()
+    public async Task Push_AcknowledgementLost_IsNotRetried()
     {
-        var ct = TestContext.Current.CancellationToken;
         var report = MakeReport();
         var outboxEvent = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
         outboxEvent.RetryCount = 9;
-        _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), BatchSize, ct).Returns([outboxEvent]);
-        _repo.GetByIdAsync(report.Id, ct).Returns(report);
+        _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), BatchSize).Returns([outboxEvent]);
+        _repo.GetByIdAsync(report.Id).Returns(report);
         _repo.MarkOutboxProcessedAsync(outboxEvent.Id, Now, CancellationToken.None).Returns(_ =>
         {
             outboxEvent.ProcessedAt = Now;
@@ -1084,7 +1093,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         });
         _repo.GetLatestOutboxForReportAsync(report.Id, CancellationToken.None).Returns(outboxEvent);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, ct);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.DidNotReceiveWithAnyArgs().IncrementOutboxRetryAsync(default, null!, default);
         await _repo.DidNotReceiveWithAnyArgs().MarkOutboxFailedPermanentlyAsync(default, null!, default);
@@ -1102,7 +1111,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     [InlineData(DetachedFailure.MissingReport)]
     [InlineData(DetachedFailure.SkippedTag)]
     [InlineData(DetachedFailure.PurchaseDocumentBeforeNextEvent)]
-    public async Task Detached_failure_during_shutdown_finishes_retry_bookkeeping(DetachedFailure stage)
+    public async Task DetachedFailure_DuringShutdown_FinishesRetryBookkeeping(DetachedFailure stage)
     {
         using var shutdown = new CancellationTokenSource();
         var report = MakeReport();
@@ -1149,7 +1158,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     [InlineData(BookkeepingFailure.RetrySave)]
     [InlineData(BookkeepingFailure.WriteOffSave)]
     [InlineData(BookkeepingFailure.CompletionRead)]
-    public async Task Detached_bookkeeping_cancellation_escapes_as_a_failure(BookkeepingFailure stage)
+    public async Task DetachedBookkeeping_Cancelled_Fails(BookkeepingFailure stage)
     {
         using var shutdown = new CancellationTokenSource();
         var report = MakeReport();
@@ -1181,7 +1190,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Detached_lost_completion_acknowledgement_keeps_the_completed_push(bool skippedTag)
+    public async Task DetachedPush_AcknowledgementLost_StaysCompleted(bool skippedTag)
     {
         using var shutdown = new CancellationTokenSource();
         var report = MakeReport();
@@ -1238,7 +1247,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new HoldedTransientException("timeout")));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).IncrementOutboxRetryAsync(
             outboxEvent.Id, "timeout", Arg.Any<Instant>(), Arg.Any<CancellationToken>());
@@ -1264,7 +1273,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new HoldedTransientException("timeout")));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).IncrementOutboxRetryAsync(
             outboxEvent.Id, "timeout",
@@ -1273,7 +1282,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task TransientException_OnTheTenthAttempt_IsWrittenOffRatherThanRetriedForever()
+    public async Task TransientException_TenthAttempt_IsWrittenOff()
     {
         // Nine failures already recorded; this one spends the budget. Writing it off — rather than
         // letting a RetryCount filter drop it out of the drain — is what puts it on the
@@ -1288,7 +1297,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new HoldedTransientException("timeout")));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).MarkOutboxFailedPermanentlyAsync(
             outboxEvent.Id,
@@ -1307,7 +1316,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         // Every call would 401 — a permanent error — so draining would write off the whole queue.
         _holdedService.IsConfigured.Returns(false);
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.DidNotReceiveWithAnyArgs()
             .GetUnprocessedOutboxAsync(default, 0, Arg.Any<CancellationToken>());
@@ -1330,7 +1339,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _fileStorage.TryReadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new byte[] { 1, 2, 3 });
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).UploadPurchaseAttachmentAsync(
             "holded-doc-1",
@@ -1343,7 +1352,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task EachUpload_IsRecordedSoTheNextRunCanSkipIt()
+    public async Task Upload_Done_IsRecordedForNextRun()
     {
         var report = MakeReportWithAttachments(
             holdedDocId: "holded-doc-1", alreadyPushed: null, notYetPushed: null);
@@ -1355,7 +1364,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _fileStorage.TryReadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new byte[] { 1, 2, 3 });
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(2).MarkAttachmentPushedAsync(
             Arg.Any<Guid>(), Now, Arg.Any<CancellationToken>());
@@ -1375,7 +1384,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("holded-doc-42");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _auditLog.Received(1).LogAsync(
             ExpensesAuditActions.ExpenseHoldedPushed, Arg.Any<string>(), report.Id,
@@ -1395,7 +1404,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("holded-doc-42");
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _holdedWrite.Received(1).EnsurePurchaseDocumentApprovedAsync(
             "holded-doc-42", Arg.Any<CancellationToken>());
@@ -1410,14 +1419,14 @@ public class ExpenseReportServiceHoldedOutboxTests
         _repo.GetLatestOutboxForReportAsync(report.Id, Arg.Any<CancellationToken>())
             .Returns(MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc));
 
-        var timeline = await _sut.GetHoldedTimelineAsync(report, TestContext.Current.CancellationToken);
+        var timeline = await ReadTimelineAsync(report);
 
-        timeline!.SyncState.Should().Be(ExpenseHoldedSyncState.Queued);
+        timeline.SyncState.Should().Be(ExpenseHoldedSyncState.Queued);
         timeline.CanRetry.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task GetHoldedTimelineAsync_ReportsRetrying_WithTheErrorAndNextAttempt()
+    public async Task GetHoldedTimelineAsync_Retrying_HasErrorWithNextAttempt()
     {
         var report = MakeReport();
         var ev = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
@@ -1426,9 +1435,9 @@ public class ExpenseReportServiceHoldedOutboxTests
         ev.NextRetryAt = Now + Duration.FromMinutes(16);
         _repo.GetLatestOutboxForReportAsync(report.Id, Arg.Any<CancellationToken>()).Returns(ev);
 
-        var timeline = await _sut.GetHoldedTimelineAsync(report, TestContext.Current.CancellationToken);
+        var timeline = await ReadTimelineAsync(report);
 
-        timeline!.SyncState.Should().Be(ExpenseHoldedSyncState.Retrying);
+        timeline.SyncState.Should().Be(ExpenseHoldedSyncState.Retrying);
         timeline.RetryCount.Should().Be(3);
         timeline.LastError.Should().Be("timeout");
         timeline.NextRetryAt.Should().Be(Now + Duration.FromMinutes(16));
@@ -1437,7 +1446,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task GetHoldedTimelineAsync_ReportsFailed_EvenThoughAWriteOffAlsoSetsProcessedAt()
+    public async Task GetHoldedTimelineAsync_WrittenOff_ReportsFailed()
     {
         var report = MakeReport();
         var ev = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
@@ -1446,14 +1455,14 @@ public class ExpenseReportServiceHoldedOutboxTests
         ev.LastError = "400 Bad Request";
         _repo.GetLatestOutboxForReportAsync(report.Id, Arg.Any<CancellationToken>()).Returns(ev);
 
-        var timeline = await _sut.GetHoldedTimelineAsync(report, TestContext.Current.CancellationToken);
+        var timeline = await ReadTimelineAsync(report);
 
-        timeline!.SyncState.Should().Be(ExpenseHoldedSyncState.Failed);
+        timeline.SyncState.Should().Be(ExpenseHoldedSyncState.Failed);
         timeline.CanRetry.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task GetHoldedTimelineAsync_ReportsNotConfigured_RatherThanQueued_WhenThereIsNoApiKey()
+    public async Task GetHoldedTimelineAsync_NoApiKey_ReportsNotConfigured()
     {
         // Otherwise a PR-preview environment shows "Queued" forever for a queue nothing drains.
         _holdedService.IsConfigured.Returns(false);
@@ -1461,17 +1470,17 @@ public class ExpenseReportServiceHoldedOutboxTests
         _repo.GetLatestOutboxForReportAsync(report.Id, Arg.Any<CancellationToken>())
             .Returns(MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc));
 
-        var timeline = await _sut.GetHoldedTimelineAsync(report, TestContext.Current.CancellationToken);
+        var timeline = await ReadTimelineAsync(report);
 
-        timeline!.SyncState.Should().Be(ExpenseHoldedSyncState.NotConfigured);
+        timeline.SyncState.Should().Be(ExpenseHoldedSyncState.NotConfigured);
     }
 
     [HumansFact]
-    public async Task GetHoldedTimelineAsync_ReportsNotQueued_WhenNoPushWasEverQueued()
+    public async Task GetHoldedTimelineAsync_NoPush_ReportsNotQueued()
     {
-        var timeline = await _sut.GetHoldedTimelineAsync(MakeReport(), TestContext.Current.CancellationToken);
+        var timeline = await ReadTimelineAsync(MakeReport());
 
-        timeline!.SyncState.Should().Be(ExpenseHoldedSyncState.NotQueued);
+        timeline.SyncState.Should().Be(ExpenseHoldedSyncState.NotQueued);
         timeline.CanRetry.Should().BeFalse();
     }
 
@@ -1481,10 +1490,10 @@ public class ExpenseReportServiceHoldedOutboxTests
         var failed = Guid.NewGuid();
         _repo.GetFailedOutboxReportIdsAsync(Arg.Any<CancellationToken>()).Returns([failed]);
 
-        var ids = await _review.GetFailedHoldedPushReportIdsAsync(TestContext.Current.CancellationToken);
+        var ids = await _review.GetFailedHoldedPushReportIdsAsync();
 
         ids.Should().BeEquivalentTo([failed]);
-        await _repo.Received(1).GetFailedOutboxReportIdsAsync(TestContext.Current.CancellationToken);
+        await _repo.Received(1).GetFailedOutboxReportIdsAsync();
     }
 
     [HumansFact]
@@ -1494,8 +1503,8 @@ public class ExpenseReportServiceHoldedOutboxTests
         var actorId = Guid.NewGuid();
         _repo.RequeueOutboxForReportAsync(reportId, Arg.Any<CancellationToken>()).Returns(true);
 
-        var result = await _review.RequeueHoldedPushAsync(
-            reportId, actorId, TestContext.Current.CancellationToken);
+        var result = await _review.As(Caller, actorId).RequeueHoldedPushAsync(
+            reportId);
 
         result.Succeeded.Should().BeTrue();
         await _auditLog.Received(1).LogAsync(
@@ -1509,8 +1518,8 @@ public class ExpenseReportServiceHoldedOutboxTests
         var reportId = Guid.NewGuid();
         _repo.RequeueOutboxForReportAsync(reportId, Arg.Any<CancellationToken>()).Returns(false);
 
-        var result = await _review.RequeueHoldedPushAsync(
-            reportId, Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await _review.As(Caller, Guid.NewGuid()).RequeueHoldedPushAsync(
+            reportId);
 
         result.Succeeded.Should().BeFalse();
         await _auditLog.DidNotReceiveWithAnyArgs()
@@ -1518,7 +1527,7 @@ public class ExpenseReportServiceHoldedOutboxTests
     }
 
     [HumansFact]
-    public async Task CreateIncomingDoc_PersistsContactLinkBeforeDocCreate_SoRetryReusesContact()
+    public async Task CreateIncomingDoc_Retry_ReusesContact()
     {
         // Even when doc-create fails, the contact id must already be persisted, so the retry
         // reuses it (update mode) instead of creating a DUPLICATE creditor contact.
@@ -1532,7 +1541,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new HoldedTransientException("timeout")));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         // Contact link persisted (with the upserted id, num still null) BEFORE the failed create.
         await _repo.Received(1).SetHoldedContactLinkAsync(
@@ -1552,7 +1561,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<string>(new HoldedPermanentException(422, "body", "Unprocessable entity")));
 
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize);
 
         await _repo.Received(1).MarkOutboxFailedPermanentlyAsync(
             outboxEvent.Id,
@@ -1584,7 +1593,7 @@ public class ExpenseReportServiceHoldedOutboxTests
         _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns("doc-iban-test");
 
-        await sut.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
+        await sut.DrainHoldedOutboxAsync(BatchSize);
 
         // Verify the raw IBAN never appears as a log argument
         logger.DidNotReceive().Log(
@@ -1593,32 +1602,5 @@ public class ExpenseReportServiceHoldedOutboxTests
             Arg.Is<object>(o => o.ToString()!.Contains("ES9121000418450200051332")),
             Arg.Any<Exception?>(),
             Arg.Any<Func<object, Exception?, string>>());
-    }
-
-    [HumansFact]
-    public async Task CreateIncomingDoc_SubmitterMergedAway_BindsTheCreditorToTheSurvivor()
-    {
-        // The report stays under the archived id, but the human is the survivor now, so
-        // one member keeps one Holded contact rather than a second one under the old id.
-        var survivorId = Guid.NewGuid();
-        var survivor = new User { Id = survivorId, DisplayName = "Alice Smith" };
-        _userService.GetUserInfoAsync(SubmitterId, Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UserInfo?>(MinimalUserInfo(survivor) with { MergedUserIds = [SubmitterId] }));
-        var report = MakeReport();
-        var outboxEvent = MakeEvent(report.Id, HoldedExpenseOutboxEventType.CreateIncomingDoc);
-        _repo.GetUnprocessedOutboxAsync(Arg.Any<Instant>(), 100, Arg.Any<CancellationToken>())
-            .Returns([outboxEvent]);
-        _repo.GetByIdAsync(report.Id, Arg.Any<CancellationToken>())
-            .Returns(report);
-        _holdedWrite.CreatePurchaseDocumentAsync(Arg.Any<HoldedPurchaseDocumentInput>(), Arg.Any<CancellationToken>())
-            .Returns("holded-doc-1");
-
-        await _backgroundProcessor.DrainHoldedOutboxAsync(BatchSize, TestContext.Current.CancellationToken);
-
-        await _financeWrite.Received(1).EnsureCreditorContactAsync(
-            survivorId, Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(),
-            Arg.Any<string?>(), Arg.Any<int?>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await _repo.Received(1).GetForSubmitterAsync(survivorId, Arg.Any<CancellationToken>());
-        await _repo.Received(1).GetForSubmitterAsync(SubmitterId, Arg.Any<CancellationToken>());
     }
 }

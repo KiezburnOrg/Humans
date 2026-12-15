@@ -1,4 +1,4 @@
-using Humans.Users.Services;
+using Humans.Base.Extensions;
 using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
@@ -13,6 +13,7 @@ internal sealed class ExternalLoginService(
     UserManager<User> userManager,
     IUserManagement userService,
     IUserEmailService userEmailService,
+    ErasedAddressService erasedAddresses,
     IClock clock,
     ILogger<ExternalLoginService> logger,
     IOptions<UsersOptions>? options = null) : IExternalLoginService
@@ -83,7 +84,7 @@ internal sealed class ExternalLoginService(
             return new ExternalLoginCompletionResult(ExternalLoginOutcome.LinkToCurrentUserFailed);
         }
 
-        if (UserStateEvaluator.IsTombstone(currentUser))
+        if (UserStateTransitions.IsTombstone(currentUser))
         {
             logger.LogWarning("Refused OAuth linking to terminal account {UserId}", currentUser.Id);
             return new ExternalLoginCompletionResult(ExternalLoginOutcome.LockedOut);
@@ -127,6 +128,9 @@ internal sealed class ExternalLoginService(
                 currentUser.Id);
             return new ExternalLoginCompletionResult(ExternalLoginOutcome.LinkToCurrentUserFailed);
         }
+
+        if (await IsErasedAsync(attempt, ct))
+            return new ExternalLoginCompletionResult(ExternalLoginOutcome.ErasedAddress);
 
         var addLinkResult = await userManager.AddLoginAsync(currentUser, attempt.Login);
         if (addLinkResult.Succeeded)
@@ -180,7 +184,7 @@ internal sealed class ExternalLoginService(
             if (lockedSource is null || activeTarget is null || lockedSource.Id == activeTarget.Id)
                 return null;
 
-            if (UserStateEvaluator.IsTombstone(activeTarget))
+            if (UserStateTransitions.IsTombstone(activeTarget))
             {
                 logger.LogWarning("Refused OAuth relinking to terminal account {UserId}", activeTarget.Id);
                 return null;
@@ -220,11 +224,7 @@ internal sealed class ExternalLoginService(
                 activeTarget.Id);
             return new ExternalLoginCompletionResult(ExternalLoginOutcome.SignedIn, activeTarget.Id);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex,
                 "Error during lockout-relink for {Provider}; falling through to lockedout redirect",
@@ -247,7 +247,7 @@ internal sealed class ExternalLoginService(
             return new ExternalLoginCompletionResult(ExternalLoginOutcome.ProviderError);
         }
 
-        if (UserStateEvaluator.IsTombstone(existingByEmail))
+        if (UserStateTransitions.IsTombstone(existingByEmail))
         {
             logger.LogWarning("Refused OAuth email matching to terminal account {UserId}", existingByEmail.Id);
             return new ExternalLoginCompletionResult(ExternalLoginOutcome.LockedOut);
@@ -275,11 +275,7 @@ internal sealed class ExternalLoginService(
                 existingByEmail.Id,
                 string.Join(", ", linkResult.Errors.Select(e => e.Description)));
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex,
                 "Error linking {Provider} to existing user {UserId}, falling through to create new account",
@@ -294,6 +290,9 @@ internal sealed class ExternalLoginService(
         ExternalLoginAttempt attempt,
         CancellationToken ct)
     {
+        if (await IsErasedAsync(attempt, ct))
+            return new ExternalLoginCompletionResult(ExternalLoginOutcome.ErasedAddress);
+
         var now = clock.GetCurrentInstant();
         var user = new User
         {
@@ -301,6 +300,9 @@ internal sealed class ExternalLoginService(
             // With the legal name optional no name step confirms it, so the email must not become a public name.
             BurnerName = attempt.DisplayName
                 ?? (options?.Value.LegalNameRequired == false ? string.Empty : attempt.Email),
+            PreferredLanguage = attempt.Language.IsSupportedCultureCode()
+                ? attempt.Language
+                : CultureCatalog.DefaultCultureCode,
             CreatedAt = now,
             LastSignInAt = now
         };
@@ -375,6 +377,15 @@ internal sealed class ExternalLoginService(
         }
     }
 
+    private async Task<bool> IsErasedAsync(ExternalLoginAttempt attempt, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(attempt.Email) || !await erasedAddresses.IsErasedAsync(attempt.Email, ct))
+            return false;
+
+        logger.LogWarning("Refused {Provider} sign-in: its address belongs to an erased account", attempt.Login.LoginProvider);
+        return true;
+    }
+
     // Owner of the verified UserEmail row (gmail/googlemail aliased), loaded as the Identity entity for AddLoginAsync.
     private async Task<User?> FindUserByVerifiedEmailAsync(string email, CancellationToken ct)
     {
@@ -390,11 +401,7 @@ internal sealed class ExternalLoginService(
         {
             await userService.EnsureStubProfileAsync(userId, ct: ct, actorUserId: actorUserId);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex,
                 "Could not ensure profile for user {UserId}; sign-in continues and a later OAuth login will retry",
@@ -418,10 +425,6 @@ internal sealed class ExternalLoginService(
                 claimEmailVerified: attempt.EmailVerified,
                 ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
         catch (OAuthReconcileConcurrencyException race)
         {
             // Verified-email partial unique index caught a concurrent insert (rare race). Log; sign-in continues.
@@ -431,7 +434,7 @@ internal sealed class ExternalLoginService(
                 "sign-in continues — investigate via /Profile/Admin/EmailProblems.",
                 userId, attempt.Login.LoginProvider, attempt.Login.ProviderKey, attempt.Email);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex,
                 "OAuth reconcile failed for user {UserId} {Provider} sub={Sub}; sign-in continues",

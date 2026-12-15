@@ -20,17 +20,19 @@ using ModelContextProtocol.AspNetCore.Authentication;
 using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Server;
 using Humans.Notifications.Contracts;
+using OpenIddict.Server;
 using OpenIddict.Validation.AspNetCore;
 using static OpenIddict.Abstractions.OpenIddictConstants;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Backdoor.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Backdoor;
 
-public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISectionJobs
+public sealed class Section : SectionBase, ISectionAdminNav, ISectionEndpoints, ISectionJobs
 {
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, BackdoorAuditActions>();
         services.AddSectionDbContext<BackdoorDbContext>(sentinelTable: "backdoor_api_keys");
@@ -61,6 +63,7 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
     /// </summary>
     internal static IMcpServerBuilder AddMcp(IServiceCollection services)
     {
+        services.AddScoped<BackdoorCaller>();
         services.AddScoped<BackdoorConnectionService>();
         services.AddScoped<IBackdoorConnectionService>(sp => sp.GetRequiredService<BackdoorConnectionService>());
         AddSignInWithHumans(services);
@@ -72,7 +75,8 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
                     ? BackdoorApiKeyHandler.SchemeName
                     : OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme)
             // Answers a refused call with the pointer the Claude app follows to find the sign-in.
-            .AddMcp(options =>
+            // Identity lists schemes with a display name on the login and linked-account pages.
+            .AddMcp(McpAuthenticationDefaults.AuthenticationScheme, displayName: string.Empty, options =>
             {
                 options.ForwardAuthenticate = McpCallerScheme;
                 options.Events.OnResourceMetadataRequest = context =>
@@ -90,11 +94,14 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
         services.Configure<AuthenticationOptions>(options =>
             options.SchemeMap[McpAuthenticationDefaults.AuthenticationScheme].DisplayName = null);
         services.Configure<McpServerOptions>(McpToolScopeGate.Install);
+        services.PostConfigure<McpServerOptions>(McpGateway.Install);
         services.AddHttpContextAccessor();
 
         // Stateless: nothing is kept between calls, so every call is signed in and scoped afresh.
         return services.AddMcpServer()
             .WithHttpTransport(options => options.Stateless = true)
+            .AddAuthorizationFilters()
+            .WithTools<McpGateway>()
             .WithTools<HelloTool>();
     }
 
@@ -104,6 +111,14 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
     /// </summary>
     private static void AddSignInWithHumans(IServiceCollection services)
     {
+        services.AddMemoryCache();
+        services.AddSingleton<BackdoorClientMetadataReader>();
+        services.AddHttpClient(BackdoorClientMetadataReader.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                ConnectCallback = BackdoorClientMetadataReader.ConnectPublicAsync,
+            });
         services.AddOpenIddict()
             .AddCore(options =>
             {
@@ -111,8 +126,11 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
                     .SetDefaultAuthorizationEntity<BackdoorOAuthConnection>()
                     .SetDefaultTokenEntity<BackdoorOAuthToken>()
                     .ReplaceApplicationStore<BackdoorOAuthClient, BackdoorOAuthClientStore>(ServiceLifetime.Singleton)
-                    .ReplaceAuthorizationStore<BackdoorOAuthConnection, BackdoorOAuthConnectionStore>(ServiceLifetime.Scoped)
-                    .ReplaceTokenStore<BackdoorOAuthToken, BackdoorOAuthTokenStore>(ServiceLifetime.Scoped);
+                    .ReplaceApplicationManager<BackdoorOAuthClient, BackdoorOAuthClientManager>()
+                    .ReplaceAuthorizationStore<BackdoorOAuthConnection, BackdoorOAuthConnectionStore>()
+                    .ReplaceTokenStore<BackdoorOAuthToken, BackdoorOAuthTokenStore>()
+                    // OpenIddict's own entity cache never expires; the metadata reader's 1-hour cache must win.
+                    .DisableEntityCaching();
             })
             .AddServer(options =>
             {
@@ -134,6 +152,14 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
                     // everyone connected. The ephemeral keys only sign the unused key set document.
                     .AddEphemeralEncryptionKey()
                     .AddEphemeralSigningKey();
+                // Apps send their metadata address as their client id only when the server advertises both of these.
+                options.AddEventHandler<OpenIddictServerEvents.HandleConfigurationRequestContext>(handler =>
+                    handler.UseInlineHandler(context =>
+                    {
+                        context.Metadata["client_id_metadata_document_supported"] = true;
+                        context.TokenEndpointAuthenticationMethods.Add(ClientAuthenticationMethods.None);
+                        return default;
+                    }));
                 options.UseDataProtection();
                 options.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
             })
@@ -171,19 +197,20 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionEndpoints, ISe
                 context.Resource is HttpContext http
                 && context.User.GetUserId() is { } userId
                 && await http.RequestServices.GetRequiredService<IBackdoorApiKeyService>()
-                    .IsEligibleAsync(userId, http.RequestAborted)));
+                    .MayConnectAsync(userId)));
 
-    internal const string McpPath = "/api/backdoor/mcp";
+    internal const string McpPath = "/mcp";
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Backdoor", [
-            new("API keys", "Backdoor", "Index", null, null, "fa-solid fa-key", PolicyNames.BoardOrAdmin)
+        AdminGroup([
+            AdminLink<BackdoorController>("API keys", nameof(BackdoorController.Index), "fa-solid fa-key", PolicyNames.BoardOrAdmin)
         ])
     ];
 
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
-        yield return new RecurringJobDescriptor("backdoor-oauth-prune", typeof(BackdoorOAuthPruneJob), "40 3 * * *");
+        yield return new RecurringJobDescriptor("backdoor-oauth-prune", typeof(BackdoorOAuthPruneJob), "40 3 * * *",
+            "Deletes sign-in tokens for `/mcp` connections that have expired, been used up or been revoked, and connections that no longer work. Anything less than a day old is kept.");
     }
 }

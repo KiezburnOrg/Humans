@@ -5,6 +5,9 @@
   src/Sections/Humans.Email/Views/CommunicationPreferences/Index.cshtml
   src/Sections/Humans.Gdpr/Services/GdprService.cs
   src/Sections/Humans.Users/Services/AccountDeletionService.cs
+  src/Humans.Base/Gdpr/DeletionGracePeriod.cs
+  src/Sections/Humans.Consent/Views/MyData/Index.cshtml
+  src/Sections/Humans.Onboarding/Views/Guest/Index.cshtml
   src/Sections/Humans.Users/Services/ContactFieldService.cs
   src/Sections/Humans.Email/Services/CommunicationPreferenceService.cs
   src/Sections/Humans.Users/Jobs/ProcessAccountDeletionsJob.cs
@@ -12,14 +15,12 @@
   src/Sections/Humans.Email/Domain/CommunicationPreference.cs
 -->
 <!-- freshness:flag-on-change
-  Per-field visibility options, communication preference categories, data export contents, and the 30-day deletion/cancel window. Review when privacy views, GDPR export, or account deletion flows change.
+  Per-field visibility options, communication preference categories, data export contents, and the deletion/cancel window. Review when privacy views, GDPR export, or account deletion flows change.
 -->
 
 # Your data & privacy
 
-It's your information, and you're in control of it. This page covers the three
-things people ask most: **who can see my details, how do I get a copy of
-everything, and how do I delete my account.**
+Choose who can see your details, download your account data or request deletion.
 
 ## Who can see your details
 
@@ -51,28 +52,25 @@ A couple are always on because they're essential (system messages, and discount
 codes you've been given). And if you have a ticket for this year, ticket emails
 stay on so you don't miss anything important about getting in.
 
-## Get a copy of everything
+## Download your account data
 
-Go to **Profile → My Data** (`/Consent/MyData`) and choose **Download My
-Data**. You get a single file with **everything** the system holds about you —
-your account and emails, profile, contact details, team history, roles, consents,
-shift sign-ups, ticket info, notifications, the emails we've sent you, and the
-log entries you appear in.
-It's there whenever you want it, no need to ask anyone.
+On **Profile → My Data** (`/Consent/MyData`), select **Download My Data**.
+The JSON file can include your profile, consents, team history and records
+from accounts merged into yours. Some fields are masked. If the download
+fails, try again. Without a profile, use the download on your guest page.
 
 ## Delete your account
 
-Also on **Profile → My Data**. Here's exactly what happens when you ask to
-delete:
-
-- **Straight away:** you're removed from your teams and any roles, and you start
-  losing the access that came with them.
-- **Until the erase date:** you can still sign in, and you can **change your mind and
-  cancel** the deletion. The erase date is 30 days after you ask — or, if you hold a
-  ticket for the current event, its post-event hold date, whichever is later.
-- **After the erase date:** your personal information is automatically erased
-  (anonymised) in the background, section by section — profile, contact details,
-  emails, photo, tickets, issue reports, messages, survey answers, the lot.
+- **When you request deletion**, your roles and team memberships end
+  immediately. Cancelling later won’t restore them automatically.
+- **Check the erase date** on My Data or your pending deletion page.
+  Erasure can start as soon as **21 days** after your request. A ticket
+  can delay it until after the event. Even a ticket you receive later
+  can extend the wait when the system checks again.
+- **Changed your mind?** Sign in and cancel **before the date shown**.
+  You can also follow the link in your confirmation email.
+- **Once erasure starts**, the system removes or anonymises personal data
+  section by section. You cannot undo completed erasure.
 - **Your `@nobodies.team` account is suspended** as part of that, and your Google
   access (drives, group emails) falls away on the normal sync cycle once you've
   left your teams.
@@ -82,18 +80,15 @@ delete:
   commercial law), and the consent and audit logs that prove we were allowed to
   hold your data in the first place — and that we erased it.
 
-So nothing is rushed, and you have at least a full month to undo it if you change your
-mind.
-
 ## Quick answers
 
 | If you're wondering… | Here's the answer |
 |---|---|
 | Who can see my phone number? | Only who you allow — set it per field on `/Profile/Me/Edit` |
 | Can I stop the marketing/update emails? | Yes — Profile → Communication preferences. A few essential ones stay on |
-| How do I get everything you have on me? | Profile → My Data → Download My Data |
-| Can I delete my account? | Yes — Profile → My Data. You get 30 days to cancel before anything is erased — longer if you hold a ticket for the current event (until its post-event hold date) |
-| I deleted by mistake | Sign in before the erase date (30 days, or the ticket hold date if later) and cancel the deletion. After that it's done |
+| How do I download my account data? | Profile → My Data → Download My Data |
+| Can I delete my account? | Yes. Read [what changes immediately](#delete-your-account) before you request it. |
+| I requested deletion by mistake | Sign in and cancel before the scheduled date. You’ll need to rejoin your teams and request your roles again. |
 | Someone's messaging me and I don't want it | Turn off Facilitated Messages in your communication preferences |
 
 ## Related

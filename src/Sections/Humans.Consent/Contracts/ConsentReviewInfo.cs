@@ -8,18 +8,15 @@ namespace Humans.Consent.Contracts;
 /// state is Users' <c>UserInfo.State</c>.
 /// </summary>
 public sealed record ConsentReviewInfo(
-    Guid UserId,
     ConsentCheckStatus? Status,
-    Instant? CheckedAt,
-    Guid? CheckedByUserId,
     string? Notes,
     bool IsApproved,
     string? RejectionReason,
     Instant? RejectedAt,
     Guid? RejectedByUserId)
 {
-    public static ConsentReviewInfo None(Guid userId) =>
-        new(userId, null, null, null, null, false, null, null, null);
+    public static ConsentReviewInfo None() =>
+        new(null, null, false, null, null, null);
 
     public bool IsRejected => RejectedAt is not null;
 
@@ -35,11 +32,11 @@ public sealed record ConsentReviewInfo(
 
     /// <summary>
     /// Unresolved Flagged check. Excludes rejected members (Clear is blocked on them, so they'd be unresolvable)
-    /// merged/deleted tombstones, and fake accounts.
+    /// and fake accounts.
     /// </summary>
     public bool IsConsentCheckFlagged(UserInfo user)
     {
         ArgumentNullException.ThrowIfNull(user);
-        return Status == ConsentCheckStatus.Flagged && !IsRejected && !user.IsTombstone && !user.IsFake;
+        return Status == ConsentCheckStatus.Flagged && !IsRejected && !user.IsFake;
     }
 }

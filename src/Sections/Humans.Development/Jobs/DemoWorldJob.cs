@@ -1,5 +1,4 @@
 using Humans.Development.Services.Demo;
-using NodaTime;
 
 namespace Humans.Development.Jobs;
 
@@ -7,9 +6,10 @@ namespace Humans.Development.Jobs;
 internal sealed class DemoWorldJob(
     DemoWorldRunner runner,
     DemoRunStatus status,
-    IClock clock,
     ILogger<DemoWorldJob> logger)
 {
+    internal const string JobId = "development-demo-world";
+
     public async Task ExecuteAsync(bool reset, Guid actorUserId, CancellationToken cancellationToken)
     {
         IReadOnlyList<string> lines = ["Failed before finishing; see the logs."];
@@ -24,7 +24,7 @@ internal sealed class DemoWorldJob(
         }
         finally
         {
-            status.Finish(lines, clock.GetCurrentInstant());
+            status.Finish(lines);
         }
     }
 }

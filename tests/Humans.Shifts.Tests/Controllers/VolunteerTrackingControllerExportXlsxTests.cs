@@ -1,4 +1,3 @@
-using Humans.Testing;
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Shifts.Services.Dtos;
@@ -48,8 +47,7 @@ public sealed class VolunteerTrackingControllerExportXlsxTests
             startDate: "ignored-invalid-date",
             endDate: "ignored-invalid-date",
             period: ShiftPeriod.Event,
-            subPeriod: null,
-            ct: Xunit.TestContext.Current.CancellationToken);
+            subPeriod: null);
 
         var file = result.Should().BeOfType<FileContentResult>().Subject;
         file.ContentType.Should().Be("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -73,7 +71,7 @@ public sealed class VolunteerTrackingControllerExportXlsxTests
         var sut = BuildController(exportService);
         if (bindingError) sut.ModelState.AddModelError("departmentId", "Invalid department id");
 
-        var result = await sut.ExportXlsx(null, start, end, null, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await sut.ExportXlsx(null, start, end, null);
 
         result.Should().BeAssignableTo<BadRequestObjectResult>();
         await exportService.DidNotReceive().BuildAsync(Arg.Any<VolunteerExportRequest>(), Arg.Any<CancellationToken>());
@@ -95,15 +93,14 @@ public sealed class VolunteerTrackingControllerExportXlsxTests
             .Returns(new VolunteerExportModel("M", "F", Instant.FromUtc(2026, 5, 23, 0, 0), "Actor",
                 [new LocalDate(2026, 7, 9)], [], [0], "export.xlsx"));
 
-        var result = await BuildController(exportService).ExportXlsx(null, start, end, null, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await BuildController(exportService).ExportXlsx(null, start, end, null);
 
         result.Should().BeOfType<FileContentResult>();
-        await exportService.Received(1).BuildAsync(Arg.Is<VolunteerExportRequest>(r => r.StartDate == from && r.EndDate == through),
-            Xunit.TestContext.Current.CancellationToken);
+        await exportService.Received(1).BuildAsync(Arg.Is<VolunteerExportRequest>(r => r.StartDate == from && r.EndDate == through));
     }
 
     [HumansFact]
-    public async Task ExportXlsx_BuildPeriodWithSetupWeekSubPeriod_NarrowsRangeToSubPeriodBounds()
+    public async Task ExportXlsx_SetupWeekSubPeriod_NarrowsRange()
     {
         var exportService = Substitute.For<IVolunteerTrackingExportService>();
         VolunteerExportRequest? captured = null;
@@ -127,8 +124,7 @@ public sealed class VolunteerTrackingControllerExportXlsxTests
             startDate: null,
             endDate: null,
             period: ShiftPeriod.Build,
-            subPeriod: BuildSubPeriod.SetupWeek,
-            ct: Xunit.TestContext.Current.CancellationToken);
+            subPeriod: BuildSubPeriod.SetupWeek);
 
         result.Should().BeOfType<FileContentResult>();
         captured.Should().NotBeNull();

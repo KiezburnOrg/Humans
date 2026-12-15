@@ -28,19 +28,14 @@ public sealed class DietaryMissingBannerViewComponent : ViewComponent
 
     public async Task<IViewComponentResult> InvokeAsync(Guid userId)
     {
-        var ct = HttpContext.RequestAborted;
         try
         {
             // The banner's copy speaks to a long shift, so it only shows with one booked.
-            if (!await _shiftMgmt.HasQualifyingCantinaSignupAsync(userId, ct)) return Content(string.Empty);
-            var dietary = await _cantina.GetDietaryProfileAsync(userId, ct);
+            if (!await _shiftMgmt.HasQualifyingCantinaSignupAsync(userId)) return Content(string.Empty);
+            var dietary = await _cantina.GetDietaryProfileAsync(userId);
             if (dietary is { HasPreference: true } or { DeclinedToAnswer: true }) return Content(string.Empty);
 
             return View();
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception ex)
         {

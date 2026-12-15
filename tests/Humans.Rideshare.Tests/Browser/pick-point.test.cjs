@@ -36,6 +36,8 @@ function picker(latitude = '', longitude = '', mapFailure = null) {
         document: { getElementById: id => elements[id] },
         maplibregl: mapFailure === 'library' ? undefined : { Map, Marker, NavigationControl: class {} },
         console: { error() {} },
+        // Kiez Burn fork: the pin colour comes from the palette; no palette means the default.
+        getComputedStyle: () => ({ getPropertyValue: () => '' }),
     });
     return { elements, map, markers };
 }

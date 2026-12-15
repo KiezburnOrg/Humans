@@ -1,5 +1,8 @@
+using Humans.Base.Authorization;
+using Humans.Base.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Email.Data;
 using Humans.Email.Domain;
 using Humans.Email.Services;
@@ -23,12 +26,34 @@ public sealed class EmailOutboxServiceTests
     private readonly IAuditLogService _audit = Substitute.For<IAuditLogService>();
     private readonly IUserService _users = Substitute.For<IUserService>();
     private readonly Guid _actorId = Guid.NewGuid();
+    private readonly FakeCurrentUserContext _caller = new();
     private readonly EmailOutboxService _service;
 
     public EmailOutboxServiceTests()
     {
+        _caller.AsUser(_actorId);
+        _users.GetUserInfoAsync(_actorId, Arg.Any<CancellationToken>()).Returns(UserFixtures.MakeUserInfo(_actorId));
         _service = new EmailOutboxService(
-            _repo, _settingsStore, Options.Create(new EmailSettings()), new FakeClock(_now), _audit, _users);
+            _repo, _settingsStore, Options.Create(new EmailSettings()), new FakeClock(_now), _audit, _users, _caller);
+    }
+
+    [HumansTheory]
+    [Xunit.InlineData(false, "2 queued")]
+    [Xunit.InlineData(true, "sending paused")]
+    public async Task Tiles_Outbox_ShowsRecentSends(bool paused, string state)
+    {
+        var outbox = Substitute.For<IEmailOutboxManagement>();
+        outbox.GetOutboxStatsAsync(0, Arg.Any<CancellationToken>()).Returns(new EmailOutboxStats(100, 2, 9, 1, paused, []));
+        using var services = new ServiceCollection().AddSingleton(outbox).BuildServiceProvider();
+        var tile = ((ISectionAdminTiles)new Section()).Tiles().Single();
+
+        var value = await tile.Value!(services, CancellationToken.None);
+
+        tile.Policy.Should().Be(PolicyNames.AdminOnly);
+        tile.Tools.Single().Policy.Should().Be(PolicyNames.AdminOnly);
+        value!.Display.Should().Be("9");
+        value.Detail.Should().Be("sent in 24h");
+        value.Secondary.Should().Be(state);
     }
 
     [HumansTheory]
@@ -55,9 +80,9 @@ public sealed class EmailOutboxServiceTests
             .Returns(_ => { committed.Should().BeTrue(); return Task.CompletedTask; });
 
         if (discard)
-            await _service.DiscardMessageAsync(id, _actorId, Xunit.TestContext.Current.CancellationToken);
+            await _service.DiscardMessageAsync(id);
         else
-            await _service.RetryMessageAsync(id, _actorId, Xunit.TestContext.Current.CancellationToken);
+            await _service.RetryMessageAsync(id);
 
         await _audit.Received(1).LogAsync(action, nameof(EmailOutboxMessage), id,
             Arg.Is<string>(description => !description.Contains("recipient@example.org", StringComparison.Ordinal)),
@@ -76,7 +101,7 @@ public sealed class EmailOutboxServiceTests
         _audit.LogAsync(action, "EmailSending", Guid.Empty, Arg.Any<string>(), _actorId)
             .Returns(_ => { committed.Should().BeTrue(); return Task.CompletedTask; });
 
-        await _service.SetEmailPausedAsync(paused, _actorId, Xunit.TestContext.Current.CancellationToken);
+        await _service.SetEmailPausedAsync(paused);
 
         await _audit.Received(1).LogAsync(action, "EmailSending", Guid.Empty,
             Arg.Any<string>(), _actorId);
@@ -91,9 +116,9 @@ public sealed class EmailOutboxServiceTests
         _repo.RetryAsync(id, Arg.Any<CancellationToken>()).Returns((string?)null);
         _repo.DiscardAsync(id, Arg.Any<CancellationToken>()).Returns((string?)null);
         if (discard)
-            (await _service.DiscardMessageAsync(id, _actorId, Xunit.TestContext.Current.CancellationToken)).Should().BeNull();
+            (await _service.DiscardMessageAsync(id)).Should().BeNull();
         else
-            (await _service.RetryMessageAsync(id, _actorId, Xunit.TestContext.Current.CancellationToken)).Should().BeNull();
+            (await _service.RetryMessageAsync(id)).Should().BeNull();
         _audit.ReceivedCalls().Should().BeEmpty();
 
         if (discard)
@@ -103,8 +128,8 @@ public sealed class EmailOutboxServiceTests
             _repo.RetryAsync(id, Arg.Any<CancellationToken>())
                 .Returns(Task.FromException<string?>(new InvalidOperationException("save failed")));
         Func<Task> mutate = () => discard
-            ? _service.DiscardMessageAsync(id, _actorId, Xunit.TestContext.Current.CancellationToken)
-            : _service.RetryMessageAsync(id, _actorId, Xunit.TestContext.Current.CancellationToken);
+            ? _service.DiscardMessageAsync(id)
+            : _service.RetryMessageAsync(id);
         await mutate.Should().ThrowAsync<InvalidOperationException>();
         _audit.ReceivedCalls().Should().BeEmpty();
     }
@@ -118,7 +143,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetRecentAsync(2, Arg.Any<CancellationToken>())
             .Returns([newer, middle]);
 
-        var result = await _service.GetOutboxStatsAsync(recentMessageCount: 2, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetOutboxStatsAsync(recentMessageCount: 2);
 
         result.RecentMessages.Select(m => m.Id).Should().Equal(newer.Id, middle.Id);
     }
@@ -133,17 +158,16 @@ public sealed class EmailOutboxServiceTests
         _repo.GetForUserAsync(userId, Arg.Any<CancellationToken>())
             .Returns([newer, older]);
 
-        var result = await _service.GetMessagesForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetMessagesForUserAsync(userId);
 
         result.Select(m => m.Id).Should().Equal(newer.Id, older.Id);
     }
 
     [HumansFact]
-    public async Task HistoryAndExport_ShowABodyOnlyForMailToAnAddressTheAccountConfirmed()
+    public async Task HistoryAndExport_UnconfirmedAddress_HideBody()
     {
         // The confirmation mail goes to an address the account has yet to prove it reads. Its link must not
         // be readable from the account's own history or export, or nobody would need the mailbox.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = Guid.NewGuid();
         var own = BuildMessage(_now, userId);
         var unconfirmed = BuildMessage(_now, userId);
@@ -158,9 +182,9 @@ public sealed class EmailOutboxServiceTests
             ],
             [], profile: null));
 
-        var history = await _service.GetMessagesForUserAsync(userId, ct);
+        var history = await _service.GetMessagesForUserAsync(userId);
         var export = System.Text.Json.JsonSerializer.Serialize(
-            (await _service.ContributeForUserAsync(userId, ct)).Single().Data);
+            (await _service.ContributeForUserAsync(userId, CancellationToken.None)).Single().Data);
 
         history.Select(m => m.HtmlBody).Should().Equal("<p>Body</p>", null);
         export.Should().Contain("someone-else@example.org").And.NotContain("secret");
@@ -174,15 +198,26 @@ public sealed class EmailOutboxServiceTests
                 Arg.Any<CancellationToken>())
             .Returns("true");
 
-        var result = await _service.IsEmailPausedAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.IsEmailPausedAsync();
 
         result.Should().BeTrue();
     }
 
     [HumansFact]
+    public async Task OutboxMutations_SystemCaller_RefuseBeforeWriting()
+    {
+        _caller.AsSystem("job");
+
+        await FluentActions.Awaiting(() => _service.RetryMessageAsync(Guid.NewGuid())).Should().ThrowAsync<AccessDeniedException>();
+        await FluentActions.Awaiting(() => _service.SetEmailPausedAsync(true)).Should().ThrowAsync<AccessDeniedException>();
+        _repo.ReceivedCalls().Should().BeEmpty();
+        _settingsStore.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [HumansFact]
     public async Task SetEmailPausedAsync_WritesSetting()
     {
-        await _service.SetEmailPausedAsync(true, _actorId, Xunit.TestContext.Current.CancellationToken);
+        await _service.SetEmailPausedAsync(true);
 
         await _settingsStore.Received(1).SetValueAsync(
             SettingKeys.IsEmailSendingPaused,
@@ -197,7 +232,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetForUserAsync(userId, Arg.Any<CancellationToken>())
             .Returns([BuildMessage(_now, userId)]);
 
-        var slices = await _service.ContributeForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var slices = await _service.ContributeForUserAsync(userId, CancellationToken.None);
 
         var slice = slices.Should().ContainSingle().Subject;
         slice.SectionName.Should().Be(EmailOutboxService.EmailOutbox);
@@ -219,7 +254,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetForUserAsync(archivedB, Arg.Any<CancellationToken>()).Returns([newer]);
 
         var slices = await _service.ContributeForIdentityChainAsync(
-            survivor, [survivor, archivedA, archivedB], Xunit.TestContext.Current.CancellationToken);
+            survivor, [survivor, archivedA, archivedB], CancellationToken.None);
 
         var slice = slices.Should().ContainSingle().Subject;
         slice.SectionName.Should().Be(EmailOutboxService.EmailOutboxMergedAccounts);
@@ -237,7 +272,7 @@ public sealed class EmailOutboxServiceTests
         var survivor = Guid.NewGuid();
 
         var slices = await _service.ContributeForIdentityChainAsync(
-            survivor, [survivor], Xunit.TestContext.Current.CancellationToken);
+            survivor, [survivor], CancellationToken.None);
 
         slices.Should().BeEmpty();
         await _repo.DidNotReceive().GetForUserAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
@@ -249,11 +284,9 @@ public sealed class EmailOutboxServiceTests
         var sourceUserId = Guid.NewGuid();
         var targetUserId = Guid.NewGuid();
 
-        await _service.ReassignAsync(sourceUserId, targetUserId, _actorId, _now,
-            Xunit.TestContext.Current.CancellationToken);
+        await _service.ReassignAsync(sourceUserId, targetUserId, _actorId, _now, CancellationToken.None);
 
-        await _repo.Received(1).ReassignToUserAsync(sourceUserId, targetUserId,
-            Xunit.TestContext.Current.CancellationToken);
+        await _repo.Received(1).ReassignToUserAsync(sourceUserId, targetUserId);
     }
 
     [HumansFact]
@@ -263,7 +296,7 @@ public sealed class EmailOutboxServiceTests
         // rows carry the same address, name and rendered body.
         var userId = Guid.NewGuid();
 
-        await _service.EraseForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        await _service.EraseForUserAsync(userId, CancellationToken.None);
 
         await _repo.Received(1).DeleteForUserAsync(userId, Arg.Any<CancellationToken>());
     }
@@ -278,7 +311,7 @@ public sealed class EmailOutboxServiceTests
                 new EmailDailySendCount { Date = day, TemplateName = "reminder", SentCount = 2, FailedCount = 0 },
             ]);
 
-        var result = await _service.GetDailySendCountsAsync(90, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDailySendCountsAsync();
 
         var byDay = result.ByDay.Should().ContainSingle().Subject;
         byDay.Date.Should().Be(day);
@@ -296,7 +329,7 @@ public sealed class EmailOutboxServiceTests
                 new EmailDailySendCount { Date = day, TemplateName = "big", SentCount = 100, FailedCount = 0 },
             ]);
 
-        var result = await _service.GetDailySendCountsAsync(90, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDailySendCountsAsync();
 
         result.TopTemplates.First().TemplateName.Should().Be("big");
     }
@@ -310,7 +343,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)> { (day, "welcome") });
 
-        var preview = await _service.PreviewDailySendCountBackfillAsync(Xunit.TestContext.Current.CancellationToken);
+        var preview = await _service.PreviewDailySendCountBackfillAsync();
 
         preview.RowsToAdd.Should().Be(0);
     }
@@ -324,7 +357,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)>());
 
-        var preview = await _service.PreviewDailySendCountBackfillAsync(Xunit.TestContext.Current.CancellationToken);
+        var preview = await _service.PreviewDailySendCountBackfillAsync();
 
         preview.RowsToAdd.Should().Be(1);
         preview.Sample.Should().ContainSingle(r => r.Date == day && r.TemplateName == "welcome" && r.SentCount == 1);
@@ -346,13 +379,13 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)>());
 
-        var preview = await _service.PreviewDailySendCountBackfillAsync(Xunit.TestContext.Current.CancellationToken);
+        var preview = await _service.PreviewDailySendCountBackfillAsync();
 
         preview.RowsToAdd.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task PreviewDailySendCountBackfillAsync_UsesSentAtDateForSentRows()
+    public async Task PreviewDailySendCountBackfillAsync_SentRows_UseSentDate()
     {
         // Sent on 8/16 despite being created on 8/15 — the sent-day is authoritative for Sent rows.
         var createdAt = new LocalDate(2026, 8, 15).AtMidnight().InUtc().ToInstant();
@@ -365,7 +398,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)>());
 
-        var preview = await _service.PreviewDailySendCountBackfillAsync(Xunit.TestContext.Current.CancellationToken);
+        var preview = await _service.PreviewDailySendCountBackfillAsync();
 
         preview.Sample.Should().ContainSingle(r => r.Date == new LocalDate(2026, 8, 16) && r.TemplateName == "welcome");
     }
@@ -390,7 +423,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)>());
 
-        var preview = await _service.PreviewDailySendCountBackfillAsync(Xunit.TestContext.Current.CancellationToken);
+        var preview = await _service.PreviewDailySendCountBackfillAsync();
 
         preview.Sample.Should().ContainSingle(r => r.TemplateName == "reminder" && r.FailedCount == 0);
     }
@@ -406,13 +439,13 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)>());
 
-        var preview = await _service.PreviewDailySendCountBackfillAsync(Xunit.TestContext.Current.CancellationToken);
+        var preview = await _service.PreviewDailySendCountBackfillAsync();
 
         preview.RowsToAdd.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task BackfillDailySendCountsAsync_NeverOverwritesExistingKeysAndIsIdempotent()
+    public async Task BackfillDailySendCountsAsync_ExistingKeys_AreNotOverwritten()
     {
         var day = new LocalDate(2026, 8, 15);
         _repo.GetSentSinceAsync(Arg.Any<Instant>(), Arg.Any<CancellationToken>())
@@ -421,7 +454,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)> { (day, "welcome") });
 
-        var added = await _service.BackfillDailySendCountsAsync(_actorId, Xunit.TestContext.Current.CancellationToken);
+        var added = await _service.BackfillDailySendCountsAsync();
 
         added.Should().Be(0);
         await _repo.DidNotReceive().AddDailySendCountsAsync(
@@ -437,7 +470,7 @@ public sealed class EmailOutboxServiceTests
         _repo.GetDailySendCountKeysAsync(Arg.Any<CancellationToken>())
             .Returns(new HashSet<(LocalDate, string)>());
 
-        var added = await _service.BackfillDailySendCountsAsync(_actorId, Xunit.TestContext.Current.CancellationToken);
+        var added = await _service.BackfillDailySendCountsAsync();
 
         added.Should().Be(1);
         await _repo.Received(1).AddDailySendCountsAsync(

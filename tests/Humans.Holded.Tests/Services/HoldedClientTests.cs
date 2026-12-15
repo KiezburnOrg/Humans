@@ -6,6 +6,7 @@ using Humans.Holded.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NodaTime;
+using NodaTime.Text;
 using NodaTime.Testing;
 
 namespace Humans.Holded.Tests.Services;
@@ -21,47 +22,61 @@ public class HoldedClientTests
             new FakeClock(Instant.FromUtc(2026, 8, 10, 12, 0)), FixedOrgTimeZone.Madrid);
 
     [HumansTheory]
-    [Xunit.InlineData("expense-account", "{malformed")]
-    [Xunit.InlineData("expense-account", "{\"id\":42}")]
-    [Xunit.InlineData("expense-account", "null", false)]
-    [Xunit.InlineData("expense-account", "{}", false)]
-    [Xunit.InlineData("expense-account", "{\"id\":null}", false)]
-    [Xunit.InlineData("expense-account", "{\"id\":\"\"}", false)]
-    [Xunit.InlineData("expense-account", "{\"id\":\"  \"}", false)]
-    [Xunit.InlineData("expense-account", "{\"id\":\"account-1\"}", true, true)]
-    [Xunit.InlineData("purchase", "{\"id\":\"doc-1\"}", true, true)]
-    [Xunit.InlineData("contact", "{\"id\":\"contact-1\"}", true, true)]
-    [Xunit.InlineData("invoice", "{\"id\":\"invoice-1\"}", true, true)]
-    [Xunit.InlineData("receipt", "{\"id\":\"receipt-1\"}", true, true)]
-    [Xunit.InlineData("purchase", "{malformed")]
-    [Xunit.InlineData("purchase", "{\"id\":42}")]
-    [Xunit.InlineData("contact", "{malformed")]
-    [Xunit.InlineData("contact", "{\"id\":42}")]
-    [Xunit.InlineData("invoice", "{malformed")]
-    [Xunit.InlineData("invoice", "{\"id\":42}")]
-    [Xunit.InlineData("receipt", "{malformed")]
-    [Xunit.InlineData("receipt", "{\"id\":42}")]
-    [Xunit.InlineData("purchase", "null", false)]
-    [Xunit.InlineData("purchase", "{}", false)]
-    [Xunit.InlineData("purchase", "{\"id\":null}", false)]
-    [Xunit.InlineData("purchase", "{\"id\":\"\"}", false)]
-    [Xunit.InlineData("purchase", "{\"id\":\"  \"}", false)]
-    [Xunit.InlineData("contact", "null", false)]
-    [Xunit.InlineData("contact", "{}", false)]
-    [Xunit.InlineData("contact", "{\"id\":null}", false)]
-    [Xunit.InlineData("contact", "{\"id\":\"\"}", false)]
-    [Xunit.InlineData("contact", "{\"id\":\"  \"}", false)]
-    [Xunit.InlineData("invoice", "null", false)]
-    [Xunit.InlineData("invoice", "{}", false)]
-    [Xunit.InlineData("invoice", "{\"id\":null}", false)]
-    [Xunit.InlineData("invoice", "{\"id\":\"\"}", false)]
-    [Xunit.InlineData("invoice", "{\"id\":\"  \"}", false)]
-    [Xunit.InlineData("receipt", "null", false)]
-    [Xunit.InlineData("receipt", "{}", false)]
-    [Xunit.InlineData("receipt", "{\"id\":null}", false)]
-    [Xunit.InlineData("receipt", "{\"id\":\"\"}", false)]
-    [Xunit.InlineData("receipt", "{\"id\":\"  \"}", false)]
-    public async Task CreationResponses_normalize_unreadable_success_without_retrying(string operation, string json, bool parseError = true, bool invalidCharset = false)
+    [Xunit.InlineData("{malformed")]
+    [Xunit.InlineData("{\"id\":42}")]
+    [Xunit.InlineData("null", false)]
+    [Xunit.InlineData("{}", false)]
+    [Xunit.InlineData("{\"id\":null}", false)]
+    [Xunit.InlineData("{\"id\":\"\"}", false)]
+    [Xunit.InlineData("{\"id\":\"  \"}", false)]
+    [Xunit.InlineData("{\"id\":\"account-1\"}", true, true)]
+    public Task CreateExpenseAccount_UnreadableSuccess_IsNotRetried(
+        string json, bool parseError = true, bool invalidCharset = false) =>
+        CheckCreationResponseAsync(json, parseError, invalidCharset, client => client.CreateExpenseAccountAsync(62900000, "Otros servicios"));
+
+    [HumansTheory]
+    [Xunit.InlineData("{\"id\":\"doc-1\"}", true, true)]
+    [Xunit.InlineData("{malformed")]
+    [Xunit.InlineData("{\"id\":42}")]
+    [Xunit.InlineData("null", false)]
+    [Xunit.InlineData("{}", false)]
+    [Xunit.InlineData("{\"id\":null}", false)]
+    [Xunit.InlineData("{\"id\":\"\"}", false)]
+    [Xunit.InlineData("{\"id\":\"  \"}", false)]
+    public Task CreatePurchaseDocument_UnreadableSuccess_IsNotRetried(
+        string json, bool parseError = true, bool invalidCharset = false) =>
+        CheckCreationResponseAsync(json, parseError, invalidCharset, client => client.CreatePurchaseDocumentAsync(new()
+        { ContactId = "contact-1", ContactName = "Alice", Date = Instant.FromUtc(2026, 5, 10, 0, 0), Lines = [] }));
+
+    [HumansTheory]
+    [Xunit.InlineData("{\"id\":\"contact-1\"}", true, true)]
+    [Xunit.InlineData("{malformed")]
+    [Xunit.InlineData("{\"id\":42}")]
+    [Xunit.InlineData("null", false)]
+    [Xunit.InlineData("{}", false)]
+    [Xunit.InlineData("{\"id\":null}", false)]
+    [Xunit.InlineData("{\"id\":\"\"}", false)]
+    [Xunit.InlineData("{\"id\":\"  \"}", false)]
+    public Task CreateContact_UnreadableSuccess_IsNotRetried(
+        string json, bool parseError = true, bool invalidCharset = false) =>
+        CheckCreationResponseAsync(json, parseError, invalidCharset, client => client.CreateContactAsync(new() { Name = "Alice" }));
+
+    [HumansTheory]
+    [Xunit.InlineData("{\"id\":\"invoice-1\"}", true, true)]
+    [Xunit.InlineData("{malformed")]
+    [Xunit.InlineData("{\"id\":42}")]
+    [Xunit.InlineData("null", false)]
+    [Xunit.InlineData("{}", false)]
+    [Xunit.InlineData("{\"id\":null}", false)]
+    [Xunit.InlineData("{\"id\":\"\"}", false)]
+    [Xunit.InlineData("{\"id\":\"  \"}", false)]
+    public Task CreateSalesDocument_UnreadableSuccess_IsNotRetried(
+        string json, bool parseError = true, bool invalidCharset = false) =>
+        CheckCreationResponseAsync(json, parseError, invalidCharset, client => client.CreateSalesDocumentAsync(HoldedSalesDocumentKind.Invoice,
+            new() { ContactId = "contact-1", Date = Instant.FromUtc(2026, 5, 10, 0, 0), Lines = [] }));
+
+    private static async Task CheckCreationResponseAsync(
+        string json, bool parseError, bool invalidCharset, Func<HoldedClient, Task<string>> create)
     {
         var calls = 0;
         var client = Make(new StubHandler(_ =>
@@ -71,30 +86,15 @@ public class HoldedClientTests
             if (invalidCharset) response.Content.Headers.ContentType!.CharSet = "unsupported-charset";
             return response;
         }));
-        var date = Instant.FromUtc(2026, 5, 10, 0, 0);
-        Func<Task<string>> act = operation switch
-        {
-            "expense-account" => () => client.CreateExpenseAccountAsync(62900000, "Otros servicios",
-                Xunit.TestContext.Current.CancellationToken),
-            "purchase" => () => client.CreatePurchaseDocumentAsync(new()
-            { ContactId = "contact-1", ContactName = "Alice", Date = date, Lines = [] },
-                Xunit.TestContext.Current.CancellationToken),
-            "contact" => () => client.CreateContactAsync(new() { Name = "Alice" },
-                Xunit.TestContext.Current.CancellationToken),
-            _ => () => client.CreateSalesDocumentAsync(
-                string.Equals(operation, "invoice", StringComparison.Ordinal)
-                    ? HoldedSalesDocumentKind.Invoice : HoldedSalesDocumentKind.SalesReceipt,
-                new() { ContactId = "contact-1", Date = date, Lines = [] },
-                Xunit.TestContext.Current.CancellationToken),
-        };
 
+        var act = () => create(client);
         var failure = await act.Should().ThrowAsync<HoldedPermanentException>();
         if (parseError) failure.Which.InnerException.Should().NotBeNull();
         calls.Should().Be(1);
     }
 
     [HumansFact]
-    public async Task CreatePurchaseDocumentAsync_PostsExpectedJson_AndReturnsId()
+    public async Task CreatePurchaseDocumentAsync_Posted_ReturnsId()
     {
         string? capturedBody = null;
         var handler = new StubHandler(req =>
@@ -115,7 +115,7 @@ public class HoldedClientTests
             Date = Instant.FromUtc(2026, 5, 10, 0, 0),
             Notes = "Expense report abc-123",
             Lines = [new() { Description = "Train", Amount = 19.52m, AccountId = "acc-629001" }]
-        }, Xunit.TestContext.Current.CancellationToken);
+        });
 
         id.Should().Be("doc-123");
         capturedBody.Should().Contain("\"contact_id\":\"contact-1\"");
@@ -128,7 +128,7 @@ public class HoldedClientTests
     }
 
     [HumansFact]
-    public async Task GetPurchaseDocumentAsync_reads_used_fields_without_parsing_unused_metadata()
+    public async Task GetPurchaseDocumentAsync_UnusedMetadata_IsNotParsed()
     {
         var json = """
         {
@@ -153,7 +153,7 @@ public class HoldedClientTests
         });
 
         var client = Make(handler);
-        var doc = await client.GetPurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var doc = await client.GetPurchaseDocumentAsync("doc-123");
 
         doc.ApprovedAt.Should().NotBeNull();
         doc.Notes.Should().Be("Published notes");
@@ -164,18 +164,56 @@ public class HoldedClientTests
         doc.Payments[1].BankId.Should().BeNull();
     }
 
+    [HumansTheory]
+    [Xunit.InlineData("2026-05-10T09:00:00", "2026-05-10T07:00:00Z")] // offset-less: Madrid summer time
+    [Xunit.InlineData("2026-12-08T00:00:00+01:00", "2026-12-07T23:00:00Z")]
+    [Xunit.InlineData("2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z")]
+    [Xunit.InlineData("2026-12-08T00:00:00-05:00", "2026-12-08T05:00:00Z")]
+    public async Task GetPurchaseDocumentAsync_IsoApprovedAt_ReadsInstant(string approvedAt, string expected)
+    {
+        var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, $$"""{"approved_at":"{{approvedAt}}"}"""));
+
+        var doc = await Make(handler).GetPurchaseDocumentAsync("doc-123");
+
+        doc.ApprovedAt.Should().Be(InstantPattern.General.Parse(expected).Value);
+    }
+
+    [HumansTheory]
+    [Xunit.InlineData("""{"approved_at":null}""")]
+    [Xunit.InlineData("""{"approved_at":""}""")]
+    [Xunit.InlineData("{}")]
+    public async Task GetPurchaseDocumentAsync_NoApprovedAt_ReadsNull(string json)
+    {
+        var doc = await Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json))).GetPurchaseDocumentAsync("doc-123");
+
+        doc.ApprovedAt.Should().BeNull();
+    }
+
+    [HumansTheory]
+    [Xunit.InlineData("yesterday")]
+    [Xunit.InlineData("2026-12-08")]
+    [Xunit.InlineData("2026-12-08T00:00:00+25:00")]
+    public async Task GetPurchaseDocumentAsync_MalformedApprovedAt_IsPermanent(string approvedAt)
+    {
+        var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, $$"""{"approved_at":"{{approvedAt}}"}"""));
+
+        var act = async () => await Make(handler).GetPurchaseDocumentAsync("doc-123");
+
+        await act.Should().ThrowAsync<HoldedPermanentException>();
+    }
+
     [HumansFact]
     public async Task GetPurchaseDocumentAsync_NoPaymentsDetail_ReadsAsNoPayments()
     {
         var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, """{"id":"doc-123","total":"5.00"}"""));
 
-        var doc = await Make(handler).GetPurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var doc = await Make(handler).GetPurchaseDocumentAsync("doc-123");
 
         doc.Payments.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetPurchaseDocumentAsync_MalformedPaymentsDetailEntry_IsDropped_NotTheDocument()
+    public async Task GetPurchaseDocumentAsync_MalformedPaymentEntry_IsDropped()
     {
         // One GUI-entered payment in an unexpected shape must not fail every reader of the document
         // (the publisher, the paid poll, the before-read of a payment mid-allocation).
@@ -187,20 +225,20 @@ public class HoldedClientTests
               {"id":"pay-ok","amount":"5.00","date":"2026-10-16","bank_id":"b1"}]}
             """));
 
-        var doc = await Make(handler).GetPurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var doc = await Make(handler).GetPurchaseDocumentAsync("doc-123");
 
         doc.Payments.Select(p => p.Id).Should().Equal("pay-ok");
     }
 
     [HumansFact]
-    public async Task GetPurchaseDocumentAsync_surfaces_an_unreadable_body_as_permanent_not_a_raw_parse_throw()
+    public async Task GetPurchaseDocumentAsync_UnreadableBody_IsPermanent()
     {
         // Callers handle only IHoldedClient's two typed exceptions; a raw parse throw from a bad
         // stored value would escape the client and leak an Infrastructure detail upward.
         var handler = new StubHandler(_ => Respond(HttpStatusCode.OK, """{"notes":42}"""));
         var client = Make(handler);
 
-        var act = async () => await client.GetPurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.GetPurchaseDocumentAsync("doc-123");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
@@ -211,7 +249,7 @@ public class HoldedClientTests
         var handler = new StubHandler(_ => Respond(HttpStatusCode.NotFound, "{}"));
         var client = Make(handler);
 
-        var act = async () => await client.GetPurchaseDocumentAsync("missing", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.GetPurchaseDocumentAsync("missing");
 
         var ex = await act.Should().ThrowAsync<HoldedPermanentException>();
         ex.Which.StatusCode.Should().Be(404);
@@ -225,7 +263,7 @@ public class HoldedClientTests
             """{"type":"https:\/\/api.holded.com\/problems\/bad-request","title":"Bad request","status":400,"detail":"Document already approved"}"""));
         var client = Make(handler);
 
-        var act = async () => await client.ApprovePurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.ApprovePurchaseDocumentAsync("doc-123");
 
         await act.Should().NotThrowAsync();
     }
@@ -237,7 +275,7 @@ public class HoldedClientTests
             """{"status":400,"detail":"Document has no lines"}"""));
         var client = Make(handler);
 
-        var act = async () => await client.ApprovePurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.ApprovePurchaseDocumentAsync("doc-123");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
@@ -259,7 +297,7 @@ public class HoldedClientTests
             return Respond(HttpStatusCode.OK, "{}");
         }));
 
-        await client.ApproveSalesDocumentAsync(kind, "doc-123", Xunit.TestContext.Current.CancellationToken);
+        await client.ApproveSalesDocumentAsync(kind, "doc-123");
 
         method.Should().Be(HttpMethod.Post);
         seenPath.Should().Be(path);
@@ -274,7 +312,7 @@ public class HoldedClientTests
         var client = Make(handler);
 
         var act = async () => await client.ApproveSalesDocumentAsync(
-            HoldedSalesDocumentKind.Invoice, "doc-123", Xunit.TestContext.Current.CancellationToken);
+            HoldedSalesDocumentKind.Invoice, "doc-123");
 
         await act.Should().NotThrowAsync();
     }
@@ -287,30 +325,30 @@ public class HoldedClientTests
         var client = Make(handler);
 
         var act = async () => await client.ApproveSalesDocumentAsync(
-            HoldedSalesDocumentKind.Invoice, "doc-123", Xunit.TestContext.Current.CancellationToken);
+            HoldedSalesDocumentKind.Invoice, "doc-123");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
 
     [HumansFact]
-    public async Task DeletePurchaseDocumentAsync_sends_DELETE_to_the_purchase_url()
+    public async Task DeletePurchaseDocumentAsync_Call_SendsDeleteToPurchaseUrl()
     {
         HttpRequestMessage? seen = null;
         var client = Make(new StubHandler(req => { seen = req; return new HttpResponseMessage(HttpStatusCode.NoContent); }));
 
-        await client.DeletePurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        await client.DeletePurchaseDocumentAsync("doc-123");
 
         seen!.Method.Should().Be(HttpMethod.Delete);
         seen.RequestUri!.PathAndQuery.Should().Be("/api/v2/purchases/doc-123");
     }
 
     [HumansFact]
-    public async Task DeletePurchaseDocumentAsync_4xx_throws_permanent()
+    public async Task DeletePurchaseDocumentAsync_ClientError_IsPermanent()
     {
         // A paid document cannot be deleted; the caller must list it for a human, never retry.
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.BadRequest, """{"status":400,"detail":"Document has payments"}""")));
 
-        var act = async () => await client.DeletePurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.DeletePurchaseDocumentAsync("doc-123");
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }
@@ -318,7 +356,7 @@ public class HoldedClientTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task PermanentFailure_MasksAnIbanEchoedBackInTheResponseBody(bool escaped)
+    public async Task PermanentFailure_IbanInResponseBody_IsMasked(bool escaped)
     {
         // The message becomes the outbox LastError, the audit description and the finance-admin
         // card. A 4xx on a contact create can echo the IBAN we just sent
@@ -329,7 +367,7 @@ public class HoldedClientTests
         var handler = new StubHandler(_ => Respond(HttpStatusCode.BadRequest, body));
         var client = Make(handler);
 
-        var act = async () => await client.GetPurchaseDocumentAsync("doc-1", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.GetPurchaseDocumentAsync("doc-1");
 
         var ex = await act.Should().ThrowAsync<HoldedPermanentException>();
         ex.Which.Message.Should().NotContain("ES9121000418450200051332");
@@ -344,7 +382,7 @@ public class HoldedClientTests
         var body = System.Text.Json.JsonSerializer.Serialize(new { status = 0, info = "Proveedor inválido" });
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.BadRequest, body)));
 
-        var act = async () => await client.GetPurchaseDocumentAsync("doc-1", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.GetPurchaseDocumentAsync("doc-1");
 
         var ex = await act.Should().ThrowAsync<HoldedPermanentException>();
         ex.Which.Message.Should().Contain("Proveedor inválido");
@@ -356,7 +394,7 @@ public class HoldedClientTests
         var handler = new StubHandler(_ => Respond(HttpStatusCode.ServiceUnavailable, ""));
         var client = Make(handler);
 
-        var act = async () => await client.GetPurchaseDocumentAsync("doc-123", Xunit.TestContext.Current.CancellationToken);
+        var act = async () => await client.GetPurchaseDocumentAsync("doc-123");
 
         await act.Should().ThrowAsync<HoldedTransientException>();
     }
@@ -391,7 +429,7 @@ public class HoldedClientTests
         """{"id":"pay-9","amount":"18.00","date":"2026-08-25","bank_id":"treasury-1"}""";
 
     [HumansFact]
-    public async Task PayPurchaseDocumentAsync_PostsTheAmountAsAString_AndReadsTheIdOffTheDocument()
+    public async Task PayPurchaseDocumentAsync_Amount_IsPostedAsString()
     {
         // The POST response carries no id — never did. The id is the payments_detail entry that is
         // new after the POST and matches the amount, date and treasury account just sent, even when
@@ -402,8 +440,7 @@ public class HoldedClientTests
             onPost: req => capturedBody = new StreamReader(req.Content!.ReadAsStream()).ReadToEnd());
 
         var id = await Make(handler).PayPurchaseDocumentAsync(
-            "doc-123", 18m, "treasury-1", new LocalDate(2026, 8, 25), "SEPA payout E1",
-            Xunit.TestContext.Current.CancellationToken);
+            "doc-123", 18m, "treasury-1", new LocalDate(2026, 8, 25), "SEPA payout E1");
 
         id.Should().Be("pay-9");
         // v2 rejects a JSON number here — the amount has to go over the wire as a decimal string.
@@ -413,7 +450,7 @@ public class HoldedClientTests
     }
 
     [HumansFact]
-    public async Task PayPurchaseDocumentAsync_NoTreasuryAccount_OmitsTheKeyRatherThanSendingNull()
+    public async Task PayPurchaseDocumentAsync_NoTreasuryAccount_OmitsKey()
     {
         // A null treasury_id is not "use the default" to Holded — the key is simply left out, and
         // the after-read then matches on amount and date alone, whatever bank Holded picked.
@@ -423,8 +460,7 @@ public class HoldedClientTests
             onPost: req => capturedBody = new StreamReader(req.Content!.ReadAsStream()).ReadToEnd());
 
         var id = await Make(handler).PayPurchaseDocumentAsync(
-            "doc-123", 5m, "", new LocalDate(2026, 8, 25), null,
-            Xunit.TestContext.Current.CancellationToken);
+            "doc-123", 5m, "", new LocalDate(2026, 8, 25), null);
 
         id.Should().Be("pay-9");
         capturedBody.Should().NotContain("treasury_id");
@@ -437,7 +473,7 @@ public class HoldedClientTests
     [Xunit.InlineData("""{"id":"pay-9","amount":"18.00","date":"2026-08-24","bank_id":"treasury-1"}""")]
     [Xunit.InlineData("""{"id":"pay-9","amount":"18.00","date":"2026-08-25","bank_id":"treasury-2"}""")]
     [Xunit.InlineData("""{"id":"pay-9","amount":"18.00","date":"2026-08-25","bank_id":"treasury-1"},{"id":"pay-10","amount":"18.00","date":"2026-08-25","bank_id":"treasury-1"}""")]
-    public async Task PayPurchaseDocumentAsync_NoSingleNewMatchingPayment_ReturnsAnUnconfirmedRef(string afterDetail)
+    public async Task PayPurchaseDocumentAsync_NoSingleNewPayment_IsUnconfirmed(string afterDetail)
     {
         // A 2xx means the payment posted. Throwing would lose it from the record and let the caller
         // pay again — the sentinel keeps it, naming the document a human has to check in Holded.
@@ -445,8 +481,7 @@ public class HoldedClientTests
         var handler = PaymentHandler(OldPayment, OldPayment + (afterDetail.Length == 0 ? "" : "," + afterDetail));
 
         var id = await Make(handler).PayPurchaseDocumentAsync(
-            "doc-123", 18m, "treasury-1", new LocalDate(2026, 8, 25), null,
-            Xunit.TestContext.Current.CancellationToken);
+            "doc-123", 18m, "treasury-1", new LocalDate(2026, 8, 25), null);
 
         id.Should().Be("unconfirmed:doc-123");
     }
@@ -454,7 +489,7 @@ public class HoldedClientTests
     [HumansTheory]
     [Xunit.InlineData(true)]
     [Xunit.InlineData(false)]
-    public async Task PayPurchaseDocumentAsync_PostAnswers503_TheDocumentSaysWhetherItPosted(bool savedAnyway)
+    public async Task PayPurchaseDocumentAsync_PostAnswers503_ChecksDocument(bool savedAnyway)
     {
         // Production, 2026-11-05: a 503 is not proof nothing was saved. The document decides.
         var handler = PaymentHandler(
@@ -462,15 +497,14 @@ public class HoldedClientTests
             postStatus: HttpStatusCode.ServiceUnavailable);
 
         var act = async () => await Make(handler).PayPurchaseDocumentAsync(
-            "doc-123", 18m, "treasury-1", new LocalDate(2026, 8, 25), null,
-            Xunit.TestContext.Current.CancellationToken);
+            "doc-123", 18m, "treasury-1", new LocalDate(2026, 8, 25), null);
 
         if (savedAnyway) (await act()).Should().Be("pay-9");
         else await act.Should().ThrowAsync<HoldedTransientException>();
     }
 
     [HumansFact]
-    public async Task PayPurchaseDocumentAsync_DocumentReadFailsBeforeThePost_ThrowsAndPostsNothing()
+    public async Task PayPurchaseDocumentAsync_ReadFailsBeforePost_PostsNothing()
     {
         // Without the before-list the new payment could not be told apart afterwards, so the read
         // failing is a refusal: nothing is posted, and the caller handles it like any refused call.
@@ -480,8 +514,7 @@ public class HoldedClientTests
             overrideGet: n => n == 1 ? Respond(HttpStatusCode.ServiceUnavailable, "") : null);
 
         var act = async () => await Make(handler).PayPurchaseDocumentAsync(
-            "doc-123", 5m, "treasury-1", new LocalDate(2026, 8, 25), null,
-            Xunit.TestContext.Current.CancellationToken);
+            "doc-123", 5m, "treasury-1", new LocalDate(2026, 8, 25), null);
 
         await act.Should().ThrowAsync<HoldedTransientException>();
         posts.Should().Be(0);
@@ -508,18 +541,17 @@ public class HoldedClientTests
             : PaymentHandler("", "", onPost: _ => posts++, overrideGet: n => n == 2 ? Unreadable() : null);
         var client = Make(handler);
         var date = new LocalDate(2026, 8, 25);
-        var ct = Xunit.TestContext.Current.CancellationToken;
 
         var id = ledgerEntry
-            ? await client.PostLedgerEntryAsync(date, 40000004, 57200001, 5m, "SEPA payout", ct)
-            : await client.PayPurchaseDocumentAsync("doc-123", 5m, "treasury-1", date, null, ct);
+            ? await client.PostLedgerEntryAsync(date, 40000004, 57200001, 5m, "SEPA payout")
+            : await client.PayPurchaseDocumentAsync("doc-123", 5m, "treasury-1", date, null);
 
         id.Should().Be(ledgerEntry ? "unconfirmed:entry" : "unconfirmed:doc-123");
         posts.Should().Be(1);
     }
 
     [HumansFact]
-    public async Task PostLedgerEntryAsync_PostsTwoBalancedLinesAsStringsAndReturnsTheEntryId()
+    public async Task PostLedgerEntryAsync_BalancedLines_ReturnsEntryId()
     {
         string? capturedBody = null;
         var handler = new StubHandler(req =>
@@ -531,8 +563,7 @@ public class HoldedClientTests
         });
 
         var id = await Make(handler).PostLedgerEntryAsync(
-            new LocalDate(2026, 9, 18), 40000004, 57200001, 20m, "SEPA payout E1",
-            Xunit.TestContext.Current.CancellationToken);
+            new LocalDate(2026, 9, 18), 40000004, 57200001, 20m, "SEPA payout E1");
 
         id.Should().Be("entry-7");
         capturedBody.Should().Contain("\"date\":\"2026-09-18\"");
@@ -543,14 +574,13 @@ public class HoldedClientTests
     }
 
     [HumansFact]
-    public async Task PostLedgerEntryAsync_ResponseWithoutAnId_ReturnsAnUnconfirmedRef()
+    public async Task PostLedgerEntryAsync_ResponseWithoutId_IsUnconfirmed()
     {
         // A 2xx means the entry posted; throwing would let the caller post it twice.
         var handler = new StubHandler(_ => Respond(HttpStatusCode.Created, "{}"));
 
         var id = await Make(handler).PostLedgerEntryAsync(
-            new LocalDate(2026, 9, 18), 40000004, 57200001, 20m, "SEPA payout E1",
-            Xunit.TestContext.Current.CancellationToken);
+            new LocalDate(2026, 9, 18), 40000004, 57200001, 20m, "SEPA payout E1");
 
         id.Should().Be("unconfirmed:entry");
     }

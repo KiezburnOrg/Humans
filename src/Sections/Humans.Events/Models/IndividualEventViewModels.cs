@@ -1,14 +1,16 @@
+using Humans.Events.Services.Dtos;
 using Humans.Events.Domain;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using System.ComponentModel.DataAnnotations;
+using NodaTime;
 
 namespace Humans.Events.Models;
 
 internal sealed class MySubmissionsViewModel
 {
     public bool IsSubmissionOpen { get; set; }
-    public DateTime? SubmissionOpenAt { get; set; }
-    public DateTime? SubmissionCloseAt { get; set; }
+    public LocalDateTime? SubmissionOpenAt { get; set; }
+    public LocalDateTime? SubmissionCloseAt { get; set; }
     public string? TimeZoneId { get; set; }
 
     public PersonalSubmissionsBlock Personal { get; set; } = new();
@@ -20,35 +22,28 @@ internal sealed class PersonalSubmissionsBlock
     public int SubmittedCount { get; set; }
     public int ApprovedCount { get; set; }
     public int PendingCount { get; set; }
-    public List<IndividualEventRowViewModel> Events { get; set; } = [];
+    public List<SubmissionEventRowViewModel> Events { get; set; } = [];
 }
 
 internal sealed class BarrioSubmissionsBlock
 {
-    public Guid CampId { get; set; }
     public string CampName { get; set; } = string.Empty;
     public string CampSlug { get; set; } = string.Empty;
     public int SubmittedCount { get; set; }
     public int ApprovedCount { get; set; }
     public int PendingCount { get; set; }
-    public List<CampEventRowViewModel> Events { get; set; } = [];
-    public List<BulkRowError> BulkUploadErrors { get; set; } = [];
+    public List<SubmissionEventRowViewModel> Events { get; set; } = [];
+    public List<BulkImportRowError> BulkUploadErrors { get; set; } = [];
 }
 
-internal sealed class BulkRowError
-{
-    public int RowNumber { get; set; }
-    public string Title { get; set; } = string.Empty;
-    public List<string> Errors { get; set; } = [];
-}
-
-internal sealed class IndividualEventRowViewModel
+internal sealed class SubmissionEventRowViewModel
 {
     public Guid Id { get; set; }
     public string Title { get; set; } = string.Empty;
     public string CategoryName { get; set; } = string.Empty;
-    public DateTime StartAt { get; set; }
+    public LocalDateTime StartAt { get; set; }
     public EventStatus Status { get; set; }
+    public int? PriorityRank { get; set; }
     public bool CanEdit { get; set; }
     public bool CanWithdraw { get; set; }
 }
@@ -72,12 +67,12 @@ internal abstract class EventProposalFormViewModel
     [Required(ErrorMessage = "Validation_Required")]
     [Display(Name = "Date")]
     [BindRequired]
-    public DateOnly StartDate { get; set; }
+    public LocalDate StartDate { get; set; }
 
     [Required(ErrorMessage = "Validation_Required")]
     [Display(Name = "Start Time")]
     [BindRequired]
-    public TimeOnly StartTime { get; set; }
+    public LocalTime StartTime { get; set; }
 
     [MaxLength(120, ErrorMessage = "Validation_MaxLength")]
     [Display(Name = "Location Note")]
@@ -94,7 +89,7 @@ internal abstract class EventProposalFormViewModel
     [Display(Name = "Recurrence Days")]
     public string? RecurrenceDays { get; set; }
 
-    public List<CategoryOptionViewModel> Categories { get; set; } = [];
+    public List<EventCategoryView> Categories { get; set; } = [];
     public List<EventDayOptionViewModel> EventDays { get; set; } = [];
     public string? TimeZoneId { get; set; }
 
@@ -117,7 +112,7 @@ internal sealed class IndividualEventFormViewModel : EventProposalFormViewModel
     [BindRequired]
     public bool IsAllDay { get; set; }
 
-    public List<VenueOptionViewModel> Venues { get; set; } = [];
+    public List<EventVenueView> Venues { get; set; } = [];
 }
 
 internal sealed class ScheduleViewModel
@@ -140,29 +135,23 @@ internal sealed class ScheduleItemViewModel
     public string? CampName { get; set; }
     public string? VenueName { get; set; }
     public string? LocationNote { get; set; }
-    public DateTime StartAt { get; set; }
+    public LocalDateTime StartAt { get; set; }
     public int DurationMinutes { get; set; }
     public int DayOffset { get; set; }
     public string DayLabel { get; set; } = string.Empty;
-    public NodaTime.Instant StartInstant { get; set; }
+    public Instant StartInstant { get; set; }
 
     /// <summary>Null = whole-event favourite.</summary>
     public int? FavouriteDayOffset { get; set; }
     public bool HasConflict { get; set; }
 }
 
-internal sealed class VenueOptionViewModel
-{
-    public Guid Id { get; set; }
-    public string Name { get; set; } = string.Empty;
-}
-
 internal sealed class BrowseViewModel
 {
     public string? TimeZoneId { get; set; }
     public List<BrowseDayGroup> DayGroups { get; set; } = [];
-    public List<CategoryOptionViewModel> Categories { get; set; } = [];
-    public List<VenueOptionViewModel> Venues { get; set; } = [];
+    public List<EventCategoryView> Categories { get; set; } = [];
+    public List<EventVenueView> Venues { get; set; } = [];
     public List<EventDayOptionViewModel> Days { get; set; } = [];
 
     // Round-tripped via the query string.
@@ -188,7 +177,7 @@ internal sealed class BrowseEventItem
     public string? CampName { get; set; }
     public string? VenueName { get; set; }
     public string? LocationNote { get; set; }
-    public DateTime StartAt { get; set; }
+    public LocalDateTime StartAt { get; set; }
     public int DurationMinutes { get; set; }
     public int DayOffset { get; set; }
 

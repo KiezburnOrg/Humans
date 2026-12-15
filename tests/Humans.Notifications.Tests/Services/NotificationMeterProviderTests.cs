@@ -1,11 +1,10 @@
-using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base.Interfaces;
 using Humans.Notifications.Contracts;
 using Humans.Notifications.Services;
+using Humans.Users.Contracts;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
-using Xunit;
 
 namespace Humans.Notifications.Tests.Services;
 
@@ -13,101 +12,94 @@ public class NotificationMeterProviderTests
 {
     private readonly INotificationMeterContributor _meterContributor = Substitute.For<INotificationMeterContributor>();
     private readonly List<INotificationMeterContributor> _contributors;
+    private readonly FakeCurrentUserContext _caller = new();
+    private readonly IUserService _users = NotificationTestFixtures.StubUsers();
     private readonly NotificationMeterProvider _provider;
 
     public NotificationMeterProviderTests()
     {
-        _meterContributor.GetMetersAsync(default!, default).ReturnsForAnyArgs([]);
+        _meterContributor.GetMetersAsync(default, default).ReturnsForAnyArgs([]);
         _contributors = [_meterContributor];
-        _provider = new NotificationMeterProvider(_contributors, NullLogger<NotificationMeterProvider>.Instance);
+        _provider = new NotificationMeterProvider(
+            _contributors, new NotificationsCaller(_caller, _users), NullLogger<NotificationMeterProvider>.Instance);
     }
 
     [HumansFact]
-    public async Task GetMetersForUserAsync_MergesEveryContributor()
+    public async Task GetMetersAsync_MergesEveryContributor()
     {
         var viewerId = Guid.NewGuid();
-        var principal = CreatePrincipalWithId(viewerId);
-        _meterContributor.GetMetersAsync(principal, viewerId, Arg.Any<CancellationToken>())
+        _caller.AsUser(viewerId);
+        _meterContributor.GetMetersAsync(viewerId, Arg.Any<CancellationToken>())
             .Returns([Meter("Low", 3), Meter("Top", 10)]);
         var other = Substitute.For<INotificationMeterContributor>();
-        other.GetMetersAsync(principal, viewerId, Arg.Any<CancellationToken>()).Returns([Meter("Middle", 7)]);
+        other.GetMetersAsync(viewerId, Arg.Any<CancellationToken>()).Returns([Meter("Middle", 7)]);
         _contributors.Add(other);
 
-        var meters = await _provider.GetMetersForUserAsync(principal, TestContext.Current.CancellationToken);
+        var meters = await _provider.GetMetersAsync();
 
         meters.Select(m => m.Title).Should().BeEquivalentTo("Top", "Middle", "Low");
     }
 
     [HumansFact]
-    public async Task GetMetersForUserAsync_AsksContributorsForTheResolvedAccountOverTheClaim()
+    public async Task GetMetersAsync_MergedAccount_UsesSurvivorId()
     {
+        var mergedId = Guid.NewGuid();
         var survivorId = Guid.NewGuid();
-        var principal = CreatePrincipalWithId(Guid.NewGuid());
-        _meterContributor.GetMetersAsync(principal, survivorId, Arg.Any<CancellationToken>()).Returns([Meter("Survivor", 4)]);
+        _caller.AsUser(mergedId);
+        _users.GetUserInfoAsync(mergedId, Arg.Any<CancellationToken>())
+            .Returns(UserInfo.Create(new User { Id = survivorId }, [], [], null));
+        _meterContributor.GetMetersAsync(survivorId, Arg.Any<CancellationToken>()).Returns([Meter("Survivor", 4)]);
 
-        var meters = await _provider.GetMetersForUserAsync(principal, TestContext.Current.CancellationToken, survivorId);
+        var meters = await _provider.GetMetersAsync();
 
         meters.Should().ContainSingle(m => m.Title == "Survivor");
     }
 
-    [HumansFact]
-    public async Task GetMetersForUserAsync_WithoutAViewerId_AsksNoContributor()
+    [HumansTheory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task GetMetersAsync_NoSignedInCaller_AsksNoContributor(bool system)
     {
-        var meters = await _provider.GetMetersForUserAsync(
-            new ClaimsPrincipal(new ClaimsIdentity()), TestContext.Current.CancellationToken);
+        if (system) _caller.AsSystem("job");
+        else _caller.AsNobody();
+
+        var meters = await _provider.GetMetersAsync();
 
         meters.Should().BeEmpty();
-        await _meterContributor.DidNotReceiveWithAnyArgs().GetMetersAsync(default!, default);
-    }
-
-    [HumansTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GetMetersForUserAsync_IsolatesContributorFailureButPropagatesCallerCancellation(bool callerCancelled)
-    {
-        var viewerId = Guid.NewGuid();
-        var principal = CreatePrincipalWithId(viewerId);
-        using var cts = new CancellationTokenSource();
-        _meterContributor.GetMetersAsync(principal, viewerId, cts.Token)
-            .Returns<Task<IReadOnlyList<NotificationMeter>>>(async _ =>
-            {
-                if (callerCancelled)
-                {
-                    await cts.CancelAsync();
-                    throw new OperationCanceledException(cts.Token);
-                }
-                throw new InvalidOperationException("contributor unavailable");
-            });
-        var healthy = Substitute.For<INotificationMeterContributor>();
-        healthy.GetMetersAsync(principal, viewerId, cts.Token).Returns([Meter("Healthy section", 4)]);
-        _contributors.Add(healthy);
-
-        var read = () => _provider.GetMetersForUserAsync(principal, cts.Token);
-        if (callerCancelled)
-        {
-            await read.Should().ThrowAsync<OperationCanceledException>();
-            await healthy.DidNotReceiveWithAnyArgs().GetMetersAsync(default!, default);
-        }
-        else
-        {
-            var meters = await read();
-            meters.Should().ContainSingle(m => m.Title == "Healthy section");
-        }
+        await _meterContributor.DidNotReceiveWithAnyArgs().GetMetersAsync(default, default);
     }
 
     [HumansFact]
-    public async Task GetMetersForUserAsync_SkipsSwitchedOffSections()
+    public async Task GetMetersAsync_ContributorFails_OthersStillReport()
     {
         var viewerId = Guid.NewGuid();
-        var principal = CreatePrincipalWithId(viewerId);
+        _caller.AsUser(viewerId);
+        _meterContributor.GetMetersAsync(viewerId)
+            .Returns(Task.FromException<IReadOnlyList<NotificationMeter>>(
+                new InvalidOperationException("contributor unavailable")));
+        var healthy = Substitute.For<INotificationMeterContributor>();
+        healthy.GetMetersAsync(viewerId).Returns([Meter("Healthy section", 4)]);
+        _contributors.Add(healthy);
+
+        var meters = await _provider.GetMetersAsync();
+
+        meters.Should().ContainSingle(m => m.Title == "Healthy section");
+        _provider.Incomplete.Should().BeTrue();
+    }
+
+    [HumansFact]
+    public async Task GetMetersAsync_SectionSwitchedOff_IsSkipped()
+    {
+        _caller.AsUser(Guid.NewGuid());
+        var caller = new NotificationsCaller(_caller, _users);
         var contributor = new FixedMeters(Meter("Queue", 1));
         // A type in this test assembly belongs to the section "Notifications.Tests".
         var switchedOff = new Switches(SectionSwitchboard.SectionNameOf(typeof(FixedMeters)));
 
-        var on = await new NotificationMeterProvider([contributor], NullLogger<NotificationMeterProvider>.Instance)
-            .GetMetersForUserAsync(principal, TestContext.Current.CancellationToken);
-        var off = await new NotificationMeterProvider([contributor], NullLogger<NotificationMeterProvider>.Instance, switchedOff)
-            .GetMetersForUserAsync(principal, TestContext.Current.CancellationToken);
+        var on = await new NotificationMeterProvider([contributor], caller, NullLogger<NotificationMeterProvider>.Instance)
+            .GetMetersAsync();
+        var off = await new NotificationMeterProvider([contributor], caller, NullLogger<NotificationMeterProvider>.Instance, switchedOff)
+            .GetMetersAsync();
 
         on.Should().ContainSingle(m => m.Title == "Queue");
         off.Should().BeEmpty();
@@ -115,8 +107,7 @@ public class NotificationMeterProviderTests
 
     private sealed class FixedMeters(params NotificationMeter[] meters) : INotificationMeterContributor
     {
-        public Task<IReadOnlyList<NotificationMeter>> GetMetersAsync(
-            ClaimsPrincipal user, Guid viewerId, CancellationToken cancellationToken = default) =>
+        public Task<IReadOnlyList<NotificationMeter>> GetMetersAsync(Guid viewerId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<NotificationMeter>>(meters);
     }
 
@@ -128,7 +119,4 @@ public class NotificationMeterProviderTests
 
     private static NotificationMeter Meter(string title, int priority) =>
         new() { Title = title, Count = 1, ActionUrl = "/", Audience = "viewer", Priority = priority };
-
-    private static ClaimsPrincipal CreatePrincipalWithId(Guid userId) =>
-        new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], authenticationType: "Test"));
 }

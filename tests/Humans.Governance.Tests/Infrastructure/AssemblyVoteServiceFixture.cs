@@ -1,5 +1,5 @@
 using Humans.Governance.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Email.Contracts;
 using Humans.Auth.Contracts;
 using Humans.Google.Contracts;
@@ -10,13 +10,10 @@ using Humans.Governance.Services.Dtos;
 using Humans.Notifications.Contracts;
 using Humans.Teams.Contracts;
 using Humans.Users.Contracts;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
-using Xunit;
 
 
 namespace Humans.Governance.Tests.Infrastructure;
@@ -40,10 +37,7 @@ internal sealed class AssemblyVoteServiceFixture : IDisposable
     public readonly IGoogleTranslationService Translation = Substitute.For<IGoogleTranslationService>();
 
     private readonly TestDbContextFactory<GovernanceDbContext> _factory =
-        new(new DbContextOptionsBuilder<GovernanceDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options);
+        new(TestDbOptions.InMemory<GovernanceDbContext>());
 
     public readonly GovernanceDbContext Db;
     public readonly AssemblyVoteRepository Repository;
@@ -186,7 +180,7 @@ internal sealed class AssemblyVoteServiceFixture : IDisposable
         }
 
         Db.AssemblyVotes.Add(vote);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();
         return vote;
     }
@@ -235,7 +229,7 @@ internal sealed class AssemblyVoteServiceFixture : IDisposable
             NotifiedAt = notified ? Clock.GetCurrentInstant() : null
         };
         Db.AssemblyVoteRosterEntries.Add(roster);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();
         return roster;
     }
@@ -257,7 +251,7 @@ internal sealed class AssemblyVoteServiceFixture : IDisposable
             UpdatedAt = now
         };
         Db.AssemblyBallots.Add(ballot);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();
         return ballot;
     }

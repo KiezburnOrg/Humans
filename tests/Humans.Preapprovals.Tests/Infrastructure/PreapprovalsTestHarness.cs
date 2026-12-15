@@ -1,4 +1,6 @@
-using Humans.AuditLog.Contracts;
+using Humans.Auth.Contracts;
+using Humans.Base.Constants;
+using Humans.Audit.Contracts;
 using Humans.Email.Contracts;
 using Humans.Finance.Contracts;
 using Humans.Notifications.Contracts;
@@ -8,7 +10,6 @@ using Humans.Preapprovals.Domain;
 using Humans.Preapprovals.Services;
 using Humans.Users.Contracts;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
@@ -27,14 +28,12 @@ public abstract class PreapprovalsTestHarness : IDisposable
     protected static readonly LocalDate Today = new(2026, 3, 1);
 
     private readonly Dictionary<Guid, UserInfo> _users = [];
+    private readonly Dictionary<Guid, string[]> _roles = [];
     private bool _disposed;
 
     protected PreapprovalsTestHarness()
     {
-        var options = new DbContextOptionsBuilder<PreapprovalsDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
+        var options = TestDbOptions.InMemory<PreapprovalsDbContext>();
         Db = new PreapprovalsDbContext(options);
         DbFactory = new TestDbContextFactory<PreapprovalsDbContext>(options);
         Clock = new FakeClock(Instant.FromUtc(2026, 3, 1, 12, 0));
@@ -51,6 +50,14 @@ public abstract class PreapprovalsTestHarness : IDisposable
                     .ToDictionary(id => id, id => _users[id]);
                 return new ValueTask<IReadOnlyDictionary<Guid, UserInfo>>(dict);
             });
+
+        Roles = Substitute.For<ISystemRoleService>();
+        Roles.IsUserAdminAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(call => CallerIsAdmin || HasRole(call.Arg<Guid>(), RoleNames.Admin));
+        Roles.IsUserBoardMemberAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(call => HasRole(call.Arg<Guid>(), RoleNames.Board));
+        Roles.HasActiveRoleAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => HasRole(call.Arg<Guid>(), call.Arg<string>()));
 
         Finance = Substitute.For<IFinanceService>();
         Finance.ListExpenseAccountsAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>())
@@ -72,6 +79,11 @@ public abstract class PreapprovalsTestHarness : IDisposable
     private protected TestDbContextFactory<PreapprovalsDbContext> DbFactory { get; }
     private protected FakeClock Clock { get; }
     private protected IUserService Users { get; }
+    private protected ISystemRoleService Roles { get; }
+    private protected FakeCurrentUserContext Caller { get; } = new();
+
+    /// <summary>While true every caller is an Admin; tests of who may do what turn it off and grant roles.</summary>
+    private protected bool CallerIsAdmin { get; set; } = true;
     private protected IFinanceService Finance { get; }
     private protected INotificationEmitter Notifications { get; }
     private protected INotificationAutoResolve NotificationResolve { get; }
@@ -80,11 +92,18 @@ public abstract class PreapprovalsTestHarness : IDisposable
     private protected IAuditLogService AuditLog { get; }
     private protected CapturingLogger<PreapprovalService> Logger { get; }
 
-    private protected static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
-
     /// <summary>The service over the real repository and the substitutes above.</summary>
     private protected PreapprovalService NewService(PreapprovalsEmails? emailFactory = null) => new(
-        FixedOrgTimeZone.Madrid, new PreapprovalRepository(DbFactory), Users, Finance, NewNotices(emailFactory), AuditLog, Clock, Logger);
+        FixedOrgTimeZone.Madrid, new PreapprovalRepository(DbFactory), Users, Finance, NewNotices(emailFactory), NewCaller(),
+        AuditLog, Clock, Logger);
+
+    private protected PreapprovalsCaller NewCaller() => new(Caller, Users, Roles);
+
+    /// <summary>The roles <paramref name="userId"/> holds, replacing any granted before.</summary>
+    private protected void GrantRoles(Guid userId, params string[] roles) => _roles[userId] = roles;
+
+    private bool HasRole(Guid userId, string role) =>
+        _roles.TryGetValue(userId, out var held) && held.Contains(role, StringComparer.Ordinal);
 
     private protected PreapprovalNotices NewNotices(PreapprovalsEmails? emailFactory = null) => new(
         Users, Notifications, NotificationResolve, Email, emailFactory ?? EmailFactory, Logger);
@@ -103,7 +122,7 @@ public abstract class PreapprovalsTestHarness : IDisposable
     {
         var userId = id ?? Guid.NewGuid();
         _users[userId] = new UserInfo(
-            userId, burnerName, false, language, null, Instant.FromUtc(2026, 1, 1, 0, 0),
+            userId, burnerName, language, Instant.FromUtc(2026, 1, 1, 0, 0),
             null, null, null, null, null, null,
             null, null, null, [], [],
             UserFixtures.Profile())
@@ -141,7 +160,7 @@ public abstract class PreapprovalsTestHarness : IDisposable
         foreach (var manager in managers)
             program.Managers.Add(new ProgramManager { ProgramId = program.Id, UserId = manager, AddedByUserId = program.CreatedByUserId, AddedAt = now });
         Db.Programs.Add(program);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         return program;
     }
 
@@ -167,7 +186,7 @@ public abstract class PreapprovalsTestHarness : IDisposable
             UpdatedAt = now
         };
         Db.Grants.Add(grant);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();
         return grant;
     }
@@ -175,7 +194,7 @@ public abstract class PreapprovalsTestHarness : IDisposable
     private protected async Task<PreapprovalGrant> ReadGrantAsync(Guid id)
     {
         await using var db = OpenContext();
-        return await db.Grants.AsNoTracking().SingleAsync(g => g.Id == id, Ct);
+        return await db.Grants.AsNoTracking().SingleAsync(g => g.Id == id);
     }
 
     public void Dispose()

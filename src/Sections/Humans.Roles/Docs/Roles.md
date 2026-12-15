@@ -21,15 +21,22 @@ Standing responsibilities on an owner (a team today, camps next): Cantina coordi
 
 | Route | What | Who |
 |---|---|---|
-| `GET /Roles` | Open-roles board: every open slot on a role the viewer can see, most needed first. Filters: owner, period, priority. In the main nav. | Signed-in members |
+| `GET /Roles` | Roles board: every role the viewer can see, filled or not, with its holders; roles with open slots first, most needed first. Filters: owner, most needed, period. In the main nav. | Signed-in members |
 | `GET /Roles/{kind}/{key}` | An owner's roles, plus the add form | Whoever manages that owner's roles |
-| `GET /Roles/{kind}/{key}/{slug}` | One role: description, slots and holders, who to talk to; for managers, assign, unassign, edit and delete | Anyone who can see the role |
+| `GET /Roles/{kind}/{key}/{slug}` | One role: description, slots and holders, who to talk to, and what permissions the role grants (read-only for every viewer); for managers, assign, unassign, edit and delete | Anyone who can see the role |
 | `GET /Roles/Admin` | Every active owner: its coordinators, role count, open slots, hidden flag. Each links to the manage page where the viewer manages it, else the owner's own page. The admin sidebar's Roles group. English only (admin page). | Admin, RolesAdmin, Board (`RolesPolicies.Read`) |
 
-- A team's roles card renders on the team page through Teams' `ITeamRolesPart` slot. It renders nothing when the viewer sees no roles and can't manage them.
+- An owner's roles card (`RolesCard.Component` with `RolesCardArgs(Owner)`, in Roles' contracts) is invoked by type from the owner's page; Teams shows it on non-system team pages. It renders nothing when the viewer sees no roles and can't manage them.
 - `{key}` is the owner's own link key (a team's slug). `{slug}` matches the slug or the custom slug, and only within that owner.
 - "Who to talk to" lists the holders of the nearest coordinator role, walking up from the owner.
 - Refusals and messages are localized (`RolesResource`, 7 cultures). Owner sections return their refusals already localized.
+
+## MCP
+
+- `roles` reads the same visible roles as the board, most needed first. Filter by owner key/id (kind defaults to `Team`) or open slots. An id returns the description and holders. `managed=true` lists manageable active owners, including those without roles. New roles start hidden. Hour estimates follow the manager-only edit form. Holder details include only burner name, id and slot.
+- `role_manage` is discovered only by someone who can manage an owner. `add` and `edit` can change name, description, slots, priorities, annual hours, period and public/draft visibility. Every call checks the target owner's manage rights and uses the existing create/update service with the caller as audit actor.
+- Omitted edit fields stay unchanged, including custom slug, sort order, permission keys and coordinator status. Empty text clears a description or hours. New slots default to priority None. Coordinator-role edits remain Admin/RolesAdmin-only. Grants, appointments, assignments and deletion have no MCP action.
+- [Planning tools specification](features/mcp-planning.md).
 
 ## Data Model
 
@@ -50,6 +57,7 @@ The holder is a user, not a team member. Unassigning deletes the row; the audit 
 
 ## Invariants
 
+- Create, edit, delete, assign and unassign read the signed-in member themselves and refuse system and anonymous callers; only `IRoleWrite` remove and import take an actor, for Teams' cascades.
 - Add/edit forms require explicit slot count, sort order, period, public visibility and coordinator flags. Binding errors (including malformed optional hours or priorities) never reach create/update: after resolving the actor and route owner (plus the role for edits), owner managers receive HTTP 400 with a Warning and non-managers receive 403. Valid writes retain service-owned coordinator authorization. Zero sort order, false flags, blank optional hours, an empty permission selection and default None priorities for new slots retain their form semantics.
 
 - A role has one owner, of a kind a section registers.
@@ -63,6 +71,8 @@ The holder is a user, not a team member. Unassigning deletes the row; the audit 
 - Before an assign, Roles asks the owner's section (`IRoleOwner.EnsureMemberAsync`), which may refuse or add the member. Teams refuses system and inactive teams.
 - Every create, edit, delete, assign and unassign is audited by Roles. An edit that changes the permission list says so in the audit text.
 - GDPR: export lists the person's roles with owner names; erasure unassigns them everywhere; a merge moves their slots to the survivor and drops one where the survivor already holds that role.
+- **Import** (`IRoleWrite.ImportAsync`, for Teams' `teams.move-roles`; goes with it): a role whose id is already here is left alone. A role of the same name on the owner (ignoring case) gets only the holders it lacks, in its free slots, and is refused when they don't fit. Otherwise the role is created with the old id, slots, holders and assigned times, an empty key list, priorities padded to the slot count with None, and the form's validation. Refuses inactive and system owners. The role and its holders save in one write; each is audited, as the acting admin or, with no actor, as the `RoleImport` job.
+- **Seeding** (`IRoleSeeding`, dev and demo seeders only): gives an owner a coordinator role if it has none and seats the listed people, adding slots as needed. No audit, no membership check.
 
 ## Negative Access Rules
 
@@ -83,22 +93,25 @@ The holder is a user, not a team member. Unassigning deletes the row; the audit 
 - **Auth**: `ISystemRoleService.GetActiveForUserAsync` for Admin and RolesAdmin.
 - **Permissions**: owner kinds (`IOwnerKind`) for the tree, section declarations (`ISectionPermissions`) for key checks. Roles registers itself as an `IPermissionSource`.
 - **Owner sections**: found through DI (`IRoleOwner`, `IOwnerKind`, `IEntityNameContributor` for owner names). Roles references none of them.
-- **Teams.Contracts**: `RolePeriod` and `SlotPriority`, shared with Teams' old roles until those retire; Roles fills the team page's `ITeamRolesPart` slot.
+- Roles has its own `RolePeriod` and `SlotPriority` and references no Teams project (`Teams.Contracts` stays transitive through Auth; Roles never reads it). Their badge rows register in `Section.cs`; their labels stay in `SharedResource` (`Enum_RolePeriod_*`, `Enum_SlotPriority_*`), looked up by type name.
 
 ## Architecture
 
 **Owning services:** `RoleService`, behind `CachingRoleService`
 **Owned tables:** `role_definitions`, `role_assignments`
-**Status:** (A) Migrated — new section, 2026-11-21. Built beside Teams' old roles, which keep working until departments have moved over by hand.
+**Status:** (A) Migrated — new section, 2026-11-21. Built beside Teams' old roles, which move here through `teams.move-roles` on `/Debug/DataMigrations`.
 
 ### Public contract
 
-| Public interface | Methods | Notes |
-|---|---:|---|
-| `IRoleService` | 2 | `GetRolesAsync`, `GetRoleAsync`; whole, from the cache |
-| `IRoleWrite` | 1 | `RemoveAsync(owner, userId, actorUserId)` |
-| `IRoleOwner` | — | Implemented by owner sections: `EnsureMemberAsync`, `ListAsync` (owner names, link keys, hidden flag, page URL) |
-| `RolesPolicies` | — | `Read`: the policy name for `/Roles/Admin` |
+| Public interface | Notes |
+|---|---|
+| `IRoleService` | `GetRolesAsync`; whole, from the cache |
+| `IRoleWrite` | `RemoveAsync(owner, userId, actorUserId)`; `ImportAsync(owner, RoleImport, actorUserId?)`, temporary, for `teams.move-roles` |
+| `IRoleSeeding` | `SeedCoordinatorsAsync(owner, userIds)`: dev and demo seeders only |
+| `RolesCard` | `Component` and `RolesCardArgs(Owner)`: the owner page's roles card; the component stays internal |
+| `RolePeriod`, `SlotPriority` | Roles' own enums |
+| `IRoleOwner` | Implemented by owner sections: `EnsureMemberAsync`, `ListAsync` (owner names, link keys, hidden flag, page URL) |
+| `RolesPolicies` | `Read`: the policy name for `/Roles/Admin` |
 
 - `CachingRoleService` holds every role; every write clears it. It is the permission source and carries GDPR and merge, and never injects the permission service.
-- Tests: `tests/Humans.Roles.Tests/RoleServiceTests.cs`.
+- Tests: `tests/Humans.Roles.Tests/RoleServiceTests.cs`, `RolesControllerTests.cs`, `RolesBadgeRowsTests.cs`, `RolesMcpToolTests.cs`.

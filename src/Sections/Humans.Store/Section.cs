@@ -12,22 +12,23 @@ using Humans.Store.ViewComponents;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Permissions.Contracts;
 using Humans.Teams.Contracts;
+using Humans.Store.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Store;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     ISectionRoles,
     ISectionAdminNav,
-    ISectionAdminTiles,
     ISectionPermissions,
     ISectionPolicies,
-    ISectionSettings
+    ISectionSettings,
+    ISectionDataMigrations
 {
     IReadOnlyList<RoleDefinition> ISectionRoles.Roles { get; } =
     [
@@ -36,15 +37,17 @@ public sealed class Section :
             "fa-solid fa-store"),
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, StoreAuditActions>();
 
         services.AddSectionDbContext<StoreDbContext>(sentinelTable: "store_orders");
 
         services.AddSingleton<IStoreRepository, Repository>();
+        services.AddScoped<StoreCaller>();
         services.AddScoped<Service>();
         services.AddScoped<CatalogService>();
+        services.AddScoped<StoreEvents>();
         services.AddScoped<InvoiceService>();
         services.AddScoped<IStoreAccountingRead>(sp => sp.GetRequiredService<Service>());
         services.AddScoped<StoreTransferBooking>();
@@ -54,33 +57,14 @@ public sealed class Section :
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Store", [
-            new("Catalog",     "StoreAdmin", "Catalog",    null, null, "fa-solid fa-tags",           StorePolicies.Read),
-            new("Summary",     "StoreAdmin", "Summary",    null, null, "fa-solid fa-chart-column",   StorePolicies.Read),
-            new("Payments",    "StoreAdmin", "Payments",   null, null, "fa-solid fa-credit-card",    StorePolicies.Read),
-            new("Team transfers", "StoreAdmin", "Transfers", null, null, "fa-solid fa-right-left",   StorePolicies.Read),
-            new("Order years", "StoreAdmin", "OrderYears", null, null, "fa-solid fa-calendar-check", StorePolicies.Read),
-            new("Payment methods", "StoreAdmin", "PaymentMethods", null, null, "fa-solid fa-wrench", StorePolicies.Read)
+        AdminGroup([
+            AdminLink<StoreAdminController>("Catalog", nameof(StoreAdminController.Catalog), "fa-solid fa-tags", StorePolicies.Read),
+            AdminLink<StoreAdminController>("Summary", nameof(StoreAdminController.Summary), "fa-solid fa-chart-column", StorePolicies.Read),
+            AdminLink<StoreAdminController>("Payments", nameof(StoreAdminController.Payments), "fa-solid fa-credit-card", StorePolicies.Read),
+            AdminLink<StoreAdminController>("Team transfers", nameof(StoreAdminController.Transfers), "fa-solid fa-right-left", StorePolicies.Read),
+            AdminLink<StoreAdminController>("Order years", nameof(StoreAdminController.OrderYears), "fa-solid fa-calendar-check", StorePolicies.Read)
         ])
     ];
-
-    IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
-    [
-        new AdminTile("store.orders", "Store orders", "fa-solid fa-cart-shopping", OrdersAsync,
-            Policy: StorePolicies.Read, Weight: 120)
-    ];
-
-    private static async ValueTask<AdminTileValue?> OrdersAsync(IServiceProvider sp, CancellationToken ct)
-    {
-        var activeEvent = sp.GetRequiredService<ISettingsService>().GetActiveEventSettings();
-        if (activeEvent is not { Year: > 0 })
-            return new AdminTileValue("", Detail: "no active event", Secondary: "—");
-
-        var summary = await sp.GetRequiredService<Service>().GetStoreSummaryAsync(activeEvent.Year, ct);
-        var orders = summary.ByCounterparty.Count;
-        var totalEur = summary.ByCounterparty.Sum(o => o.TotalDueEur);
-        return new AdminTileValue(orders.ToString("N0", CultureInfo.CurrentCulture), Detail: $"€{totalEur:N0} total, active year");
-    }
 
     void ISectionPolicies.AddPolicies(AuthorizationOptions options)
     {
@@ -95,6 +79,28 @@ public sealed class Section :
     [
         new SettingsTab("store", "Settings_TabStore", typeof(StoreSettingsTabViewComponent), StorePolicies.Manage)
     ];
+
+    internal const string EventIdsKey = "store.event-ids";
+
+    IEnumerable<DataMigration> ISectionDataMigrations.Migrations() =>
+    [
+        new(EventIdsKey, "Store",
+            "Give every store product and order the event of its year",
+            "Store products and orders without an event id, and the year fallback that reads them",
+            EventIdsStatusAsync, ApplyEventIdsAsync),
+    ];
+
+    private static async Task<DataMigrationStatus> EventIdsStatusAsync(IServiceProvider sp, CancellationToken ct) =>
+        new(["Year", "Products", "Orders", "Event"],
+            [.. (await sp.GetRequiredService<Service>().GetEventIdPlanAsync(ct))
+                .Select(p => (IReadOnlyList<string>)[
+                    p.Year.ToString(CultureInfo.InvariantCulture),
+                    p.Products.ToString(CultureInfo.InvariantCulture),
+                    p.Orders.ToString(CultureInfo.InvariantCulture),
+                    p.Event.EventName])]);
+
+    private static Task<int> ApplyEventIdsAsync(IServiceProvider sp, Guid actorUserId, CancellationToken ct) =>
+        sp.GetRequiredService<Service>().StampEventIdsAsync(ct);
 
     IReadOnlyList<Permission> ISectionPermissions.Permissions { get; } =
     [

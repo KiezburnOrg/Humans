@@ -3,14 +3,13 @@ using Humans.Tickets.Contracts;
 using Humans.Tickets.Services;
 using NodaTime;
 using NSubstitute;
-using Xunit;
 
 namespace Humans.Tickets.Tests.Services;
 
 public sealed class TicketEmailLockTests
 {
     [HumansFact]
-    public async Task LocksTheHumansMatchedBuyerAndAttendeeAddressesOnly()
+    public async Task EmailLock_UnmatchedAddresses_AreNotLocked()
     {
         var userId = Guid.NewGuid();
         var otherId = Guid.NewGuid();
@@ -21,9 +20,24 @@ public sealed class TicketEmailLockTests
             Order(otherId, "other-buyer@example.com", Attendee(userId, "second@example.com")),
         ]));
 
-        var locked = await new TicketEmailLock(tickets).GetLockedAddressesAsync(userId, TestContext.Current.CancellationToken);
+        var locked = await new TicketEmailLock(tickets).GetLockedAddressesAsync(userId);
 
         locked.Should().BeEquivalentTo(["buyer@example.com", "attendee@example.com", "second@example.com"]);
+    }
+
+    [HumansFact]
+    public async Task EmailLock_CheckoutOrders_LockNothing()
+    {
+        var userId = Guid.NewGuid();
+        var tickets = Substitute.For<ITicketService>();
+        tickets.GetTicketOrdersAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyList<TicketOrderInfo>>(
+        [
+            Order(userId, "buyer@example.com", Attendee(userId, "holder@example.com")) with { IsCheckout = true },
+        ]));
+
+        var locked = await new TicketEmailLock(tickets).GetLockedAddressesAsync(userId);
+
+        locked.Should().BeEmpty();
     }
 
     private static TicketOrderInfo Order(Guid buyerId, string buyerEmail, params TicketAttendeeInfo[] attendees) => new(
@@ -31,5 +45,5 @@ public sealed class TicketEmailLockTests
         Instant.MinValue, buyerId, true, attendees);
 
     private static TicketAttendeeInfo Attendee(Guid userId, string email) => new(
-        Guid.NewGuid(), "ticket", "Attendee", email, "Full Week", TicketAttendeeStatus.Valid, userId);
+        Guid.NewGuid(), "Attendee", email, "Full Week", TicketAttendeeStatus.Valid, userId);
 }

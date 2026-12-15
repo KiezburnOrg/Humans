@@ -1,9 +1,9 @@
-using Humans.Base.Extensions;
+using Humans.Problems.Contracts;
+using Humans.Permissions.Contracts;
 using System.Globalization;
-using System.Security.Claims;
 using Humans.Base.Authorization;
 using Humans.Base.Hosting;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Base.Interfaces.Caching;
 using Humans.Base.Models.Tables;
@@ -25,13 +25,14 @@ using Humans.Notifications.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using NodaTime;
+using Humans.Workgroups.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Workgroups;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     ISectionAdminNav,
     ISectionAdminTiles,
     ISectionChrome,
@@ -39,15 +40,12 @@ public sealed class Section :
     ISectionMemberDashboard,
     ISectionThingsToDo
 {
-    IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
-    [
-        new("Workgroups", [
-            new("Workgroups", "WorkgroupsAdmin", "Index", null, null,
-                "fa-solid fa-people-group", PolicyNames.BoardOrAdmin)
-        ])
-    ];
+    private static readonly AdminNavItem RegisterLink =
+        AdminLink<WorkgroupsAdminController>("Workgroups", nameof(WorkgroupsAdminController.Index), "fa-solid fa-people-group", PolicyNames.BoardOrAdmin);
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() => [AdminGroup([RegisterLink])];
+
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, WorkgroupsAuditActions>();
         services.AddSingleton<INotificationSourceContributor, WorkgroupsNotificationSources>();
@@ -58,12 +56,18 @@ public sealed class Section :
         services.AddKeyedScoped<IWorkgroupService, WorkgroupService>(CachingWorkgroupService.InnerServiceKey);
         services.AddSingleton<CachingWorkgroupService>();
         services.AddSingleton<IWorkgroupService>(sp => sp.GetRequiredService<CachingWorkgroupService>());
+        services.AddSingleton<IOwnerKind>(sp => sp.GetRequiredService<CachingWorkgroupService>());
+        services.AddSingleton<IPermissionSource>(sp => sp.GetRequiredService<CachingWorkgroupService>());
+        services.AddSingleton<IEntityNameContributor>(sp => sp.GetRequiredService<CachingWorkgroupService>());
 
         // The GDPR and merge fan-outs bind to the decorator: erasure and the merge fold change cached rows.
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<CachingWorkgroupService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<CachingWorkgroupService>());
 
         services.AddSingleton<ICacheStats>(sp => sp.GetRequiredService<CachingWorkgroupService>().RegisterCacheStats);
+
+        services.AddScoped<IProblemsFanout, WorkgroupProblems>();
+        services.AddScoped<INotificationMeterContributor, WorkgroupNotificationMeters>();
 
         services.AddScoped<ICalendarFeedContributor, WorkgroupCalendarContributor>();
         services.AddScoped<IGoogleDriveAccessSource, WorkgroupDriveAccessSource>();
@@ -101,9 +105,11 @@ public sealed class Section :
 
     IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
     [
-        new AdminTile("workgroups.queue", "Workgroups", "fa-solid fa-people-group", QueueAsync,
-            Controller: "WorkgroupsAdmin", Action: "Index",
+        new AdminTile("workgroups.queue", "Workgroups", QueueAsync,
             Policy: PolicyNames.BoardOrAdmin, Weight: 55)
+        {
+            Tools = [RegisterLink with { Label = "View register" }]
+        }
     ];
 
     private static async ValueTask<AdminTileValue?> QueueAsync(IServiceProvider sp, CancellationToken ct)
@@ -119,29 +125,35 @@ public sealed class Section :
         if (pending == 0 && awaiting == 0)
             return null;
 
-        return new AdminTileValue(
-            pending.ToString(CultureInfo.CurrentCulture),
-            Detail: awaiting == 0 ? null : $"{awaiting} awaiting a disposition",
-            Severity: overdue > 0 ? TileSeverity.Warning : TileSeverity.Normal,
-            Summary: $"{pending} working groups waiting on the Secretary");
+        var secondary = pending > 0 && awaiting > 0
+            ? string.Create(CultureInfo.CurrentCulture, $"{awaiting:N0} awaiting a disposition") : null;
+        if (overdue > 0)
+            secondary = secondary is null ? "Overdue" : $"{secondary} (overdue work)";
+        return new AdminTileValue((pending > 0 ? pending : awaiting).ToString("N0", CultureInfo.CurrentCulture),
+            Detail: pending > 0 ? "pending registration" : "awaiting a disposition",
+            Severity: overdue > 0 ? TileSeverity.Warning : TileSeverity.Normal, Secondary: secondary);
     }
 
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
-        [new ChromeComponent(ChromeSlots.GovernanceDashboard, typeof(GovernanceWorkgroupsViewComponent), Weight: 20)];
+    [
+        new(ChromeSlots.GovernanceDashboard, typeof(GovernanceWorkgroupsViewComponent), Weight: 20),
+        new("community-groups", typeof(CommunityWorkgroupsViewComponent), Weight: 20),
+    ];
 
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            WorkgroupRhythmJob.JobId, typeof(WorkgroupRhythmJob), "0 6 * * *");
+            WorkgroupRhythmJob.JobId, typeof(WorkgroupRhythmJob), "0 6 * * *",
+            "Nudges coordinators of workgroups quiet for 30 days, and audits applications waiting 14 days. Never changes a workgroup itself.");
     }
 
     IEnumerable<ChromeComponent> ISectionMemberDashboard.Components() =>
         [new ChromeComponent(ChromeSlots.MemberDashboard, typeof(MyWorkgroupsViewComponent), Weight: 35)];
 
     async ValueTask<IEnumerable<ThingsToDoEntry>> ISectionThingsToDo.EntriesAsync(
-        IServiceProvider services, ClaimsPrincipal user, CancellationToken ct)
+        IServiceProvider services, CancellationToken ct)
     {
-        if (user.GetUserId() is not { } userId)
+        if (services.GetRequiredService<ICurrentUserContext>().UserId is not { } userId)
             return [];
 
         var viewer = await services.GetRequiredService<IUserService>().GetUserInfoAsync(userId, ct);

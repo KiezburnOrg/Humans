@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging;
 using AwesomeAssertions;
 using NSubstitute;
 using Humans.Agent.Services;
-using Humans.Agent.Services.Anthropic;
+using Humans.LLMs.Contracts;
 using Humans.Agent.Services.Preload;
 
 using Humans.Settings.Contracts;
@@ -13,20 +13,20 @@ namespace Humans.Agent.Tests;
 public class AgentToolDispatcherTests
 {
     [HumansFact]
-    public async Task Unknown_tool_name_returns_error_result()
+    public async Task Dispatch_UnknownToolName_ReturnsError()
     {
         var dispatcher = MakeDispatcher();
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", "delete_users", "{}"),
+            new LLMToolCall("t1", "delete_users", "{}"),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Unknown tool");
     }
 
     [HumansFact]
-    public async Task GetAuditHistory_renders_lines_with_viewer_substitution_and_filters_unmapped()
+    public async Task GetAuditHistory_UnmappedEntries_AreFiltered()
     {
         var viewer = Guid.NewGuid();
         var actor = Guid.NewGuid();
@@ -42,9 +42,9 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(stub);
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetAuditHistory, """{"limit":5}"""),
+            new LLMToolCall("t1", AgentToolNames.GetAuditHistory, """{"limit":5}"""),
             userId: viewer,
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().Contain("voluntold You");
@@ -55,21 +55,21 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task GetAuditHistory_empty_history_returns_friendly_message()
+    public async Task GetAuditHistory_EmptyHistory_ReturnsFriendlyMessage()
     {
         var dispatcher = MakeDispatcher(new StubAuditViewer { Events = [] });
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetAuditHistory, "{}"),
+            new LLMToolCall("t1", AgentToolNames.GetAuditHistory, "{}"),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().Be("No audit history for this user.");
     }
 
     [HumansFact]
-    public async Task GetAuditHistory_caps_limit_at_50_and_defaults_to_20()
+    public async Task GetAuditHistory_Limit_IsCappedWithDefault()
     {
         // The dispatcher passes `limit` straight to GetForUserAsync after
         // clamping. We capture the value used.
@@ -78,61 +78,61 @@ public class AgentToolDispatcherTests
 
         // Request 999 → clamps to 50.
         await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetAuditHistory, """{"limit":999}"""),
-            userId: Guid.NewGuid(), TestContext.Current.CancellationToken);
+            new LLMToolCall("t1", AgentToolNames.GetAuditHistory, """{"limit":999}"""),
+            userId: Guid.NewGuid(), CancellationToken.None);
         stub.LastLimit.Should().Be(50);
 
         // Omit limit → defaults to 20.
         await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetAuditHistory, "{}"),
-            userId: Guid.NewGuid(), TestContext.Current.CancellationToken);
+            new LLMToolCall("t1", AgentToolNames.GetAuditHistory, "{}"),
+            userId: Guid.NewGuid(), CancellationToken.None);
         stub.LastLimit.Should().Be(20);
 
         // Request 0 → clamps to 1 (minimum).
         await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetAuditHistory, """{"limit":0}"""),
-            userId: Guid.NewGuid(), TestContext.Current.CancellationToken);
+            new LLMToolCall("t1", AgentToolNames.GetAuditHistory, """{"limit":0}"""),
+            userId: Guid.NewGuid(), CancellationToken.None);
         stub.LastLimit.Should().Be(1);
     }
 
-    private static Humans.AuditLog.Contracts.AuditEvent BuildVoluntoldEvent(Guid actor, Guid subject) =>
+    private static Humans.Audit.Contracts.AuditEntry BuildVoluntoldEvent(Guid actor, Guid subject) =>
         new(
             Id: Guid.NewGuid(),
             OccurredAt: NodaTime.Instant.FromUtc(2026, 4, 30, 17, 0),
-            Action: new AuditLog.Contracts.AuditActionDefinition("ShiftSignupVoluntold", AuditLog.Contracts.AuditKept.Forever, Verb: "voluntold", DescriptionIsTail: true),
+            Action: new Audit.Contracts.AuditActionDefinition("ShiftSignupVoluntold", Audit.Contracts.AuditKept.Forever, Verb: "voluntold", DescriptionIsTail: true),
             ActorUserId: actor,
             ActorDisplayName: "Frank",
-            EntityType: "ShiftSignup",
-            EntityId: Guid.NewGuid(),
-            SubjectUserId: subject,
-            SubjectDisplayName: "Peter",
-            TargetTeamId: null,
-            TargetTeamName: null,
-            TargetTeamSlug: null,
-            RelatedEntityId: subject,
-            RelatedEntityType: "User",
+            SubjectType: "ShiftSignup",
+            SubjectId: Guid.NewGuid(),
+            PersonUserId: subject,
+            PersonDisplayName: "Peter",
+            TeamId: null,
+            TeamName: null,
+            TeamSlug: null,
+            TargetId: subject,
+            TargetType: "User",
             Description: "shift 'Cantina'");
 
-    private static Humans.AuditLog.Contracts.AuditEvent BuildUnmappedEvent() =>
+    private static Humans.Audit.Contracts.AuditEntry BuildUnmappedEvent() =>
         new(
             Id: Guid.NewGuid(),
             OccurredAt: NodaTime.Instant.FromUtc(2026, 4, 30, 17, 0),
-            Action: new AuditLog.Contracts.AuditActionDefinition("AnomalousPermissionDetected", AuditLog.Contracts.AuditKept.Forever),
+            Action: new Audit.Contracts.AuditActionDefinition("AnomalousPermissionDetected", Audit.Contracts.AuditKept.Forever),
             ActorUserId: null,
             ActorDisplayName: null,
-            EntityType: "GoogleResource",
-            EntityId: Guid.NewGuid(),
-            SubjectUserId: null,
-            SubjectDisplayName: null,
-            TargetTeamId: null,
-            TargetTeamName: null,
-            TargetTeamSlug: null,
-            RelatedEntityId: null,
-            RelatedEntityType: null,
+            SubjectType: "GoogleResource",
+            SubjectId: Guid.NewGuid(),
+            PersonUserId: null,
+            PersonDisplayName: null,
+            TeamId: null,
+            TeamName: null,
+            TeamSlug: null,
+            TargetId: null,
+            TargetType: null,
             Description: "anomaly");
 
     [HumansFact]
-    public async Task GetShiftDetails_with_block_id_returns_rota_name_dates_and_day_count()
+    public async Task GetShiftDetails_BlockId_ReturnsBlockDetails()
     {
         var viewer = Guid.NewGuid();
         var blockId = Guid.NewGuid();
@@ -150,10 +150,9 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(shiftView: shiftView, burnSettings: burnSettings);
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetShiftDetails,
+            new LLMToolCall("t1", AgentToolNames.GetShiftDetails,
                 $$"""{"shiftId":"{{blockId}}"}"""),
-            userId: viewer,
-            TestContext.Current.CancellationToken);
+            userId: viewer, CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().Contain("Cantina build");
@@ -164,7 +163,7 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task GetShiftDetails_with_singleton_id_returns_single_date()
+    public async Task GetShiftDetails_SingletonId_ReturnsSingleDate()
     {
         var viewer = Guid.NewGuid();
         var ev = MakeEventSettings();
@@ -181,10 +180,9 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(shiftView: shiftView, burnSettings: burnSettings);
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetShiftDetails,
+            new LLMToolCall("t1", AgentToolNames.GetShiftDetails,
                 $$"""{"shiftId":"{{signup.Id}}"}"""),
-            userId: viewer,
-            TestContext.Current.CancellationToken);
+            userId: viewer, CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().Contain("Setup crew");
@@ -193,7 +191,7 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task GetShiftDetails_with_unknown_id_returns_not_found_error()
+    public async Task GetShiftDetails_UnknownId_ReturnsNotFound()
     {
         var viewer = Guid.NewGuid();
         var ev = MakeEventSettings();
@@ -206,17 +204,16 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(shiftView: shiftView, burnSettings: burnSettings);
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetShiftDetails,
+            new LLMToolCall("t1", AgentToolNames.GetShiftDetails,
                 $$"""{"shiftId":"{{Guid.NewGuid()}}"}"""),
-            userId: viewer,
-            TestContext.Current.CancellationToken);
+            userId: viewer, CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Shift not found");
     }
 
     [HumansFact]
-    public async Task GetShiftDetails_does_not_leak_other_users_shifts()
+    public async Task GetShiftDetails_OtherUsersShift_IsNotLeaked()
     {
         // Lookup uses the viewer's own GetByUserAsync return — a foreign user's
         // signup id will not appear in that list, so we get a "not found"
@@ -234,23 +231,22 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(shiftView: shiftView, burnSettings: burnSettings);
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetShiftDetails,
+            new LLMToolCall("t1", AgentToolNames.GetShiftDetails,
                 $$"""{"shiftId":"{{foreignBlockId}}"}"""),
-            userId: viewer,
-            TestContext.Current.CancellationToken);
+            userId: viewer, CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Shift not found");
     }
 
     [HumansFact]
-    public async Task GetShiftDetails_with_invalid_guid_returns_validation_error()
+    public async Task GetShiftDetails_InvalidGuid_ReturnsValidationError()
     {
         var dispatcher = MakeDispatcher();
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.GetShiftDetails, """{"shiftId":"not-a-guid"}"""),
+            new LLMToolCall("t1", AgentToolNames.GetShiftDetails, """{"shiftId":"not-a-guid"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("must be a valid GUID");
     }
@@ -310,10 +306,9 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.Handoff,
+            new LLMToolCall("t1", AgentToolNames.Handoff,
                 """{"title":"Calendar feature","category":"Feature","description":"User asked about calendar; not implemented yet."}"""),
-            userId: Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            TestContext.Current.CancellationToken);
+            userId: Guid.Parse("22222222-2222-2222-2222-222222222222"), CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().Contain("Proposal queued");
@@ -331,10 +326,9 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(logger: logger);
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.Handoff,
+            new LLMToolCall("t1", AgentToolNames.Handoff,
                 arguments),
-            userId: Guid.Parse("22222222-2222-2222-2222-222222222222"),
-            TestContext.Current.CancellationToken);
+            userId: Guid.Parse("22222222-2222-2222-2222-222222222222"), CancellationToken.None);
 
         result.IsError.Should().BeTrue(
             "the model must learn the proposal failed so it can retry, not be told it was queued");
@@ -345,14 +339,14 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task FetchCommunityFaq_returns_wrapped_body_for_known_topic()
+    public async Task FetchCommunityFaq_KnownTopic_ReturnsWrappedBody()
     {
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchCommunityFaq, """{"topic":"FAQ-general"}"""),
+            new LLMToolCall("t1", AgentToolNames.FetchCommunityFaq, """{"topic":"FAQ-general"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().StartWith("SOURCE: community Discord FAQ");
@@ -360,14 +354,14 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task FetchCommunityFaq_returns_error_for_unknown_topic()
+    public async Task FetchCommunityFaq_UnknownTopic_ReturnsError()
     {
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchCommunityFaq, """{"topic":"nope"}"""),
+            new LLMToolCall("t1", AgentToolNames.FetchCommunityFaq, """{"topic":"nope"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Unknown community FAQ topic");
@@ -384,9 +378,9 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchSectionDoc, """{"section":"NotASection"}"""),
+            new LLMToolCall("t1", AgentToolNames.FetchSectionDoc, """{"section":"NotASection"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Unknown section: NotASection");
@@ -394,28 +388,28 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task FetchCommunityFaq_miss_lists_the_valid_topics()
+    public async Task FetchCommunityFaq_Miss_ListsValidTopics()
     {
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchCommunityFaq, """{"topic":"nope"}"""),
+            new LLMToolCall("t1", AgentToolNames.FetchCommunityFaq, """{"topic":"nope"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Valid keys are: FAQ-general");
     }
 
     [HumansFact]
-    public async Task FetchFeatureSpec_miss_lists_the_valid_stems()
+    public async Task FetchFeatureSpec_Miss_ListsValidStems()
     {
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchFeatureSpec, """{"name":"no-such-spec"}"""),
+            new LLMToolCall("t1", AgentToolNames.FetchFeatureSpec, """{"name":"no-such-spec"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Feature spec not found: no-such-spec");
@@ -432,15 +426,14 @@ public class AgentToolDispatcherTests
     [InlineData("Events-feature")]
     [InlineData("gate-admissions")]
     [InlineData("gdpr-export")]
-    public async Task FetchFeatureSpec_resolves_a_stem_to_its_own_section_folder(string stem)
+    public async Task FetchFeatureSpec_Stem_ResolvesToSectionFolder(string stem)
     {
         var dispatcher = MakeDispatcher();
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchFeatureSpec,
+            new LLMToolCall("t1", AgentToolNames.FetchFeatureSpec,
                 $$"""{"name":"{{stem}}"}"""),
-            userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            userId: Guid.NewGuid(), CancellationToken.None);
 
         result.IsError.Should().BeFalse();
         result.Content.Should().Contain($"# {stem}");
@@ -451,14 +444,14 @@ public class AgentToolDispatcherTests
     /// message rather than telling the model an empty set is what it may ask for.
     /// </summary>
     [HumansFact]
-    public async Task FetchFeatureSpec_miss_omits_the_key_list_when_the_folder_cannot_be_listed()
+    public async Task FetchFeatureSpec_MissFolderUnlistable_OmitsKeyList()
     {
         var dispatcher = MakeDispatcher(source: new UnlistableGuideSource());
 
         var result = await dispatcher.DispatchAsync(
-            new AnthropicToolCall("t1", AgentToolNames.FetchFeatureSpec, """{"name":"no-such-spec"}"""),
+            new LLMToolCall("t1", AgentToolNames.FetchFeatureSpec, """{"name":"no-such-spec"}"""),
             userId: Guid.NewGuid(),
-            TestContext.Current.CancellationToken);
+            CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Be("Feature spec not found: no-such-spec.");
@@ -486,13 +479,13 @@ public class AgentToolDispatcherTests
     [InlineData(AgentToolNames.FetchCommunityFaq, "{\"topic\":{}}")]
     [InlineData(AgentToolNames.GetShiftDetails, "{\"shiftId\":true}")]
     [InlineData(AgentToolNames.GetAuditHistory, "null")]
-    public async Task Malformed_tool_argument_types_return_an_error_without_reading_audit(string tool, string arguments)
+    public async Task Dispatch_MalformedArgumentTypes_ReturnsError(string tool, string arguments)
     {
         var audit = new StubAuditViewer();
         var dispatcher = MakeDispatcher(auditViewer: audit);
 
-        var result = await dispatcher.DispatchAsync(new AnthropicToolCall("t1", tool, arguments),
-            Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await dispatcher.DispatchAsync(new LLMToolCall("t1", tool, arguments),
+            Guid.NewGuid(), CancellationToken.None);
 
         result.IsError.Should().BeTrue();
         result.Content.Should().Contain("Malformed tool arguments");
@@ -500,22 +493,22 @@ public class AgentToolDispatcherTests
     }
 
     [HumansFact]
-    public async Task GetAuditHistory_dependency_invalid_operation_is_not_a_malformed_argument()
+    public async Task GetAuditHistory_DependencyThrows_IsNotArgumentError()
     {
-        var audit = Substitute.For<Humans.AuditLog.Contracts.IAuditViewerService>();
-        audit.GetForUserAsync(Arg.Any<Guid>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<IReadOnlyList<Humans.AuditLog.Contracts.AuditEvent>>(
+        var audit = Substitute.For<Humans.Audit.Contracts.IAuditViewerService>();
+        audit.GetForUserAsync(Arg.Any<Guid>(), Arg.Any<int>(), ct: Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<IReadOnlyList<Humans.Audit.Contracts.AuditEntry>>(
                 new InvalidOperationException("Dependency unavailable")));
         var dispatcher = MakeDispatcher(auditViewer: audit);
 
-        var act = () => dispatcher.DispatchAsync(new AnthropicToolCall("t1", AgentToolNames.GetAuditHistory, "{}"),
-            Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var act = () => dispatcher.DispatchAsync(new LLMToolCall("t1", AgentToolNames.GetAuditHistory, "{}"),
+            Guid.NewGuid(), CancellationToken.None);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("Dependency unavailable");
     }
 
     [HumansFact]
-    public async Task GetShiftDetails_dependency_json_failure_is_not_a_malformed_argument()
+    public async Task GetShiftDetails_DependencyJsonFailure_IsNotArgumentError()
     {
         var settings = Substitute.For<ISettingsService>();
         var failure = new System.Text.Json.JsonException("Stored event settings could not be decoded");
@@ -524,15 +517,15 @@ public class AgentToolDispatcherTests
         var dispatcher = MakeDispatcher(burnSettings: settings, logger: logger);
         var arguments = System.Text.Json.JsonSerializer.Serialize(new { shiftId = Guid.NewGuid() });
 
-        var act = () => dispatcher.DispatchAsync(new AnthropicToolCall("t1", AgentToolNames.GetShiftDetails, arguments),
-            Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var act = () => dispatcher.DispatchAsync(new LLMToolCall("t1", AgentToolNames.GetShiftDetails, arguments),
+            Guid.NewGuid(), CancellationToken.None);
 
         (await act.Should().ThrowAsync<System.Text.Json.JsonException>()).Which.Should().BeSameAs(failure);
         logger.ReceivedCalls().Should().BeEmpty();
     }
 
     private static AgentToolDispatcher MakeDispatcher(
-        Humans.AuditLog.Contracts.IAuditViewerService? auditViewer = null,
+        Humans.Audit.Contracts.IAuditViewerService? auditViewer = null,
         IShiftView? shiftView = null,
         ISettingsService? burnSettings = null,
         Base.Interfaces.IGuideContentSource? source = null,
@@ -610,26 +603,26 @@ public class AgentToolDispatcherTests
         Guid userId, IReadOnlyList<ShiftSignupSummary> signups)
     {
         var view = Substitute.For<IShiftView>();
-        var record = ShiftFixtures.UserSummary(userId, signups);
+        var record = ShiftFixtures.UserSummary(signups);
         view.GetUserAsync(userId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<ShiftUserSummary>(record));
         return view;
     }
 
-    private sealed class StubAuditViewer : Humans.AuditLog.Contracts.IAuditViewerService
+    private sealed class StubAuditViewer : Humans.Audit.Contracts.IAuditViewerService
     {
-        public IReadOnlyList<Humans.AuditLog.Contracts.AuditEvent> Events { get; init; } =
+        public IReadOnlyList<Humans.Audit.Contracts.AuditEntry> Events { get; init; } =
             [];
 
         /// <summary>Captures the limit value passed to <see cref="GetForUserAsync"/> for clamp-behaviour assertions.</summary>
         public int? LastLimit { get; private set; }
 
-        public Task<IReadOnlyList<Humans.AuditLog.Contracts.AuditEvent>> GetForUserAsync(Guid userId, int count, CancellationToken ct = default)
+        public Task<IReadOnlyList<Humans.Audit.Contracts.AuditEntry>> GetForUserAsync(Guid userId, int count, IReadOnlyList<string>? actions = null, CancellationToken ct = default)
         {
             LastLimit = count;
             return Task.FromResult(Events);
         }
-        public Task<IReadOnlyList<Humans.AuditLog.Contracts.AuditEvent>> GetFilteredAsync(string? entityType, Guid? entityId, Guid? userId, IReadOnlyList<string>? actions, int limit, bool includeRelated = false, CancellationToken ct = default) => Task.FromResult(Events);
+        public Task<IReadOnlyList<Humans.Audit.Contracts.AuditEntry>> GetFilteredAsync(string? subjectType, Guid? subjectId, Guid? userId, IReadOnlyList<string>? actions, int limit, bool includeRelated = false, CancellationToken ct = default) => Task.FromResult(Events);
     }
 
 }

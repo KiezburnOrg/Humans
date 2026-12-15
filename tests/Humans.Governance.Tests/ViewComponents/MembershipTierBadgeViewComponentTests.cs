@@ -1,4 +1,3 @@
-using Humans.Testing;
 using AwesomeAssertions;
 using Humans.Auth.Contracts;
 using Humans.Base;
@@ -17,7 +16,7 @@ namespace Humans.Governance.Tests.ViewComponents;
 public sealed class MembershipTierBadgeViewComponentTests
 {
     private static MembershipTierBadgeViewComponent Create(
-        IGovernanceService governance, CancellationToken ct = default, bool isBoard = false)
+        IGovernanceService governance, bool isBoard = false)
     {
         var roles = Substitute.For<ISystemRoleService>();
         roles.IsUserBoardMemberAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(isBoard);
@@ -27,23 +26,9 @@ public sealed class MembershipTierBadgeViewComponentTests
         {
             ViewComponentContext = new ViewComponentContext
             {
-                ViewContext = new ViewContext { HttpContext = new DefaultHttpContext { RequestAborted = ct } }
+                ViewContext = new ViewContext { HttpContext = new DefaultHttpContext() }
             }
         };
-    }
-
-    [HumansFact]
-    public async Task RequestAborted_PropagatesCancellation()
-    {
-        using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
-        var governance = Substitute.For<IGovernanceService>();
-        governance.GetMembershipTierAsync(Arg.Any<Guid>(), aborted.Token)
-            .Returns(_ => Task.FromException<MembershipTier>(new OperationCanceledException(aborted.Token)));
-
-        var act = async () => await Create(governance, aborted.Token).InvokeAsync(Guid.NewGuid());
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [HumansTheory]

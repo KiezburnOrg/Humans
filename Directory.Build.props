@@ -30,18 +30,11 @@
           service entry point per issue #691. Kept visible as warnings (not
           hidden via NoWarn in production projects) so new render-path
           violations stay surfaced.
-        - HUM0031: controller business-logic thresholds. Error by default; a
-          grandfathered offender method carries [Grandfathered("HUM0031", ...)]
-          to downgrade to warning. A new breach (no [Grandfathered]) fires
-          Error. The thresholds are hardcoded in ControllerBusinessLogicAnalyzer
-          and FIXED at 40/15 (Peter, 2026-10-21): a backstop, never ratcheted.
-          Whether a controller carries business logic is judged by intent in
-          section-doctor's regular runs, not by these numbers.
-          peterdrier/Humans#1156 cleared all 15 grandfathers, so this entry is
-          inert; it stays so a grandfather (ordinary debt) never breaks the
-          build. Permanent.
+        - SLOP*: Chaff slop rules. Existing hits are debt (debt-sweep themes and
+          section doctors), verified one by one since Chaff is new; warnings keep
+          the build green meanwhile.
     -->
-    <WarningsNotAsErrors>$(WarningsNotAsErrors);HUM0010;HUM0011;HUM0031;HUM_USER_DISPLAYNAME</WarningsNotAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);HUM0010;HUM0011;HUM_USER_DISPLAYNAME;SLOP0001;SLOP0002;SLOP0003;SLOP0004;SLOP0005;SLOP0006;SLOP0007;SLOP0008;SLOP0009;SLOP0010;SLOP0011;SLOP0012</WarningsNotAsErrors>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
@@ -105,6 +98,9 @@
 
   <!-- Analyzers -->
   <ItemGroup>
+    <!-- [UsedImplicitly] and friends for code only reflection or serialization reaches; compile-time only. -->
+    <PackageReference Include="JetBrains.Annotations" PrivateAssets="all" />
+
     <PackageReference Include="Roslynator.Analyzers">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -114,6 +110,12 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+
+    <!-- [CultureInsensitiveType] for MA0011/MA0076; compile-time only. -->
+    <PackageReference Include="Meziantou.Analyzer.Annotations" PrivateAssets="all" />
+    <Compile Include="$(MSBuildThisFileDirectory)CultureInsensitiveTypes.cs" Link="CultureInsensitiveTypes.cs" />
+
+    <PackageReference Include="Chaff" PrivateAssets="all" />
 
     <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers">
       <PrivateAssets>all</PrivateAssets>
@@ -125,6 +127,12 @@
        The list only shrinks: a stale line is HUM0044. -->
   <ItemGroup Condition="Exists('$(MSBuildProjectDirectory)/NameBaseline.txt')">
     <AdditionalFiles Include="$(MSBuildProjectDirectory)/NameBaseline.txt" />
+  </ItemGroup>
+
+  <!-- Code not yet moved to the caller context (HUM0049-HUM0051, HUM0054), one "HUMxxxx key" per line.
+       The list only shrinks: a stale line is HUM0053. -->
+  <ItemGroup Condition="Exists('$(MSBuildProjectDirectory)/CallerBaseline.txt')">
+    <AdditionalFiles Include="$(MSBuildProjectDirectory)/CallerBaseline.txt" />
   </ItemGroup>
 
 </Project>

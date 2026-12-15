@@ -20,14 +20,15 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Events.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Events;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     IUserPart,
     ICampPart,
     ISectionRoles,
@@ -52,7 +53,7 @@ public sealed class Section :
 
     IEnumerable<CampPart> ICampPart.Parts() => [new(typeof(EventsCardViewComponent))];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         EnumBadgeMap.Register(new Dictionary<Enum, string>
         {
@@ -77,6 +78,7 @@ public sealed class Section :
         services.AddSingleton<IEventRepository, EventRepository>();
 
         services.AddScoped<EventsEmails>();
+        services.AddScoped<EventsCaller>();
         services.AddScoped<IEmailPreviewContributor, EventsEmailPreviews>();
 
         services.AddKeyedScoped<IEventManagement, EventService>(CachingEventService.InnerServiceKey);
@@ -107,15 +109,23 @@ public sealed class Section :
         services.AddHostedService(sp => sp.GetRequiredService<CachingEventService>());
     }
 
+    private static bool GuideEnabled(IServiceProvider services) =>
+        services.GetRequiredService<IConfiguration>().GetValue<bool>("Features:Events");
+
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Events", [
-            new("Dashboard",  "EventsDashboard",  "Index",      null, null, "fa-solid fa-chart-line",    EventsPolicies.Read),
-            new("Moderation", "EventsModeration", "Index",      null, null, "fa-solid fa-gavel",         EventsPolicies.Read),
-            new("Categories", "EventsAdmin",      "Categories", null, null, "fa-solid fa-tags",          EventsPolicies.Read),
-            new("Venues",     "EventsAdmin",      "Venues",     null, null, "fa-solid fa-location-dot",  EventsPolicies.Read),
-            new("Export",     "EventsExport",     "Index",      null, null, "fa-solid fa-file-export",   EventsPolicies.Read)
-        ], LabelKey: "Nav_Events")
+        AdminGroup([
+            AdminLink<EventsDashboardController>("Dashboard", nameof(EventsDashboardController.Index), "fa-solid fa-chart-line", EventsPolicies.Read)
+                with { IsEnabled = GuideEnabled },
+            AdminLink<EventsModerationController>("Moderation", nameof(EventsModerationController.Index), "fa-solid fa-gavel", EventsPolicies.Read)
+                with { IsEnabled = GuideEnabled },
+            AdminLink<EventsAdminController>("Categories", nameof(EventsAdminController.Categories), "fa-solid fa-tags", EventsPolicies.Read)
+                with { IsEnabled = GuideEnabled },
+            AdminLink<EventsAdminController>("Venues", nameof(EventsAdminController.Venues), "fa-solid fa-location-dot", EventsPolicies.Read)
+                with { IsEnabled = GuideEnabled },
+            AdminLink<EventsExportController>("Export", nameof(EventsExportController.Index), "fa-solid fa-file-export", EventsPolicies.Read)
+                with { IsEnabled = GuideEnabled }
+        ]) with { LabelKey = "Nav_Events" }
     ];
 
     IEnumerable<MemberNavItem> ISectionNav.Items() =>
@@ -124,7 +134,7 @@ public sealed class Section :
             "Nav_Events",
             Policy: PolicyNames.AppAccess,
             Weight: 50,
-            Visible: (sp, _) => sp.GetRequiredService<IConfiguration>().GetValue<bool>("Features:Events"),
+            Visible: (sp, _) => GuideEnabled(sp),
             Children:
             [
                 new("Nav_Events_Browse", Controller: "Events", Action: "Browse"),
@@ -160,7 +170,7 @@ public sealed class Section :
         new("Event",
             sp => sp.GetRequiredService<IStringLocalizer<EventsResource>>()["Events_Search_Category"].Value,
             "fa-solid fa-calendar-day", typeof(EventsSearchResultViewComponent), SearchEventsAsync, Weight: 40,
-            IsEnabled: sp => sp.GetRequiredService<IConfiguration>().GetValue<bool>("Features:Events")),
+            IsEnabled: GuideEnabled),
     ];
 
     private static async Task<IReadOnlyList<SearchHit>> SearchEventsAsync(

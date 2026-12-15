@@ -1,3 +1,5 @@
+using Humans.Audit.Contracts;
+using Microsoft.Extensions.DependencyInjection;
 using AwesomeAssertions;
 using Humans.Holded.Contracts;
 using Humans.Holded.Services;
@@ -12,7 +14,7 @@ namespace Humans.Holded.Tests.Services;
 /// <summary>
 /// The nightly Holded sync must no-op when no API key is configured (PR-preview / local dev),
 /// and run the purchase-document sync and the ledger sweep when a key is present.
-/// A sweep the gate refuses is reported, never silent. The Hangfire target
+/// A sweep the gate refuses is reported, never silent. The Cron job
 /// <c>HoldedSyncJob</c> is a shim over this — see <see cref="IHoldedNightlySync"/>.
 /// </summary>
 public class HoldedNightlySyncTests
@@ -20,9 +22,10 @@ public class HoldedNightlySyncTests
     private static HoldedNightlySync MakeSync(
         IHoldedService holded,
         string apiKey,
-        ILogger<HoldedNightlySync>? logger = null) =>
+        ILogger<HoldedNightlySync>? logger = null,
+        IAuditLogService? audit = null) =>
         new(holded, Options.Create(new HoldedClientOptions { ApiKey = apiKey }),
-            logger ?? NullLogger<HoldedNightlySync>.Instance);
+            logger ?? NullLogger<HoldedNightlySync>.Instance, audit ?? Substitute.For<IAuditLogService>());
 
     public enum Phase { Documents, Contacts, Ledger }
 
@@ -30,7 +33,7 @@ public class HoldedNightlySyncTests
     [Xunit.InlineData(Phase.Documents, Phase.Contacts)]
     [Xunit.InlineData(Phase.Documents, Phase.Ledger)]
     [Xunit.InlineData(Phase.Contacts, Phase.Ledger)]
-    public async Task Shutdown_preserves_earlier_failures(Phase failedPhase, Phase canceledPhase)
+    public async Task RunAsync_ShutdownAfterFailure_KeepsFailure(Phase failedPhase, Phase canceledPhase)
     {
         using var shutdown = new CancellationTokenSource();
         var holded = Substitute.For<IHoldedService>();
@@ -60,7 +63,7 @@ public class HoldedNightlySyncTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Independent_phase_failures_are_reported_together(bool ledgerFails)
+    public async Task RunAsync_TwoPhasesFail_ReportsBoth(bool ledgerFails)
     {
         var holded = Substitute.For<IHoldedService>();
         var docs = new IOException("Documents failed");
@@ -71,17 +74,17 @@ public class HoldedNightlySyncTests
         holded.SyncLedgerAsync(false, Arg.Any<CancellationToken>())
             .Returns(_ => ledgerFails ? Task.FromException<bool>(ledger) : Task.FromResult(true));
 
-        var action = () => MakeSync(holded, "k").RunAsync(Xunit.TestContext.Current.CancellationToken);
+        var action = () => MakeSync(holded, "k").RunAsync();
         var error = await action.Should().ThrowAsync<AggregateException>();
         error.Which.InnerExceptions.Should().Equal(ledgerFails ? [docs, contacts, ledger] : [docs, contacts]);
-        await holded.Received(1).SyncLedgerAsync(false, Xunit.TestContext.Current.CancellationToken);
+        await holded.Received(1).SyncLedgerAsync();
     }
 
     [HumansTheory]
     [Xunit.InlineData(Phase.Documents)]
     [Xunit.InlineData(Phase.Contacts)]
     [Xunit.InlineData(Phase.Ledger)]
-    public async Task Shutdown_without_an_earlier_failure_preserves_cancellation(Phase canceledPhase)
+    public async Task RunAsync_ShutdownNoFailure_KeepsCancellation(Phase canceledPhase)
     {
         using var shutdown = new CancellationTokenSource();
         var holded = Substitute.For<IHoldedService>();
@@ -103,7 +106,7 @@ public class HoldedNightlySyncTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Shutdown_between_phases_stops_before_the_next_attempt(bool alreadyCanceled)
+    public async Task RunAsync_ShutdownBetweenPhases_StopsThere(bool alreadyCanceled)
     {
         using var shutdown = new CancellationTokenSource();
         var holded = Substitute.For<IHoldedService>();
@@ -135,7 +138,7 @@ public class HoldedNightlySyncTests
         var logger = new CapturingLogger<HoldedNightlySync>();
         var sync = MakeSync(holded, apiKey: "", logger);
 
-        await sync.RunAsync(Xunit.TestContext.Current.CancellationToken);
+        await sync.RunAsync();
 
         await holded.DidNotReceive().SyncPurchaseDocumentsAsync(Arg.Any<CancellationToken>());
         await holded.DidNotReceive().SyncLedgerAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>());
@@ -149,24 +152,55 @@ public class HoldedNightlySyncTests
         var holded = Substitute.For<IHoldedService>();
         var sync = MakeSync(holded, apiKey: "k");
 
-        await sync.RunAsync(Xunit.TestContext.Current.CancellationToken);
+        await sync.RunAsync();
 
         await holded.Received(1).SyncPurchaseDocumentsAsync(Arg.Any<CancellationToken>());
         await holded.Received(1).SyncLedgerAsync(false, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task RunAsync_FailedDocumentSync_StillSweepsTheLedger_ThenFails()
+    public async Task RunAsync_DocumentSyncFails_StillSweepsLedger()
     {
         var holded = Substitute.For<IHoldedService>();
         holded.SyncPurchaseDocumentsAsync(Arg.Any<CancellationToken>())
             .ThrowsAsync(new HoldedTransientException("holded down"));
         holded.SyncLedgerAsync(false, Arg.Any<CancellationToken>()).Returns(true);
 
-        var run = () => MakeSync(holded, apiKey: "k").RunAsync(Xunit.TestContext.Current.CancellationToken);
+        var run = () => MakeSync(holded, apiKey: "k").RunAsync();
 
         await run.Should().ThrowAsync<HoldedTransientException>();
         await holded.Received(1).SyncLedgerAsync(false, Arg.Any<CancellationToken>());
+    }
+
+    [HumansFact]
+    public async Task RunAsync_SkippedPhases_RecordsAuditHistory()
+    {
+        var holded = Substitute.For<IHoldedService>();
+        holded.SyncPurchaseDocumentsAsync(Arg.Any<CancellationToken>()).Returns(false);
+        holded.SyncContactsAsync(Arg.Any<CancellationToken>()).Returns(false);
+        holded.SyncLedgerAsync(false, Arg.Any<CancellationToken>()).Returns(false);
+        var audit = Substitute.For<IAuditLogService>();
+        using var services = new ServiceCollection()
+            .AddSingleton(holded)
+            .AddSingleton(audit)
+            .AddSingleton(Options.Create(new HoldedClientOptions { ApiKey = "k" }))
+            .AddSingleton<ILogger<HoldedNightlySync>>(NullLogger<HoldedNightlySync>.Instance)
+            .BuildServiceProvider();
+        var sync = ActivatorUtilities.CreateInstance<HoldedNightlySync>(services);
+
+        await sync.RunAsync(Xunit.TestContext.Current.CancellationToken);
+
+        var rows = audit.ReceivedCalls().Select(call => call.GetArguments()).ToList();
+        rows.Select(row => row[3]).Should().Equal(
+            "Nightly Holded purchase-document sync skipped because another sync was already running.",
+            "Nightly Holded contact sync skipped because another sync was already running.",
+            "Nightly Holded ledger sweep skipped because another sync was already running.");
+        rows.Should().AllSatisfy(row =>
+        {
+            ((AuditActionDefinition)row[0]!).Name.Should().Be("HoldedNightlySyncSkipped");
+            row[1].Should().Be("HoldedSync");
+            row[4].Should().Be("Holded nightly sync");
+        });
     }
 
     [HumansFact]
@@ -179,7 +213,7 @@ public class HoldedNightlySyncTests
         var logger = new CapturingLogger<HoldedNightlySync>();
         var sync = MakeSync(holded, apiKey: "k", logger);
 
-        await sync.RunAsync(Xunit.TestContext.Current.CancellationToken);
+        await sync.RunAsync();
 
         logger.Entries.Should().ContainSingle(e =>
             e.Level == LogLevel.Warning && e.Message.Contains("already running"));
@@ -193,10 +227,12 @@ public class HoldedNightlySyncTests
         holded.SyncContactsAsync(Arg.Any<CancellationToken>()).Returns(true);
         holded.SyncLedgerAsync(false, Arg.Any<CancellationToken>()).Returns(true);
         var logger = new CapturingLogger<HoldedNightlySync>();
-        var sync = MakeSync(holded, apiKey: "k", logger);
+        var audit = Substitute.For<IAuditLogService>();
+        var sync = MakeSync(holded, apiKey: "k", logger, audit);
 
-        await sync.RunAsync(Xunit.TestContext.Current.CancellationToken);
+        await sync.RunAsync();
 
         logger.Entries.Should().BeEmpty();
+        audit.ReceivedCalls().Should().BeEmpty();
     }
 }

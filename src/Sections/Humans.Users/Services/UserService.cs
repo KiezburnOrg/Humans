@@ -1,4 +1,5 @@
-using Humans.AuditLog.Contracts;
+using System.Globalization;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
 using Humans.Onboarding.Contracts;
@@ -20,6 +21,9 @@ internal sealed class UserService(
     ILogger<UserService> logger,
     IAuditLogService audit) : IUserManagement, IUserDataContributor
 {
+    /// <summary>The account's state has no edge to the one asked for.</summary>
+    internal const string TransitionRefused = "TransitionRefused";
+
     /// <summary>
     /// Only <c>CachingUserService</c> sees the whole graph, so here raw and redirecting reads are
     /// the same; the redirect is tested through the decorator.
@@ -39,15 +43,38 @@ internal sealed class UserService(
             "it indicates a DI registration mistake — IUserManagement should resolve " +
             "to CachingUserService.");
 
-    public async Task<ExpiredDeletionAnonymizationResult?> ApplyExpiredDeletionAnonymizationAsync(
+    public async Task<bool> ApplyExpiredDeletionAnonymizationAsync(
         Guid userId, CancellationToken ct = default)
     {
         // Own data only; the cross-section cascade is IAccountDeletionService's.
-        if (await repo.GetByIdAsync(userId, ct) is null)
-            return null;
+        var user = await repo.GetByIdAsync(userId, ct);
+        if (user is null)
+            return false;
 
-        await repo.RemoveUserEmailsAsync(userId, ct);
+        await repo.EraseUserEmailsAsync(userId, await ErasedFingerprintsAsync(user, ct),
+            clock.GetCurrentInstant().InUtc().Date, ct);
         return await repo.ApplyExpiredDeletionAnonymizationAsync(userId, ct);
+    }
+
+    /// <summary>
+    /// Verified addresses and the legacy <c>users.Email</c>, which provisioning still matches on. Unverified rows
+    /// stay out (anyone can type someone else's address), and so do fake accounts, whose demo addresses come back.
+    /// </summary>
+    private async Task<IReadOnlyCollection<byte[]>> ErasedFingerprintsAsync(User user, CancellationToken ct)
+    {
+        if (user.MarkedFakeAt is not null)
+            return [];
+
+        var addresses = (await repo.GetUserEmailsByUserIdAsync(user.Id, ct))
+            .Where(e => e.IsVerified)
+            .Select(e => e.Email)
+            .Append(user.IdentityEmailColumn);
+        return addresses
+            .Where(ErasedAddressFingerprint.IsRecordable)
+            .Select(a => ErasedAddressFingerprint.Normalize(a!))
+            .Distinct(StringComparer.Ordinal)
+            .Select(ErasedAddressFingerprint.Compute)
+            .ToList();
     }
 
     public Task<IReadOnlyList<Guid>> GetAccountsDueForAnonymizationAsync(
@@ -59,17 +86,18 @@ internal sealed class UserService(
         await repo.SetPreferredLanguageAsync(userId, preferredLanguage, ct);
     }
 
+    public async Task SetHighContrastAsync(Guid userId, bool? highContrast, CancellationToken ct = default)
+    {
+        await repo.SetHighContrastAsync(userId, highContrast, ct);
+    }
+
     public async Task RecordSignInAsync(Guid userId, CancellationToken ct = default)
     {
         try
         {
             await repo.SetLastSignInAsync(userId, clock.GetCurrentInstant(), ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Failed to record login for user {UserId}; sign-in continues", userId);
         }
@@ -96,8 +124,9 @@ internal sealed class UserService(
             return new OnboardingResult(false, "NotFound");
 
         // users.State alone: the reason goes to the audit log and the notification, not the row.
-        await repo.SetSuspensionAsync(userId, suspended, adminSuspension, ct);
-        return new OnboardingResult(true);
+        return await repo.SetSuspensionAsync(userId, suspended, adminSuspension, ct)
+            ? new OnboardingResult(true)
+            : new OnboardingResult(false, TransitionRefused);
     }
 
     public async Task<OnboardingResult> SetRejectedAsync(Guid userId, CancellationToken ct = default)
@@ -106,8 +135,9 @@ internal sealed class UserService(
             return new OnboardingResult(false, "NotFound");
 
         // users.State alone: the reason, time and reviewer are Consent's review.
-        await repo.SetRejectedAsync(userId, ct);
-        return new OnboardingResult(true);
+        return await repo.SetRejectedAsync(userId, ct)
+            ? new OnboardingResult(true)
+            : new OnboardingResult(false, TransitionRefused);
     }
 
     internal async Task<UserProfileAnonymizeResult> AnonymizeProfileForDeletionAsync(
@@ -129,9 +159,9 @@ internal sealed class UserService(
     {
         var user = await repo.GetByIdAsync(userId, ct)
             ?? throw new InvalidOperationException("User not found.");
-        if (UserStateEvaluator.IsTombstone(user))
+        if (UserStateTransitions.IsTombstone(user))
             throw new InvalidOperationException(
-                $"Cannot reconcile email addresses for a {(UserStateEvaluator.IsMergeTombstone(user) ? "merged" : "deleted")} account.");
+                $"Cannot reconcile email addresses for a {(user.State == UserState.Merged ? "merged" : "deleted")} account.");
 
         await repo.ApplyUserEmailReconcilePlanAsync(
             rowToDelete: command.RowToDelete,
@@ -156,7 +186,10 @@ internal sealed class UserService(
             [Profile] = null,
             [MergedProfiles] = null,
             [ContactFields] = null,
-            [UserEmails] = null,
+            [UserEmails] =
+                "Erased. A one-way fingerprint of each confirmed address and the day it was erased stay on the " +
+                "erased list, with no link to the account, so imports and sign-ups never bring the person back " +
+                "(legitimate interest, Art. 6(1)(f)). An Admin removes one on request.",
             [VolunteerHistory] = null,
             [Languages] = null
         };
@@ -181,12 +214,10 @@ internal sealed class UserService(
         await ApplyExpiredDeletionAnonymizationAsync(userId, ct);
     }
 
-    public async Task<bool> AnonymizeForMergeAsync(
+    public Task<bool> AnonymizeForMergeAsync(
         Guid sourceUserId, Guid targetUserId, Instant now,
-        CancellationToken ct = default)
-    {
-        return await repo.AnonymizeForMergeAsync(sourceUserId, targetUserId, now, ct);
-    }
+        CancellationToken ct = default) =>
+        repo.AnonymizeForMergeAsync(sourceUserId, targetUserId, now, ct);
 
     public async Task ReassignAsync(Guid mergedFromUserId, Guid mergedToUserId, Guid actorUserId, Instant now,
         CancellationToken ct)
@@ -332,6 +363,7 @@ internal sealed class UserService(
             Email = effectiveEmail,
             user.DisplayName,
             user.PreferredLanguage,
+            user.HighContrast,
             ContactSource = user.ContactSource?.ToString(),
             State = user.State.ToString(),
             DeletionRequestedAt = user.DeletionRequestedAt.ToIso8601(),
@@ -436,7 +468,7 @@ internal sealed class UserService(
             FirstName = user.FirstName ?? string.Empty,
             LastName = user.LastName ?? string.Empty,
             Birthday = profile.DateOfBirth is not null
-                ? $"{profile.DateOfBirth.Value.Month:D2}-{profile.DateOfBirth.Value.Day:D2}"
+                ? string.Create(CultureInfo.InvariantCulture, $"{profile.DateOfBirth.Value.Month:D2}-{profile.DateOfBirth.Value.Day:D2}")
                 : null,
             profile.City,
             profile.CountryCode,
@@ -458,6 +490,12 @@ internal sealed class UserService(
             UpdatedAt = profile.UpdatedAt.ToIso8601()
         };
 
+    /// <summary>The address belongs to an erased account; only an Admin can take it off the list.</summary>
+    internal const string ErasedErrorKey = "Users_Email_Erased";
+
+    private async Task<bool> IsErasedAsync(string email, CancellationToken ct) =>
+        await repo.GetErasedOnAsync(ErasedAddressFingerprint.Compute(email), ct) is not null;
+
     private static readonly TrackedLock EmailAdditionLock = new("UserService.EmailAddition");
 
     public async Task<UserEmailAddResult> AddUserEmailAsync(
@@ -471,6 +509,10 @@ internal sealed class UserService(
 
         if (email.Length > 256 || !new EmailAddressAttribute().IsValid(email))
             return Refuse("Validation_EmailAddress");
+
+        // An unverified add proves nothing and stays allowed; its confirmation is refused instead.
+        if (command.IsVerified && await IsErasedAsync(email, ct))
+            return Refuse(ErasedErrorKey);
 
         using var addition = await EmailAdditionLock.AcquireAsync(logger, ct);
         var rows = await repo.GetUserEmailsByAddressAsync(normalizedEmail, alternateEmail, ct);
@@ -489,7 +531,7 @@ internal sealed class UserService(
             return Refuse("Users_Profile_EmailVerifiedOnAnotherAccount");
 
         var user = await repo.GetByIdAsync(userId, ct);
-        if (user is null || UserStateEvaluator.IsTombstone(user))
+        if (user is null || UserStateTransitions.IsTombstone(user))
             return Refuse("Users_EmailUpdate_AccountUnavailable");
 
         var now = clock.GetCurrentInstant();
@@ -535,6 +577,15 @@ internal sealed class UserService(
 
             if (email.IsVerified || email.Provider is not null)
                 return new UpdateEmailResult(false, "Users_Profile_InvalidVerificationLink");
+
+            if (await IsErasedAsync(email.Email, ct))
+            {
+                // Not left behind in clear on an account it can never be confirmed on.
+                await repo.RemoveUserEmailAsync(email, ct);
+                logger.LogWarning("Verification refused for user {UserId}, email row {EmailId}: address was erased",
+                    userId, emailId);
+                return new UpdateEmailResult(false, ErasedErrorKey);
+            }
 
             email.IsVerified = true;
             email.UpdatedAt = clock.GetCurrentInstant();
@@ -743,12 +794,12 @@ internal sealed class UserService(
         return true;
     }
 
-    public async Task<UserProfileSaveResult> SaveProfileAsync(
+    public async Task SaveProfileAsync(
         Guid userId,
         UserProfileSaveCommand command,
         byte[]? profilePictureData = null,
         CancellationToken ct = default,
-        IReadOnlyList<CVEntry>? volunteerHistory = null)
+        IReadOnlyList<CvEntry>? volunteerHistory = null)
     {
         using var _ = await ProfileStubLockFor(userId).AcquireAsync(logger, ct);
 
@@ -803,8 +854,7 @@ internal sealed class UserService(
             profile.DateOfBirth = null;
         }
 
-        // Every upload lands on a fresh key, so the previous bytes survive until the editor deletes
-        // them after this save commits.
+        // Every upload lands on a fresh key, so the previous bytes survive until the metadata save commits.
         var pictureMutation = command.PictureMutation;
         string? newPictureKey = null;
         if (pictureMutation == UserProfilePictureMutation.Set
@@ -812,7 +862,7 @@ internal sealed class UserService(
         {
             try
             {
-                newPictureKey = ProfilePictureKeys.NewVersioned(profile.Id, command.ProfilePictureContentType);
+                newPictureKey = ProfilePictureKeys.NewVersioned(profile.UserId, command.ProfilePictureContentType);
                 await fileStorage.SaveAsync(newPictureKey, profilePictureData, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -843,7 +893,6 @@ internal sealed class UserService(
         {
             await repo.UpdateAsync(profile, ct, volunteerHistory,
                 new UserNames(command.BurnerName, command.FirstName, command.LastName));
-            return new UserProfileSaveResult(previousPictureKey, currentPictureKey);
         }
         finally
         {
@@ -877,6 +926,109 @@ internal sealed class UserService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Failed to verify profile picture references for {ProfileId}; retaining files", profileId);
+        }
+    }
+
+    /// <summary>
+    /// Every picture whose file is still named by a profile id (<c>users.profile-pictures-by-user-id</c>);
+    /// <c>Stored</c> is false when the file is missing.
+    /// </summary>
+    internal async Task<IReadOnlyList<(Guid UserId, string Key, bool Stored)>> GetProfileKeyedPicturesAsync(
+        CancellationToken ct)
+    {
+        var profiles = await repo.GetAllProfilesAsync(ct);
+        var stored = (await fileStorage.ListAsync(ProfilePictureKeys.Prefix, ct))
+            .Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
+        return [.. ProfileKeyed(profiles).Select(p => (p.Profile.UserId, p.Key, stored.Contains(p.Key)))];
+    }
+
+    /// <summary>
+    /// Copies each profile-keyed picture to a fresh user-id key and points the profile at it. Moves
+    /// nothing while any of their files is missing: a missing file means the storage needs looking at
+    /// first. The old files go once every move has committed and nothing references them.
+    /// <paramref name="refreshCache"/> runs for each moved user once its profile row commits. Returns
+    /// the pictures moved.
+    /// </summary>
+    internal async Task<int> RekeyProfilePicturesAsync(
+        Guid actorUserId, Func<Guid, Task> refreshCache, CancellationToken ct)
+    {
+        var pending = await GetProfileKeyedPicturesAsync(ct);
+        if (pending.Count(p => !p.Stored) is var missing and > 0)
+        {
+            logger.LogWarning("Profile pictures not moved: {Missing} picture file(s) missing", missing);
+            return 0;
+        }
+
+        var movedFrom = new List<string>();
+        try
+        {
+            foreach (var (userId, oldKey, _) in pending)
+            {
+                var profile = await repo.GetByUserIdAsync(userId, ct);
+                if (profile?.ProfilePictureContentType is not { } contentType
+                    || !string.Equals(oldKey, ProfilePictureKeys.Resolve(
+                        profile.Id, contentType, profile.ProfilePictureStorageKey), StringComparison.Ordinal))
+                    continue; // Changed since the scan; the status shows what is still pending.
+
+                var bytes = await fileStorage.TryReadAsync(oldKey, ct)
+                    ?? throw new InvalidOperationException($"Profile picture file {oldKey} disappeared during the move");
+                var newKey = ProfilePictureKeys.NewVersioned(profile.UserId, contentType);
+                await fileStorage.SaveAsync(newKey, bytes, ct);
+                profile.ProfilePictureStorageKey = newKey;
+                // Whichever key the row committed survives: the cleanup below and the one at the end
+                // each delete only a key no profile references.
+                movedFrom.Add(oldKey);
+                try
+                {
+                    await repo.UpdateAsync(profile, ct);
+                }
+                finally
+                {
+                    await DeleteSupersededPictureAsync(profile.Id, newKey);
+                    await refreshCache(profile.UserId);
+                }
+
+                await audit.LogAsync(UsersAuditActions.ProfilePictureRekeyed, AuditSubjectTypes.User, profile.UserId,
+                    $"Profile picture moved from {oldKey} to {newKey}", actorUserId);
+            }
+        }
+        finally
+        {
+            await DeleteUnreferencedPicturesAsync(movedFrom);
+        }
+
+        return movedFrom.Count;
+    }
+
+    private async Task DeleteUnreferencedPicturesAsync(IReadOnlyList<string> keys)
+    {
+        if (keys.Count == 0) return;
+        var referenced = (await repo.GetAllProfilesAsync(CancellationToken.None))
+            .Select(p => ProfilePictureKeys.Resolve(p.Id, p.ProfilePictureContentType, p.ProfilePictureStorageKey))
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        foreach (var key in keys.Distinct(StringComparer.Ordinal).Where(k => !referenced.Contains(k)))
+        {
+            try
+            {
+                await fileStorage.DeleteAsync(key, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to delete moved profile picture {Key}", key);
+            }
+        }
+    }
+
+    // A merged profile can point at another user's picture; only a file named by a profile id is legacy.
+    private static IEnumerable<(Profile Profile, string Key)> ProfileKeyed(IReadOnlyList<Profile> profiles)
+    {
+        var profileIds = profiles.Select(p => p.Id).ToHashSet();
+        foreach (var profile in profiles)
+        {
+            if (ProfilePictureKeys.Resolve(profile.Id, profile.ProfilePictureContentType, profile.ProfilePictureStorageKey)
+                    is { } key
+                && ProfilePictureKeys.NamedId(key) is { } id && id != profile.UserId && profileIds.Contains(id))
+                yield return (profile, key);
         }
     }
 
@@ -978,8 +1130,7 @@ internal sealed class UserService(
             .GroupBy(c => c.UserId!.Value)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<ContactField>)g.ToList());
 
-        var result = new List<UserInfo>(users.Count);
-        foreach (var user in users)
+        return users.Select(user =>
         {
             var emails = emailsByUser.TryGetValue(user.Id, out var es) ? es : [];
             var logins = loginsByUser.TryGetValue(user.Id, out var ls) ? ls : [];
@@ -994,13 +1145,10 @@ internal sealed class UserService(
                 volunteerHistory = profile.VolunteerHistory.ToList();
             }
 
-            var info = UserInfoFactory.Create(
+            return UserInfoFactory.Create(
                 user, emails, logins,
                 profile, contactFields, languages, volunteerHistory);
-            result.Add(info);
-        }
-
-        return result;
+        }).ToList();
     }
 
     public async ValueTask<IReadOnlyDictionary<Guid, UserInfo>> GetUserInfosAsync(

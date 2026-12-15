@@ -52,14 +52,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\Humans.Base\Attributes\GrandfatheredAttribute.cs"
-             Link="Attributes\GrandfatheredAttribute.cs" />
     <Compile Include="..\Humans.Base\Attributes\SurfaceBudgetAttribute.cs"
              Link="Attributes\SurfaceBudgetAttribute.cs" />
     <Compile Include="..\Humans.Base\Attributes\ExternalWriteAttribute.cs"
              Link="Attributes\ExternalWriteAttribute.cs" />
     <Compile Include="..\Humans.Base\Attributes\ExpiresOnAttribute.cs"
              Link="Attributes\ExpiresOnAttribute.cs" />
+    <Compile Include="..\Humans.Base\Attributes\InternalContractAttribute.cs"
+             Link="Attributes\InternalContractAttribute.cs" />
+    <Compile Include="..\Humans.Base\Authorization\ISystemCallerScope.cs"
+             Link="Authorization\ISystemCallerScope.cs" />
   </ItemGroup>
 
 </Project>

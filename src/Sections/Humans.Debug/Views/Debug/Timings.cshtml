@@ -1,16 +1,17 @@
-@model TimingsViewModel
+@using Humans.Base.Diagnostics
+@model IReadOnlyList<OperationTimingSnapshot>
 @{
     ViewData["Title"] = "Operation Timings";
 }
 
 <page-header title="Operation Timings" variant="compact">
-    <page-header-subtitle>@Model.Entries.Count operation(s) recorded since last restart</page-header-subtitle>
+    <page-header-subtitle>@Model.Count operation(s) recorded since last restart</page-header-subtitle>
     <a asp-controller="Admin" asp-action="Index" class="btn btn-outline-secondary btn-sm">
         <i class="fa-solid fa-arrow-left me-1"></i>Admin
     </a>
 </page-header>
 
-@if (Model.Entries.Count == 0)
+@if (Model.Count == 0)
 {
     <div class="alert alert-info">
         <i class="fa-solid fa-info-circle me-1"></i>No timing data recorded yet. Use the app to generate data.
@@ -18,15 +19,15 @@
 }
 else
 {
-    var timingsTable = TableModel.For(Model.Entries)
-        .Column("Operation", r => r.Operation)
+    var timingsTable = TableModel.For(Model)
+        .Column("Operation", r => r.Key)
         .Column("Count", r => r.Count, c => c.Number().End())
-        .Column("Last (ms)", r => r.LastMs.ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
-        .Column("Avg (ms)", r => r.AvgMs.ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
-        .Column("Min (ms)", r => r.MinMs.ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
-        .Column("Max (ms)", r => r.MaxMs.ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
-        .Column("Total (ms)", r => r.TotalMs.ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
-        .Column("Last At (UTC)", r => r.LastAtUtc == default ? "—" : r.LastAtUtc.ToInvariantTimestamp(), c => c.End())
+        .Column("Last (ms)", r => Math.Round(r.LastMs, 2).ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
+        .Column("Avg (ms)", r => Math.Round(r.AvgMs, 2).ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
+        .Column("Min (ms)", r => Math.Round(r.MinMs, 2).ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
+        .Column("Max (ms)", r => Math.Round(r.MaxMs, 2).ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
+        .Column("Total (ms)", r => Math.Round(r.TotalMs, 2).ToString("F2", System.Globalization.CultureInfo.CurrentCulture), c => c.End())
+        .Column("Last At (UTC)", r => r.LastAt == default ? "—" : r.LastAt.ToInvariantTimestamp(), c => c.End())
         .Id("timingsTable")
         .Build();
     <partial name="_Table" model="timingsTable" />

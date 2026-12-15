@@ -8,12 +8,13 @@ using Humans.Gdpr.Contracts;
 using Humans.MailerLite.Data;
 using Humans.MailerLite.Jobs;
 using Humans.MailerLite.Services;
-using Humans.MailerLite.Services.Audiences;
 using Humans.MailerLite.Services.MailerLite;
+using Humans.MailingList.Contracts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.MailerLite.Controllers;
 
 [assembly: NoDemoStory("Vendor mirror: demo people must never reach MailerLite.")]
 
@@ -23,9 +24,9 @@ namespace Humans.MailerLite;
 /// <c>MailerLiteOptions</c> binds here, not in Shell: the section's own client is its only consumer. No caching
 /// decorator: the Singleton client holds its own snapshot and refreshes on demand.
 /// </summary>
-public sealed class Section : ISection, ISectionAdminNav, ISectionConfiguration, ISectionJobs
+public sealed class Section : SectionBase, ISectionAdminNav, ISectionConfiguration, ISectionJobs
 {
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, MailerLiteAuditActions>();
         // The section's only table, so its presence proves the baseline ran.
@@ -46,9 +47,7 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionConfiguration,
         services.AddHttpClient(MailerLiteClient.HttpClientName, (sp, http) =>
         {
             var opts = sp.GetRequiredService<IOptions<MailerLiteOptions>>().Value;
-            if (Uri.TryCreate(opts.BaseUrl, UriKind.Absolute, out var baseAddress)
-                && baseAddress.Scheme is "http" or "https")
-                http.BaseAddress = baseAddress;
+            http.BaseAddress = new Uri(opts.BaseUrl);
             http.Timeout = TimeSpan.FromSeconds(30);
             if (!AuthenticationHeaderValue.TryParse($"Bearer {opts.ApiKey}", out var authorization)
                 || opts.ApiVersion.AsSpan().ContainsAny('\r', '\n'))
@@ -65,26 +64,24 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionConfiguration,
         services.AddScoped<MailerLiteGdprContributor>();
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<MailerLiteGdprContributor>());
 
+        services.AddScoped<MailerLiteCaller>();
         services.AddScoped<IMailerLiteImportService, MailerLiteImportService>();
 
-        // Audiences are Scoped because their dependencies are.
+        // MailingList owns who is in each audience; this section only maps each one to its group.
         services.AddScoped<IMailerLiteAudienceSyncService, MailerLiteAudienceSyncService>();
-        services.AddScoped<IMailerLiteAudience, TicketNoShiftsAudience>();
-        services.AddScoped<IMailerLiteAudience, HasShiftAudience>();
-        services.AddScoped<IMailerLiteAudience, HasShiftSetupAudience>();
-        services.AddScoped<IMailerLiteAudience, HasShiftEventAudience>();
-        services.AddScoped<IMailerLiteAudience, HasShiftStrikeAudience>();
-        services.AddScoped<IMailerLiteAudience, HasTicketAudience>();
-        services.AddScoped<IMailerLiteAudience, MarketingAudience>();
-        services.AddScoped<IMailerLiteAudience, MarketingNoTicketAudience>();
+        foreach (var (key, groupName) in MailerLiteGroupAudience.Groups)
+        {
+            services.AddScoped<IMailerLiteAudience>(sp => new MailerLiteGroupAudience(
+                sp.GetRequiredService<IMailingListService>(), key, groupName));
+        }
 
         services.AddTransient<MailerLiteAudienceSyncJob>();
     }
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("MailerLite", [
-            new("MailerLite", "MailerLiteAdmin", "Index", null, null, "fa-solid fa-paper-plane", PolicyNames.AdminOnly)
+        AdminGroup([
+            AdminLink<MailerLiteAdminController>("MailerLite", nameof(MailerLiteAdminController.Index), "fa-solid fa-paper-plane", PolicyNames.AdminOnly)
         ])
     ];
 
@@ -103,6 +100,7 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionConfiguration,
         var configuration = services.GetRequiredService<IConfiguration>();
         var cron = configuration.GetValue<string>("MailerLite:AudienceSyncCron") ?? string.Empty;
 
-        yield return new RecurringJobDescriptor("mailerlite-audience-sync", typeof(MailerLiteAudienceSyncJob), cron);
+        yield return new RecurringJobDescriptor("mailerlite-audience-sync", typeof(MailerLiteAudienceSyncJob), cron,
+            "Pushes the MailerLite audiences. Off unless `MailerLite:AudienceSyncCron` is set; *Push now* on `/MailerLite/Admin` runs it by hand.");
     }
 }

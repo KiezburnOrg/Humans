@@ -2,10 +2,10 @@
 
 <div class="card mb-4">
     <div class="card-body">
-        <h3 class="text-muted"><i class="fa-solid fa-lock me-1"></i> @Localizer["Users_Profile_BoardInformation"]</h3>
+        <h2 class="h3 text-muted"><i class="fa-solid fa-lock me-1"></i> @Localizer["Users_Profile_BoardInformation"]</h2>
         <p class="text-muted small mb-3">@Localizer["Users_Profile_OnlyVisibleToYouAndBoard"]</p>
 
-        <h6>@Localizer["Users_Profile_LegalName"]</h6>
+        <h3 class="h6">@Localizer["Users_Profile_LegalName"]</h3>
         <div class="form-text mb-3">@Localizer["Users_ProfileEdit_LegalNameHelp"]</div>
 
         <div class="row mb-3">
@@ -22,7 +22,7 @@
         </div>
 
         <hr />
-        <h6>@Localizer["Users_Profile_EmergencyContact"]</h6>
+        <h3 class="h6">@Localizer["Users_Profile_EmergencyContact"]</h3>
         <div class="form-text mb-3">@Localizer["Users_ProfileEdit_EmergencyContactHelp"]</div>
 
         <div class="row mb-3">
@@ -44,10 +44,10 @@
         </div>
 
         <hr />
-        <h6>@Localizer["Users_Profile_BoardNotes"]</h6>
-        <div class="form-text mb-3">@Localizer["Users_ProfileEdit_BoardNotesHelp"]</div>
+        <label asp-for="BoardNotes" class="h6 d-block">@Localizer["Users_Profile_BoardNotes"]</label>
+        <div class="form-text mb-3" id="BoardNotesHelp">@Localizer["Users_ProfileEdit_BoardNotesHelp"]</div>
         <div class="mb-3">
-            <textarea asp-for="BoardNotes" class="form-control" rows="3"></textarea>
+            <textarea asp-for="BoardNotes" class="form-control" rows="3" aria-describedby="BoardNotesHelp"></textarea>
             <span asp-validation-for="BoardNotes" class="text-danger"></span>
         </div>
     </div>

@@ -1,5 +1,4 @@
 using Humans.Consent.Contracts;
-using Humans.Governance.Contracts;
 using Humans.Onboarding.Contracts;
 using Humans.Users.Contracts;
 
@@ -9,7 +8,7 @@ internal sealed class ConsentReviewQueueService(
     IUserService userService,
     IConsentService consentService,
     ConsentReviewService consentWrite,
-    IGovernanceService governanceService,
+    ConsentCaller consentCaller,
     ILogger<ConsentReviewQueueService> logger) : IConsentReviewQueueService
 {
     public async Task<ReviewQueueData> GetReviewQueueAsync(CancellationToken ct = default)
@@ -22,18 +21,13 @@ internal sealed class ConsentReviewQueueService(
 
         var allUserIds = flagged.Concat(pending).Select(u => u.Id).ToList();
 
-        var consentProgress = new Dictionary<Guid, ConsentProgressInfo>();
+        var consentProgress = new Dictionary<Guid, ConsentProgress>();
         foreach (var userId in allUserIds)
         {
-            var progress = await consentService.GetConsentProgressAsync(userId, ct);
-            consentProgress[userId] = new ConsentProgressInfo(
-                progress.RequiredCount - progress.PendingCount,
-                progress.RequiredCount);
+            consentProgress[userId] = await consentService.GetConsentProgressAsync(userId, ct);
         }
 
-        var tiers = await governanceService.GetMembershipTiersAsync(ct);
-
-        return new ReviewQueueData(pending, flagged, consentProgress, tiers);
+        return new ReviewQueueData(pending, flagged, consentProgress);
     }
 
     // Bulk clear's eligibility is defined as "a row in the queue", so it partitions here too and the two can't
@@ -41,7 +35,7 @@ internal sealed class ConsentReviewQueueService(
     private static (List<UserInfo> Pending, List<UserInfo> Flagged) PartitionReviewQueue(
         IReadOnlyCollection<UserInfo> all, IReadOnlyDictionary<Guid, ConsentReviewInfo> reviews)
     {
-        ConsentReviewInfo ReviewOf(UserInfo u) => reviews.GetValueOrDefault(u.Id) ?? ConsentReviewInfo.None(u.Id);
+        ConsentReviewInfo ReviewOf(UserInfo u) => reviews.GetValueOrDefault(u.Id) ?? ConsentReviewInfo.None();
 
         var flagged = all
             .Where(u => ReviewOf(u).IsConsentCheckFlagged(u))
@@ -68,27 +62,25 @@ internal sealed class ConsentReviewQueueService(
 
         var progress = await consentService.GetConsentProgressAsync(userId, ct);
 
-        var tier = await governanceService.GetMembershipTierAsync(userId, ct);
-
         return new ReviewDetailData(
             new ReviewProfileDetail(
                 info!.FirstName,
                 info.LastName,
-                tier,
                 review.Status,
                 review.Notes,
                 profile.CreatedAt),
-            progress.RequiredCount - progress.PendingCount,
+            progress.SignedCount,
             progress.RequiredCount);
     }
 
-    public Task<OnboardingResult> ClearAsync(
-        Guid userId, Guid reviewerId, string? notes, CancellationToken ct = default) =>
-        consentWrite.RecordConsentCheckAsync(userId, ConsentCheckStatus.Cleared, reviewerId, notes, ct);
+    public async Task<OnboardingResult> ClearAsync(Guid userId, string? notes, CancellationToken ct = default) =>
+        await consentWrite.RecordConsentCheckAsync(
+            userId, ConsentCheckStatus.Cleared, await consentCaller.RequireReviewerAsync(ct), notes, ct);
 
     public async Task<int> BulkClearAsync(
-        IReadOnlyCollection<Guid> userIds, Guid reviewerId, CancellationToken ct = default)
+        IReadOnlyCollection<Guid> userIds, CancellationToken ct = default)
     {
+        var reviewerId = await consentCaller.RequireReviewerAsync(ct);
         if (userIds.Count == 0)
             return 0;
 
@@ -105,7 +97,8 @@ internal sealed class ConsentReviewQueueService(
         var cleared = 0;
         foreach (var userId in eligibleUserIds)
         {
-            var result = await ClearAsync(userId, reviewerId, notes: null, ct);
+            var result = await consentWrite.RecordConsentCheckAsync(
+                userId, ConsentCheckStatus.Cleared, reviewerId, notes: null, ct);
             if (result.Success)
                 cleared++;
             else
@@ -115,7 +108,7 @@ internal sealed class ConsentReviewQueueService(
         return cleared;
     }
 
-    public Task<OnboardingResult> FlagAsync(
-        Guid userId, Guid reviewerId, string? notes, CancellationToken ct = default) =>
-        consentWrite.RecordConsentCheckAsync(userId, ConsentCheckStatus.Flagged, reviewerId, notes, ct);
+    public async Task<OnboardingResult> FlagAsync(Guid userId, string? notes, CancellationToken ct = default) =>
+        await consentWrite.RecordConsentCheckAsync(
+            userId, ConsentCheckStatus.Flagged, await consentCaller.RequireReviewerAsync(ct), notes, ct);
 }

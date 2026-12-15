@@ -58,9 +58,9 @@ No `Data/`, no repository, no views, no resource set.
   (`src/Sections/Humans.Monitor/Services/DriveActivityMonitorService.cs:124`).
 - The job records `failure` and rethrows on that throw, `success` otherwise
   (`src/Sections/Humans.Monitor/Jobs/DriveActivityMonitorJob.cs:45`).
-- The manual action never surfaces an exception: it logs, sets an error banner and redirects
-  (`src/Sections/Humans.Monitor/Controllers/MonitorController.cs:38`).
-- An absent or unparseable marker falls back to a 24-hour lookback
+- Manual scans propagate service failures; successful scans log the actor and redirect to the Audit filter
+  (`src/Sections/Humans.Monitor/Controllers/MonitorController.cs`).
+- An absent marker uses a 24-hour lookback; an unparseable stored marker fails the scan
   (`src/Sections/Humans.Monitor/Services/DriveActivityMonitorService.cs:49`).
 - A Google provider key claimed by two humans resolves to the raw `people/{id}`, never to
   either human (`src/Sections/Humans.Monitor/Services/DriveActivityMonitorService.cs:450`).
@@ -93,7 +93,7 @@ None.
   stop `IGoogleDriveActivityClient` moving out of it;
   `DriveActivityMonitorArchitectureTests.IGoogleDriveActivityClient_LivesOnGoogleLeaf`
   is what holds it there.
-- **Monitor references Google and AuditLog, and no section references Monitor.**
+- **Monitor references Google and Audit, and no section references Monitor.**
   The scan is its own section because it is a distinct read model with its own job, not part
   of the audit log it writes to.
 - **The scan reads Users through `IUserService.GetAllUserInfosAsync`**, the whole user

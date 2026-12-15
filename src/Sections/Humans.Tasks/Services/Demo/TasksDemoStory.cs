@@ -8,12 +8,12 @@ namespace Humans.Tasks.Services.Demo;
 
 /// <summary>
 /// Tasks across three demo departments, tied to the active event: open, part-filled and overfilled slots, a task
-/// waiting on another, a blocked one with its note, a hidden one, one needing approval with two requests waiting, and fixed
-/// and relative dates.
+/// waiting on another, one waiting on two (a three-step chain for the dependency graph), a blocked one with its note, a hidden one, one needing approval with two requests waiting, and fixed
+/// and relative dates, tasks with one date and one with none (for the timeline and its "no dates" line).
 /// Tasks with an event attach to the active event and never change its settings; with none, only the event-less
 /// task is made and the report says so.
 /// </summary>
-internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settings, IClock clock) : IDemoStory
+internal sealed class TasksDemoStory(ITaskSeeding seeding, ISettingsService settings, IClock clock) : IDemoStory
 {
     private const string TaskKeyPrefix = "tasks:task:";
 
@@ -48,7 +48,7 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
             var key = $"{TaskKeyPrefix}{spec.Slug}";
             made[spec.Slug] = await world.EnsureAsync(
                 key,
-                async (id, token) => await tasks.GetTaskAsync(id, token) is not null,
+                async (id, token) => await seeding.GetTaskAsync(id, token) is not null,
                 async (_, token) => await CreateAsync(spec, teamId, activeEvent, world.ActorUserId, token),
                 ct);
         }
@@ -65,8 +65,8 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
     {
         foreach (var (key, taskId) in await world.MadeAsync(TaskKeyPrefix, ct))
         {
-            if (await tasks.GetTaskAsync(taskId, ct) is not null)
-                await tasks.DeleteAsync(taskId, world.ActorUserId, ct);
+            if (await seeding.GetTaskAsync(taskId, ct) is not null)
+                await seeding.DeleteAsync(taskId, world.ActorUserId, ct);
             await world.MarkRetiredAsync(key, ct);
         }
     }
@@ -74,7 +74,7 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
     private async Task<Guid> CreateAsync(
         TaskSpec spec, Guid teamId, EventSettingsInfo? activeEvent, Guid actorUserId, CancellationToken ct)
     {
-        var result = await tasks.CreateAsync(new TaskInput(
+        var result = await seeding.CreateAsync(new TaskInput(
             teamId, spec.Title, spec.Description, spec.NeedsEvent ? activeEvent?.Id : null,
             spec.Start, spec.Due, spec.Priority, spec.Slots, spec.NeedsApproval, spec.ApprovalReason, spec.IsHidden),
             actorUserId, ct);
@@ -87,31 +87,31 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
         TaskSpec spec, Guid taskId, IReadOnlyDictionary<string, Guid> made, IReadOnlyList<Guid> people,
         Guid actorUserId, CancellationToken ct)
     {
-        var task = await tasks.GetTaskAsync(taskId, ct);
+        var task = await seeding.GetTaskAsync(taskId, ct);
         if (task is null)
             return;
 
         foreach (var userId in people.Skip(spec.PeopleOffset).Take(spec.People)
                      .Where(p => task.Assignments.All(a => a.UserId != p)))
         {
-            await tasks.AssignAsync(taskId, userId, actorUserId, ct);
+            await seeding.AssignAsync(taskId, userId, actorUserId, ct);
         }
 
         // A request is made by the person themselves, so the audit trail shows them as its actor.
         foreach (var userId in people.Skip(spec.RequestsOffset).Take(spec.Requests)
                      .Where(p => task.Assignments.All(a => a.UserId != p)))
         {
-            await tasks.ClaimAsync(taskId, userId, ct);
+            await seeding.ClaimAsync(taskId, userId, ct);
         }
 
-        if (spec.WaitsOn is { } other && made.TryGetValue(other, out var otherId)
-            && task.WaitingOn.All(l => l.Id != otherId))
+        foreach (var otherId in (spec.WaitsOn ?? []).Where(made.ContainsKey).Select(slug => made[slug])
+                     .Where(id => task.WaitingOn.All(l => l.Id != id)))
         {
-            await tasks.AddDependencyAsync(taskId, otherId, actorUserId, ct);
+            await seeding.AddDependencyAsync(taskId, otherId, actorUserId, ct);
         }
 
         if (spec.Status != TaskItemStatus.Todo && task.Status != spec.Status)
-            await tasks.SetStatusAsync(taskId, spec.Status, spec.BlockedNote, actorUserId, ct);
+            await seeding.SetStatusAsync(taskId, spec.Status, spec.BlockedNote, actorUserId, ct);
     }
 
     private static IReadOnlyList<TaskSpec> Specs(EventSettingsInfo? ev, LocalDate today)
@@ -125,7 +125,11 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
             new("gate-signage", "teams:team:gate", "Print and hang gate signage",
                 "Needs the fence line done first.",
                 Relative(gate.PlusDays(-5)), Relative(gate.PlusDays(-1)), SlotPriority.Important, 2, People: 1, PeopleOffset: 3,
-                WaitsOn: "fence-line"),
+                WaitsOn: ["fence-line"]),
+            new("site-handover", "teams:team:infrastructure", "Hand the site over to the build crew",
+                "Needs the gate signage up and the water tanks tested.",
+                null, Relative(gate.PlusDays(-1)), SlotPriority.Important, 1, People: 0, PeopleOffset: 0,
+                WaitsOn: ["gate-signage", "water-tanks"]),
             new("water-tanks", "teams:team:infrastructure", "Fill and test the water tanks",
                 "Check every tank holds before the build crew arrives.",
                 Relative(gate.PlusDays(-3)), Relative(gate.PlusDays(-2)), SlotPriority.Critical, 4, People: 2, PeopleOffset: 4,
@@ -140,6 +144,9 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
             new("volunteer-thanks", "teams:team:participant-wellness", "Plan the volunteer thank-you evening",
                 "Not tied to an event.",
                 null, Fixed(today.PlusDays(14)), SlotPriority.None, 2, People: 0, PeopleOffset: 0, NeedsEvent: false),
+            new("lost-property", "teams:team:participant-wellness", "Sort out the lost-property box",
+                "Nobody has picked a date for this yet.",
+                null, null, SlotPriority.NiceToHave, 1, People: 0, PeopleOffset: 0),
         ];
     }
 
@@ -164,7 +171,7 @@ internal sealed class TasksDemoStory(ITaskService tasks, ISettingsService settin
         int RequestsOffset = 0,
         bool IsHidden = false,
         bool NeedsEvent = true,
-        string? WaitsOn = null,
+        IReadOnlyList<string>? WaitsOn = null,
         TaskItemStatus Status = TaskItemStatus.Todo,
         string? BlockedNote = null);
 }

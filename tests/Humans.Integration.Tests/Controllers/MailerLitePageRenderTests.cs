@@ -22,9 +22,8 @@ namespace Humans.Integration.Tests.Controllers;
 public class MailerLitePageRenderTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact(Timeout = 120000)]
-    public async Task Every_mailer_page_renders_its_own_copy_with_tag_helpers_applied()
+    public async Task MailerPages_Render_ApplyTagHelpers()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         // The admin persona's verified address, so the preview renders a <vc:human> for the match.
@@ -39,10 +38,10 @@ public class MailerLitePageRenderTests(HumansTestDatabase database) : Integratio
 
         foreach (var (url, copy) in pages)
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render");
 
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
             html.Should().Contain(copy, $"GET {url} must render its own copy");
 
             html.Should().NotContain("-view-component", $"GET {url} has a rewritten <vc:> element");
@@ -53,16 +52,15 @@ public class MailerLitePageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Import_preview_renders_the_matched_human_through_the_view_component()
+    public async Task ImportPreview_MatchedHuman_UsesComponent()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var adminId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
         Factory.MailerLiteServiceStub.AddWebsiteSubscriber("dev-admin@localhost");
 
-        var response = await Client.GetAsync("/MailerLite/Admin/Import", ct);
+        var response = await Client.GetAsync("/MailerLite/Admin/Import");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().Contain("dev-admin@localhost", "the Website subscriber must appear in the plan");
         html.Should().Contain(adminId.ToString(),
             "<vc:human> renders the matched human's admin link, which carries the user id — " +
@@ -74,12 +72,11 @@ public class MailerLitePageRenderTests(HumansTestDatabase database) : Integratio
     /// <c>SectionControllerFeatureProvider</c>.
     /// </summary>
     [HumansFact(Timeout = 120000)]
-    public async Task Non_admin_cannot_reach_the_mailer_dashboard()
+    public async Task MailerDashboard_NonAdmin_IsDenied()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/MailerLite/Admin", ct);
+        var response = await Client.GetAsync("/MailerLite/Admin");
         response.StatusCode.Should().NotBe(HttpStatusCode.OK);
     }
 }

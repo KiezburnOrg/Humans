@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Camps.Contracts;
 using Humans.Holded.Contracts;
 using Humans.Settings.Contracts;
@@ -29,13 +29,15 @@ using Xunit;
 namespace Humans.Store.Tests.Services;
 
 /// <summary>
-/// Issuance: the v2 create+approve pipeline, per-line
+/// Issuance: the create+approve pipeline, per-line
 /// revenue accounts, kept deposits and write-offs, the receipt/factura branch, and
 /// both idempotency guards — the local one, and the pre-issue search that adopts a document an
 /// earlier attempt approved before failing to save.
 /// </summary>
 public class ServiceIssueInvoiceTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
+
     private const int IceAccountNum = 75_900_002;
 
     private readonly IStoreRepository _repo = Substitute.For<IStoreRepository>();
@@ -60,8 +62,10 @@ public class ServiceIssueInvoiceTests
 
     public ServiceIssueInvoiceTests()
     {
-        _shifts.GetActiveEventSettings().Returns(BurnFixtures.Burn(year: 2026, timeZoneId: "Europe/Madrid"));
-        _camps.GetCampsForYearAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
+        var storeBurn = BurnFixtures.Burn(year: 2026, timeZoneId: "Europe/Madrid");
+        _shifts.GetActiveEventSettings().Returns(storeBurn);
+        _shifts.GetAllEventSettingsAsync(Arg.Any<CancellationToken>()).Returns([storeBurn]);
+        _camps.GetCampsForEventAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(new List<CampInfo>());
         _holdedService.IsConfigured.Returns(true);
         _repo.GetSettingsAsync(Arg.Any<CancellationToken>()).Returns(_settings);
@@ -86,12 +90,12 @@ public class ServiceIssueInvoiceTests
         _holded.FindSalesDocumentsByTagAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Found());
 
-        _catalog = new CatalogService(_repo, _audit, _clock, _holdedService, NullLogger<CatalogService>.Instance);
+        _catalog = new CatalogService(_repo, _audit, _clock, _holdedService, new StoreEvents(_shifts, _clock), TestStoreCaller.Create(Caller), NullLogger<CatalogService>.Instance);
         _orders = new Service(
             _repo, _audit, Substitute.For<IAuditViewerService>(), _camps, _teams, Substitute.For<Humans.Permissions.Contracts.IPermissionService>(), _clock, _shifts, _stripe, _catalog,
-            NullLogger<Service>.Instance);
+            new StoreEvents(_shifts, _clock), TestStoreCaller.Create(Caller), NullLogger<Service>.Instance);
         _service = new InvoiceService(_repo, _audit, _clock, _holdedService, _holded, _stripe,
-            Substitute.For<Humans.Finance.Contracts.IFinanceService>(), _orders, NullLogger<InvoiceService>.Instance);
+            Substitute.For<Humans.Finance.Contracts.IFinanceService>(), _orders, TestStoreCaller.Create(Caller), NullLogger<InvoiceService>.Instance);
     }
 
     private static HoldedChartAccountInfo Account(int number) =>
@@ -161,12 +165,12 @@ public class ServiceIssueInvoiceTests
                 Id = Guid.NewGuid(),
                 OrderId = order.Id,
                 AmountEur = due,
-                Method = PaymentMethod.BankTransfer,
+                MethodName = PaymentMethod.BankTransfer,
                 Status = PaymentStatus.Paid,
             });
         }
         _repo.GetOrderWithLinesAsync(order.Id, Arg.Any<CancellationToken>()).Returns(order);
-        _repo.GetAllProductsForYearAsync(product.Year, Arg.Any<CancellationToken>())
+        _repo.GetAllProductsForEventAsync(Arg.Is<StoreEventKey>(k => k.Year == product.Year), Arg.Any<CancellationToken>())
             .Returns(new List<Product> { product });
         _repo.GetProductsByIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new List<Product> { product });
@@ -179,13 +183,13 @@ public class ServiceIssueInvoiceTests
             Arg.Any<HoldedSalesDocumentKind>(),
             Arg.Do<HoldedSalesDocumentInput>(i => captured = i),
             Arg.Any<CancellationToken>());
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
         captured.Should().NotBeNull();
-        return captured!;
+        return captured;
     }
 
     [HumansFact]
-    public async Task Issues_a_full_factura_with_per_line_revenue_accounts_and_approves_it()
+    public async Task Issue_FullFactura_UsesPerLineAccounts()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -207,7 +211,7 @@ public class ServiceIssueInvoiceTests
     [HumansTheory]
     [InlineData(2026)]
     [InlineData(2025)]
-    public async Task Writes_the_invoice_row_with_both_payloads_and_freezes_the_order(int year)
+    public async Task Issue_Success_FreezesOrder(int year)
     {
         var order = CampOrder();
         order.Year = year;
@@ -221,7 +225,7 @@ public class ServiceIssueInvoiceTests
             Arg.Do<Order>(o => savedOrder = o),
             Arg.Any<CancellationToken>());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         savedInvoice.Should().NotBeNull();
         savedInvoice!.HoldedDocId.Should().Be("doc-1");
@@ -232,13 +236,14 @@ public class ServiceIssueInvoiceTests
 
         savedOrder.Should().NotBeNull();
         savedOrder!.State.Should().Be(OrderState.InvoiceIssued);
+        savedOrder.StateName.Should().Be(OrderState.InvoiceIssued);
         savedOrder.IssuedInvoiceId.Should().Be(savedInvoice.Id);
         // Snapshots repriced to the live catalog before the freeze.
         savedOrder.Lines.Single().UnitPriceSnapshot.Should().Be(5m);
     }
 
     [HumansFact]
-    public async Task Issuance_audits_the_invoice_cross_referenced_to_the_order()
+    public async Task Issue_Success_AuditsInvoiceWithOrder()
     {
         // Issuance is the section's only outbound write, and the Board's view of it is this one
         // entry. The cross-reference is what makes the invoice findable from the order.
@@ -248,17 +253,17 @@ public class ServiceIssueInvoiceTests
         await _repo.SaveIssuedInvoiceAsync(
             Arg.Do<Invoice>(i => savedInvoice = i), Arg.Any<Order>(), Arg.Any<CancellationToken>());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         savedInvoice.Should().NotBeNull();
         await _audit.Received(1).LogAsync(
-            StoreAuditActions.StoreInvoiceIssued, AuditEntityTypes.Invoice, savedInvoice!.Id,
+            StoreAuditActions.StoreInvoiceIssued, StoreAuditSubjectTypes.Invoice, savedInvoice!.Id,
             Arg.Any<string>(), _actor,
-            order.Id, AuditEntityTypes.Order);
+            order.Id, StoreAuditSubjectTypes.Order);
     }
 
     [HumansFact]
-    public async Task Kept_deposits_go_on_as_income_at_21_percent_and_returned_deposits_only_in_the_notes()
+    public async Task Issue_KeptDeposits_BookedAsIncome()
     {
         // EUR 60 charged, EUR 20 returned and refunded: EUR 40 kept, a net 33.06 + 6.94 VAT line on Ice's revenue account.
         var order = CampOrder(qty: 2, depositSnapshot: 30m);
@@ -268,7 +273,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = 15m,
-            Method = PaymentMethod.DepositReturn,
+            MethodName = PaymentMethod.DepositReturn,
             Status = PaymentStatus.Paid,
             ProductId = _productId,
             ReceivedAt = Instant.FromUtc(2026, 8, 20, 0, 0),
@@ -278,7 +283,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = 5m,
-            Method = PaymentMethod.DepositReturn,
+            MethodName = PaymentMethod.DepositReturn,
             Status = PaymentStatus.Paid,
             ProductId = _productId,
             ReceivedAt = Instant.FromUtc(2026, 8, 19, 0, 0),
@@ -288,7 +293,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = -20m,
-            Method = PaymentMethod.Refund,
+            MethodName = PaymentMethod.Refund,
             Status = PaymentStatus.Paid,
             ExternalRef = "re_1",
         });
@@ -307,7 +312,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Returns_recorded_without_a_product_return_every_deposit()
+    public async Task Issue_ReturnsWithoutProduct_ReturnEveryDeposit()
     {
         var order = CampOrder(qty: 2, depositSnapshot: 30m);
         Arrange(order, IceProduct(unitPrice: 5m, deposit: 30m));
@@ -316,7 +321,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = 60m,
-            Method = PaymentMethod.DepositReturn,
+            MethodName = PaymentMethod.DepositReturn,
             Status = PaymentStatus.Paid,
         });
         order.Payments.Add(new Payment
@@ -324,7 +329,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = -60m,
-            Method = PaymentMethod.Refund,
+            MethodName = PaymentMethod.Refund,
             Status = PaymentStatus.Paid,
             ExternalRef = "re_1",
         });
@@ -335,7 +340,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_write_off_goes_on_as_a_document_discount_that_lands_on_the_paid_amount()
+    public async Task Issue_WriteOff_BecomesDocumentDiscount()
     {
         // 20 x EUR 5 + 21% = 121.00; the camp paid 101.00 and 20.00 was written off.
         var order = CampOrder();
@@ -345,7 +350,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = 101m,
-            Method = PaymentMethod.BankTransfer,
+            MethodName = PaymentMethod.BankTransfer,
             Status = PaymentStatus.Paid,
         });
         order.Payments.Add(new Payment
@@ -353,7 +358,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = 20m,
-            Method = PaymentMethod.WriteOff,
+            MethodName = PaymentMethod.WriteOff,
             Status = PaymentStatus.Paid,
             Notes = "Agreed with the camp",
         });
@@ -366,7 +371,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_receipt_is_refused_when_a_refund_would_need_its_missing_contact()
+    public async Task Issue_ReceiptRefundNeedsContact_IsRefused()
     {
         var order = CampOrder(identified: false);
         Arrange(order, IceProduct());
@@ -375,7 +380,7 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = 10m,
-            Method = PaymentMethod.BankTransfer,
+            MethodName = PaymentMethod.BankTransfer,
             Status = PaymentStatus.Paid,
         });
         order.Payments.Add(new Payment
@@ -383,19 +388,19 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = -10m,
-            Method = PaymentMethod.Refund,
+            MethodName = PaymentMethod.Refund,
             Status = PaymentStatus.Paid,
             ExternalRef = "re_1",
         });
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Refusal.Should().Match("*refund*contact*");
         await _holded.DidNotReceiveWithAnyArgs().IssueSalesDocumentAsync(default, default!);
     }
 
     [HumansFact]
-    public async Task A_pending_refund_holds_the_invoice_back()
+    public async Task Issue_PendingRefund_IsRefused()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -404,12 +409,12 @@ public class ServiceIssueInvoiceTests
             Id = Guid.NewGuid(),
             OrderId = order.Id,
             AmountEur = -1m,
-            Method = PaymentMethod.Refund,
+            MethodName = PaymentMethod.Refund,
             Status = PaymentStatus.Pending,
             ExternalRef = "re_1",
         });
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Refusal.Should().Match("*refund is still pending*");
         await _holded.DidNotReceiveWithAnyArgs().IssueSalesDocumentAsync(default, default!);
@@ -419,14 +424,14 @@ public class ServiceIssueInvoiceTests
     [InlineData(-10, true)]   // camp still owes €10
     [InlineData(10, false)]   // org owes the camp €10 (e.g. a deposit return not yet refunded)
     [InlineData(10, true)]
-    public async Task Invoice_is_refused_unless_the_balance_is_exactly_zero(int offsetEur, bool identified)
+    public async Task Issue_NonzeroBalance_IsRefused(int offsetEur, bool identified)
     {
         var order = CampOrder(identified: identified);
         var product = IceProduct();
         Arrange(order, product);
         order.Payments.Single().AmountEur += offsetEur;
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*before invoicing*");
@@ -437,37 +442,37 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Invoice_is_refused_when_unpaid_even_with_full_counterparty_details()
+    public async Task Issue_UnpaidWithCounterparty_IsRefused()
     {
         var order = CampOrder(identified: true);
         Arrange(order, IceProduct(), settled: false);
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*before invoicing*");
     }
 
     [HumansFact]
-    public async Task Zero_balance_alone_is_not_enough_when_the_counterparty_details_are_missing_over_the_threshold()
+    public async Task Issue_ZeroBalanceNoCounterpartyOverThreshold_IsRefused()
     {
         var order = CampOrder(qty: 200, identified: false);
         Arrange(order, IceProduct());
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*full factura*");
     }
 
     [HumansFact]
-    public async Task Order_without_counterparty_under_the_threshold_issues_a_sales_receipt()
+    public async Task Issue_NoCounterpartyUnderThreshold_IssuesReceipt()
     {
         // 20 × €5 + 21% = €121, under the €400 simplified-invoice threshold.
         var order = CampOrder(identified: false);
         Arrange(order, IceProduct());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _holded.Received(1).IssueSalesDocumentAsync(
             HoldedSalesDocumentKind.SalesReceipt, Arg.Any<HoldedSalesDocumentInput>(), Arg.Any<CancellationToken>());
@@ -477,13 +482,13 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Order_without_counterparty_over_the_threshold_is_refused()
+    public async Task Issue_NoCounterpartyOverThreshold_IsRefused()
     {
         // 200 × €5 + 21% = €1,210 — a receipt is not lawful at that amount.
         var order = CampOrder(qty: 200, identified: false);
         Arrange(order, IceProduct());
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*full factura*");
@@ -492,14 +497,14 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Re_issuing_an_issued_order_is_refused_without_calling_holded()
+    public async Task Issue_AlreadyIssuedOrder_IsRefused()
     {
         var order = CampOrder();
         order.State = OrderState.InvoiceIssued;
         order.IssuedInvoiceId = Guid.NewGuid();
         Arrange(order, IceProduct());
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*already been invoiced*");
@@ -511,12 +516,12 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Product_without_a_revenue_account_is_refused_by_name()
+    public async Task Issue_ProductWithoutRevenueAccount_IsRefused()
     {
         var order = CampOrder();
         Arrange(order, IceProduct(account: null));
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*Ice*");
@@ -525,14 +530,14 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Account_missing_from_the_holded_chart_is_refused()
+    public async Task Issue_AccountNotInChart_IsRefused()
     {
         _holdedService.GetChartAsync(Arg.Any<CancellationToken>())
             .Returns([Account(70_000_000)]);
         var order = CampOrder();
         Arrange(order, IceProduct());
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match($"*{IceAccountNum}*");
@@ -541,27 +546,27 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Team_orders_are_never_invoiced()
+    public async Task Issue_TeamOrder_IsRefused()
     {
         var order = CampOrder();
         order.CampSeasonId = null;
         order.TeamId = Guid.NewGuid();
         Arrange(order, IceProduct());
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*non-billable*");
     }
 
     [HumansFact]
-    public async Task Unconfigured_holded_refuses_issuance_rather_than_silently_freezing_the_order()
+    public async Task Issue_HoldedUnconfigured_IsRefused()
     {
         _holdedService.IsConfigured.Returns(false);
         var order = CampOrder();
         Arrange(order, IceProduct());
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*not configured*");
@@ -570,8 +575,9 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Invoice_controller_shows_operator_refusals_but_not_Holded_fault_messages()
+    public async Task InvoiceController_HoldedFault_HidesMessage()
     {
+        Caller.AsUser(_actor);
         var order = CampOrder();
         Arrange(order, IceProduct());
         using var services = new ServiceCollection().AddLogging().AddLocalization().BuildServiceProvider();
@@ -616,7 +622,7 @@ public class ServiceIssueInvoiceTests
     [InlineData("chart")]
     [InlineData("issue")]
     [InlineData("save")]
-    public async Task Invoice_dependency_InvalidOperationException_propagates_unchanged(string stage)
+    public async Task Issue_DependencyInvalidOperation_Propagates(string stage)
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -639,7 +645,7 @@ public class ServiceIssueInvoiceTests
                     .Returns(Task.FromException(failure));
                 break;
         }
-        Func<Task> action = async () => await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        Func<Task> action = async () => await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
         (await Assert.ThrowsAsync<InvalidOperationException>(action)).Should().BeSameAs(failure);
     }
 
@@ -648,7 +654,7 @@ public class ServiceIssueInvoiceTests
     [InlineData(10, "s_iva_10")]
     [InlineData(4, "s_iva_4")]
     [InlineData(0, "s_iva_0")]
-    public async Task Vat_rate_maps_to_the_holded_sales_tax_key(int vatRate, string expectedKey)
+    public async Task Issue_VatRate_MapsToHoldedTaxKey(int vatRate, string expectedKey)
     {
         var order = CampOrder(qty: 1);
         Arrange(order, IceProduct(vat: vatRate));
@@ -689,7 +695,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task First_issuance_searches_holded_before_creating_and_tags_the_document()
+    public async Task Issue_FirstIssuance_SearchesHoldedFirst()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -703,7 +709,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_document_an_earlier_attempt_already_approved_is_adopted_not_reissued()
+    public async Task Issue_EarlierApprovedDocument_IsAdopted()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -713,7 +719,7 @@ public class ServiceIssueInvoiceTests
         await _repo.SaveIssuedInvoiceAsync(
             Arg.Do<Invoice>(i => saved = i), Arg.Do<Order>(o => savedOrder = o), Arg.Any<CancellationToken>());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         // A second approved factura is a real legal document, correctable only by a rectificativa.
         await _holded.DidNotReceive().IssueSalesDocumentAsync(
@@ -740,14 +746,14 @@ public class ServiceIssueInvoiceTests
     [InlineData(10, false)]
     [InlineData(-10, true)]
     [InlineData(10, true)]
-    public async Task Changed_payment_balance_allows_approved_recovery_but_never_draft_approval(int offsetEur, bool isDraft)
+    public async Task Issue_ChangedBalance_BlocksDraftApproval(int offsetEur, bool isDraft)
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
         order.Payments.Single().AmountEur += offsetEur;
         ArrangeAlreadyIssued(order, HoldedSalesDocumentKind.Invoice, SalesDoc(isDraft: isDraft));
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().Be(!isDraft);
         await _holded.DidNotReceiveWithAnyArgs().IssueSalesDocumentAsync(default, default!);
@@ -768,7 +774,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task An_earlier_document_of_the_other_kind_is_adopted_too()
+    public async Task Issue_EarlierDocumentOtherKind_IsAdopted()
     {
         // The earlier attempt ran before the counterparty details were filled in, so it issued a
         // receipt; this attempt would issue a factura. Adopting is still right — what must not
@@ -777,7 +783,7 @@ public class ServiceIssueInvoiceTests
         Arrange(order, IceProduct());
         ArrangeAlreadyIssued(order, HoldedSalesDocumentKind.SalesReceipt);
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _holded.DidNotReceive().IssueSalesDocumentAsync(
             Arg.Any<HoldedSalesDocumentKind>(), Arg.Any<HoldedSalesDocumentInput>(), Arg.Any<CancellationToken>());
@@ -786,7 +792,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task Adoption_does_not_need_a_resolvable_revenue_account()
+    public async Task Issue_AdoptionWithoutRevenueAccount_Succeeds()
     {
         // A catalog edited between the two attempts must not block reconciliation of a document
         // that already exists — the search runs ahead of the line-account resolution.
@@ -794,7 +800,7 @@ public class ServiceIssueInvoiceTests
         Arrange(order, IceProduct(account: null));
         ArrangeAlreadyIssued(order, HoldedSalesDocumentKind.Invoice);
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _repo.Received(1).SaveIssuedInvoiceAsync(
             Arg.Any<Invoice>(), Arg.Any<Order>(), Arg.Any<CancellationToken>());
@@ -805,7 +811,7 @@ public class ServiceIssueInvoiceTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Unconfirmed_issuance_leaves_the_order_open_and_retries_the_same_document(bool recovery, bool stillDraft)
+    public async Task Issue_Unconfirmed_LeavesOrderOpen(bool recovery, bool stillDraft)
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -819,7 +825,7 @@ public class ServiceIssueInvoiceTests
                     HoldedSalesDocumentKind.Invoice, Arg.Any<HoldedSalesDocumentInput>(), Arg.Any<CancellationToken>())
                 .Returns(unconfirmed);
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         order.State.Should().Be(OrderState.Open);
@@ -830,7 +836,7 @@ public class ServiceIssueInvoiceTests
         _holded.FindSalesDocumentsByTagAsync($"humans-order-{order.Id}", Arg.Any<CancellationToken>())
             .Returns(Found((HoldedSalesDocumentKind.Invoice, unconfirmed with { IsDraft = false, DocNumber = "2026-0003" })));
 
-        var retry = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var retry = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         retry.Succeeded.Should().BeTrue();
         await _holded.Received(recovery ? 0 : 1).IssueSalesDocumentAsync(
@@ -840,7 +846,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_recovered_draft_whose_totals_change_at_approval_is_not_adopted()
+    public async Task Issue_DraftTotalsChangeAtApproval_IsNotAdopted()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -848,7 +854,7 @@ public class ServiceIssueInvoiceTests
             SalesDoc(docNumber: "", isDraft: true),
             SalesDoc(isDraft: false, subtotal: 110m, tax: 23.10m, total: 133.10m));
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*no longer matches*");
@@ -863,7 +869,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_recovered_draft_is_approved_before_it_is_adopted()
+    public async Task Issue_RecoveredDraft_IsApprovedFirst()
     {
         // Creation succeeded, approval did not. A draft books no revenue and carries no sequential
         // number, so adopting it as-is would freeze the order with no legal invoice behind it.
@@ -877,7 +883,7 @@ public class ServiceIssueInvoiceTests
         await _repo.SaveIssuedInvoiceAsync(
             Arg.Do<Invoice>(i => saved = i), Arg.Any<Order>(), Arg.Any<CancellationToken>());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _holded.Received(1).ApproveSalesDocumentAsync(
             HoldedSalesDocumentKind.Invoice, "doc-earlier", Arg.Any<CancellationToken>());
@@ -890,7 +896,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task An_approved_match_is_adopted_over_a_draft_left_beside_it()
+    public async Task Issue_ApprovedMatchBesideDraft_AdoptsApproved()
     {
         // Two earlier attempts, one of which got as far as approving. Approving the leftover draft
         // as well would book the revenue twice and hand out a second legal number.
@@ -904,7 +910,7 @@ public class ServiceIssueInvoiceTests
         await _repo.SaveIssuedInvoiceAsync(
             Arg.Do<Invoice>(i => saved = i), Arg.Any<Order>(), Arg.Any<CancellationToken>());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _holded.DidNotReceive().ApproveSalesDocumentAsync(
             Arg.Any<HoldedSalesDocumentKind>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -915,7 +921,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task An_approved_receipt_wins_over_an_invoice_draft_of_the_other_kind()
+    public async Task Issue_ApprovedReceiptBesideInvoiceDraft_AdoptsReceipt()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
@@ -927,7 +933,7 @@ public class ServiceIssueInvoiceTests
         await _repo.SaveIssuedInvoiceAsync(
             Arg.Do<Invoice>(i => saved = i), Arg.Any<Order>(), Arg.Any<CancellationToken>());
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _holded.DidNotReceive().ApproveSalesDocumentAsync(
             Arg.Any<HoldedSalesDocumentKind>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -936,13 +942,13 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task An_already_approved_recovered_document_is_not_approved_again()
+    public async Task Issue_RecoveredApprovedDocument_IsNotReapproved()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
         ArrangeAlreadyIssued(order, HoldedSalesDocumentKind.Invoice, SalesDoc(isDraft: false));
 
-        await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         await _holded.DidNotReceive().ApproveSalesDocumentAsync(
             Arg.Any<HoldedSalesDocumentKind>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -955,7 +961,7 @@ public class ServiceIssueInvoiceTests
     [InlineData(false, "subtotal")]
     [InlineData(false, "tax")]
     [InlineData(false, "total")]
-    public async Task A_new_document_with_mismatched_totals_stays_open_and_is_not_reissued(bool identified, string field)
+    public async Task Issue_NewDocumentTotalsMismatch_StaysOpen(bool identified, string field)
     {
         var order = CampOrder(identified: identified);
         Arrange(order, IceProduct());
@@ -970,7 +976,7 @@ public class ServiceIssueInvoiceTests
         _holded.IssueSalesDocumentAsync(kind, Arg.Any<HoldedSalesDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(document);
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*no longer matches*");
@@ -979,7 +985,7 @@ public class ServiceIssueInvoiceTests
         _holded.FindSalesDocumentsByTagAsync($"humans-order-{order.Id}", Arg.Any<CancellationToken>())
             .Returns(Found((kind, document)));
 
-        var retry = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var retry = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         retry.Succeeded.Should().BeFalse();
         retry.Refusal.Should().Match("*no longer matches*");
@@ -992,7 +998,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_recovered_document_whose_lines_differ_under_equal_totals_is_not_adopted()
+    public async Task Issue_RecoveredLinesDiffer_IsNotAdopted()
     {
         // 10 x EUR 6 + 10 x EUR 4 keeps every aggregate of 20 x EUR 5, but not the per-line prices
         // the order would freeze at.
@@ -1003,7 +1009,7 @@ public class ServiceIssueInvoiceTests
             Lines = [new(10m, 6m, 21m), new(10m, 4m, 21m)],
         });
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*differ from the order*");
@@ -1014,7 +1020,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_recovered_document_with_its_deposit_line_is_adopted()
+    public async Task Issue_RecoveredWithDepositLine_IsAdopted()
     {
         // 10 x EUR 5 at 21%: the VAT amount (10.50) differs from the rate the lines carry.
         var order = CampOrder(qty: 10);
@@ -1025,19 +1031,19 @@ public class ServiceIssueInvoiceTests
             Lines = [new(1m, 24.79m, 21m), new(10m, 5m, 21m)],
         });
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task A_recovered_document_whose_lines_could_not_be_read_is_not_adopted()
+    public async Task Issue_RecoveredLinesUnreadable_IsNotAdopted()
     {
         var order = CampOrder();
         Arrange(order, IceProduct());
         ArrangeAlreadyIssued(order, HoldedSalesDocumentKind.Invoice, SalesDoc(isDraft: true) with { Lines = [] });
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Refusal.Should().Match("*lines could not be read*");
         // Refused before approval: nothing new becomes a legal document.
@@ -1045,7 +1051,7 @@ public class ServiceIssueInvoiceTests
     }
 
     [HumansFact]
-    public async Task A_just_approved_document_is_frozen_on_its_totals_whatever_its_lines_read()
+    public async Task Issue_JustApprovedDocument_FreezesOnTotals()
     {
         // After this attempt approved the document, a line refusal would strand a legal factura behind an
         // order that can never freeze, so only the totals gate first issuance.
@@ -1055,14 +1061,14 @@ public class ServiceIssueInvoiceTests
                 HoldedSalesDocumentKind.Invoice, Arg.Any<HoldedSalesDocumentInput>(), Arg.Any<CancellationToken>())
             .Returns(SalesDoc(isDraft: false, id: "doc-1") with { Lines = [] });
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeTrue();
         order.State.Should().Be(OrderState.InvoiceIssued);
     }
 
     [HumansFact]
-    public async Task A_recovered_document_that_no_longer_matches_the_order_refuses_loudly()
+    public async Task Issue_RecoveredDocumentMismatch_IsRefused()
     {
         // The order stayed Open after the failed attempt, so the catalog moved under it. Freezing
         // it against a document that says something else is permanent; a rectificativa is a human
@@ -1071,7 +1077,7 @@ public class ServiceIssueInvoiceTests
         Arrange(order, IceProduct(unitPrice: 9m));
         ArrangeAlreadyIssued(order, HoldedSalesDocumentKind.Invoice);
 
-        var result = await _service.IssueInvoiceAsync(order.Id, _actor, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, _actor).IssueInvoiceAsync(order.Id);
 
         result.Succeeded.Should().BeFalse();
         result.Refusal.Should().Match("*no longer matches*");

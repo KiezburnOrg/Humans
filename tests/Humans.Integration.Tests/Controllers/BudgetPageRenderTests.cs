@@ -23,14 +23,14 @@ public class BudgetPageRenderTests(HumansTestDatabase database) : IntegrationTes
         "/Budget/Admin",
         "/Budget/Admin/Years",
         "/Finance/CashFlow",
-        "/Budget/Admin/AuditLog",
+        "/Budget/Admin/Changes",
     ];
 
     /// <summary>
     /// Without an active year every page renders its no-active-year view, the keys never show, and
     /// <c>/Finance/CashFlow</c> redirects home.
     /// </summary>
-    private async Task SeedActiveBudgetYearAsync(CancellationToken ct)
+    private async Task SeedActiveBudgetYearAsync()
     {
         var now = SystemClock.Instance.GetCurrentInstant();
         using var scope = Factory.Services.CreateScope();
@@ -79,64 +79,61 @@ public class BudgetPageRenderTests(HumansTestDatabase database) : IntegrationTes
             UpdatedAt = now,
         });
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Every_budget_page_renders_without_raw_resource_keys_or_unbound_tag_helpers()
+    public async Task BudgetPages_Render_NoRawKeys()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        await SeedActiveBudgetYearAsync(ct);
+        await SeedActiveBudgetYearAsync();
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         foreach (var url in Pages)
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render");
 
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
 
             html.Should().NotContain("Budget_", $"GET {url} rendered a raw resource key");
         }
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_budget_summary_page_renders_the_sections_own_copy()
+    public async Task BudgetSummary_Renders_OwnCopy()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        await SeedActiveBudgetYearAsync(ct);
+        await SeedActiveBudgetYearAsync();
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var html = await (await Client.GetAsync("/Budget/Summary", ct)).Content.ReadAsStringAsync(ct);
+        var html = await (await Client.GetAsync("/Budget/Summary")).Content.ReadAsStringAsync();
 
         html.Should().Contain("Total Income",
             because: "Budget_TotalIncome resolves through IStringLocalizer<BudgetResource>");
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Budget_pages_render_in_spanish_from_the_sections_satellite_assemblies()
+    public async Task BudgetPages_Spanish_UseSatelliteAssemblies()
     {
         // The neutral set is embedded in the main assembly and fallback is silent, so only Spanish proves the
         // satellites. HtmlEncoder escapes non-ASCII, so the checks stay on ASCII runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        await SeedActiveBudgetYearAsync(ct);
+        await SeedActiveBudgetYearAsync();
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         // Accept-Language doesn't reach a signed-in user: the PreferredLanguage provider short-circuits the chain. Switch
         // the way the UI does.
-        var switcherPage = await (await Client.GetAsync("/Budget/Summary", ct)).Content.ReadAsStringAsync(ct);
+        var switcherPage = await (await Client.GetAsync("/Budget/Summary")).Content.ReadAsStringAsync();
         var token = ExtractAntiForgeryToken(switcherPage);
         token.Should().NotBeNullOrEmpty();
         await Client.PostAsync("/Language/SetLanguage", new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("__RequestVerificationToken", token),
                 new KeyValuePair<string, string>("culture", "es"),
-            ]), ct);
+            ]));
 
-        var response = await Client.GetAsync("/Budget/Summary", ct);
+        var response = await Client.GetAsync("/Budget/Summary");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         html.Should().Contain("Presupuesto");        // Budget_TitleYear
         html.Should().Contain("Ingresos totales");   // Budget_TotalIncome
@@ -145,16 +142,15 @@ public class BudgetPageRenderTests(HumansTestDatabase database) : IntegrationTes
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_expenses_grid_resolves_budgets_carved_category_key()
+    public async Task ExpensesGrid_Renders_ResolvesCategoryKey()
     {
         // Expenses' report grid is the one call site outside Budget binding BudgetResource; a miss renders the raw key.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Expenses", ct);
+        var response = await Client.GetAsync("/Expenses");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().NotContain("Budget_ColCategory",
             because: "Expenses reads the key through Budget's set, not the ambient shared one");
     }

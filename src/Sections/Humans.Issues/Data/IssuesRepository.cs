@@ -1,3 +1,4 @@
+using Humans.Base.Data;
 using Humans.Issues.Services;
 using Humans.Issues.Domain;
 using Humans.Issues.Contracts;
@@ -6,40 +7,33 @@ using NodaTime;
 
 namespace Humans.Issues.Data;
 
-internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factory) : IIssuesRepository
+internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factory) : SectionRepository<IssuesDbContext>(factory), IIssuesRepository
 {
-    public async Task AddIssueAsync(Issue issue, CancellationToken ct = default)
-    {
-        await using var db = await factory.CreateDbContextAsync(ct);
-        db.Issues.Add(issue);
-        await db.SaveChangesAsync(ct);
-    }
+    public async Task AddIssueAsync(Issue issue, CancellationToken ct = default) =>
+        await InsertAsync(issue, ct);
 
-    public async Task<Issue?> GetByIdAsync(Guid id, CancellationToken ct = default)
-    {
-        await using var db = await factory.CreateDbContextAsync(ct);
-        return await db.Issues
+    public async Task<Issue?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+        await RunAsync(db => db.Issues
             .AsNoTracking()
             .Include(i => i.Comments)
-            .FirstOrDefaultAsync(i => i.Id == id, ct);
-    }
+            .FirstOrDefaultAsync(i => i.Id == id, ct), ct);
 
     public async Task<IReadOnlyList<Issue>> GetListAsync(
         IssueListFilter f,
         IReadOnlySet<string>? sectionFilter,
-        IReadOnlyCollection<Guid>? reporterFallback,
-        IReadOnlyCollection<Guid>? reporterFilter,
-        IReadOnlyCollection<Guid>? assigneeFilter,
+        Guid? reporterFallback,
+        Guid? reporterFilter,
+        Guid? assigneeFilter,
         CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
         IQueryable<Issue> q = db.Issues.AsNoTracking().Include(i => i.Comments);
 
         if (f.Statuses is { Length: > 0 }) q = q.Where(i => f.Statuses.Contains(i.Status));
         if (f.Categories is { Length: > 0 }) q = q.Where(i => f.Categories.Contains(i.Category));
         if (f.Sections is { Length: > 0 }) q = q.Where(i => f.Sections.Contains(i.Section));
-        if (reporterFilter is not null) q = q.Where(i => reporterFilter.Contains(i.ReporterUserId));
-        if (assigneeFilter is not null) q = q.Where(i => i.AssigneeUserId.HasValue && assigneeFilter.Contains(i.AssigneeUserId.Value));
+        if (reporterFilter is { } reporter) q = q.Where(i => i.ReporterUserId == reporter);
+        if (assigneeFilter is { } assignee) q = q.Where(i => i.AssigneeUserId == assignee);
         if (!string.IsNullOrWhiteSpace(f.SearchText))
         {
             // ILike, not Contains: Contains is case-sensitive on Postgres. Escape first so % and _ match literally.
@@ -51,10 +45,9 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
         if (sectionFilter is not null)
         {
             var sectionList = sectionFilter.ToList();
-            var fallback = reporterFallback ?? [];
             q = q.Where(i =>
                 (i.Section != null && sectionList.Contains(i.Section)) ||
-                fallback.Contains(i.ReporterUserId));
+                i.ReporterUserId == reporterFallback);
         }
 
         return await q
@@ -65,13 +58,13 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
 
     private static string EscapeLikePattern(string value)
         => value
-            .Replace("\\", "\\\\")
-            .Replace("%", "\\%")
-            .Replace("_", "\\_");
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 
     public async Task SaveTrackedIssueAsync(Issue issue, CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
         db.Attach(issue);
         db.Entry(issue).State = EntityState.Modified;
         await db.SaveChangesAsync(ct);
@@ -79,7 +72,7 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
 
     public async Task AddCommentAsync(IssueComment comment, Issue issue, CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
         // The comment insert and the caller's issue mutation must commit in one SaveChanges.
         db.Attach(issue);
         db.Entry(issue).State = EntityState.Modified;
@@ -89,20 +82,19 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
 
     public async Task<int> CountActionableAsync(
         IReadOnlySet<string>? sectionFilter,
-        IReadOnlyCollection<Guid>? viewerFallback,
+        Guid? viewerFallback,
         CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
         IQueryable<Issue> q = db.Issues.AsNoTracking()
             .Where(i => i.Status == IssueStatus.Open || i.Status == IssueStatus.Triage);
 
         if (sectionFilter is not null)
         {
             var sectionList = sectionFilter.ToList();
-            var fallback = viewerFallback ?? [];
             q = q.Where(i =>
                 (i.Section != null && sectionList.Contains(i.Section)) ||
-                fallback.Contains(i.ReporterUserId));
+                i.ReporterUserId == viewerFallback);
         }
 
         return await q.CountAsync(ct);
@@ -110,7 +102,7 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
 
     public async Task<IReadOnlyList<DistinctReporterRow>> GetReporterCountsAsync(CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
         var rows = await db.Issues.AsNoTracking()
             .GroupBy(i => i.ReporterUserId)
             .Select(g => new { UserId = g.Key, Count = g.Count() })
@@ -120,19 +112,35 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
         return rows.Select(r => new DistinctReporterRow(r.UserId, string.Empty, r.Count)).ToList();
     }
 
-    public async Task<IReadOnlyList<Issue>> GetForUserExportAsync(Guid userId, CancellationToken ct = default)
-    {
-        await using var db = await factory.CreateDbContextAsync(ct);
-        return await db.Issues
+    public async Task<IReadOnlyList<Issue>> GetForUserExportAsync(Guid userId, CancellationToken ct = default) =>
+        await RunAsync(db => db.Issues
             .AsNoTracking()
             .Include(i => i.Comments)
             .Where(i => i.ReporterUserId == userId || i.Comments.Any(c => c.SenderUserId == userId))
-            .ToListAsync(ct);
+            .ToListAsync(ct), ct);
+
+    public async Task<int> ReassignToUserAsync(Guid sourceUserId, Guid targetUserId, CancellationToken ct = default)
+    {
+        await using var db = await CreateDbContextAsync(ct);
+
+        foreach (var issue in await db.Issues
+                     .Where(i => i.ReporterUserId == sourceUserId || i.AssigneeUserId == sourceUserId)
+                     .ToListAsync(ct))
+        {
+            if (issue.ReporterUserId == sourceUserId)
+                db.Entry(issue).Property(nameof(Issue.ReporterUserId)).CurrentValue = targetUserId;
+            if (issue.AssigneeUserId == sourceUserId) issue.AssigneeUserId = targetUserId;
+        }
+
+        foreach (var comment in await db.IssueComments.Where(c => c.SenderUserId == sourceUserId).ToListAsync(ct))
+            db.Entry(comment).Property(nameof(IssueComment.SenderUserId)).CurrentValue = targetUserId;
+
+        return await db.SaveChangesAsync(ct);
     }
 
     public async Task EraseForUserAsync(Guid userId, CancellationToken ct = default)
     {
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
 
         // Own issues go entirely — comments cascade off the issue FK.
         var ownIssues = await db.Issues
@@ -164,14 +172,11 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
     }
 
     public async Task<IReadOnlyList<Issue>> GetExpiredTerminalAsync(
-        Instant cutoff, CancellationToken ct = default)
-    {
-        await using var db = await factory.CreateDbContextAsync(ct);
-        return await db.Issues
+        Instant cutoff, CancellationToken ct = default) =>
+        await RunAsync(db => db.Issues
             .AsNoTracking()
             .Where(i => i.ResolvedAt != null && i.ResolvedAt <= cutoff)
-            .ToListAsync(ct);
-    }
+            .ToListAsync(ct), ct);
 
     public async Task<int> DeleteByIdsAsync(
         IReadOnlyCollection<Guid> ids, CancellationToken ct = default)
@@ -179,7 +184,7 @@ internal sealed class IssuesRepository(IDbContextFactory<IssuesDbContext> factor
         if (ids.Count == 0) return 0;
 
         // Load-then-RemoveRange rather than ExecuteDeleteAsync, which the EF InMemory test provider does not support.
-        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var db = await CreateDbContextAsync(ct);
         var toDelete = await db.Issues
             .Where(i => ids.Contains(i.Id))
             .ToListAsync(ct);

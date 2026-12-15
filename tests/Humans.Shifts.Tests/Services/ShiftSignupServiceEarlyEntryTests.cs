@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Humans.Permissions.Contracts;
 using System.Globalization;
 using System.Resources;
@@ -37,7 +36,6 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
             .With(teamService)
             .With(teamService)
             .With(systemRoleService)
-            .With<IPermissionService>()
             .Build();
 
         var shiftRepo = new ShiftRepository(ShiftsDbFactory, ShiftsDb, Clock);
@@ -45,6 +43,7 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
         var shiftMgmt = new ShiftManagementService(
             shiftRepo,
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
@@ -63,7 +62,6 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
         _service = new ShiftSignupService(
             repo,
             Substitute.For<IVolunteerTrackingRepository>(),
-            shiftMgmt,
             NewCalendarResolver(),
             AuditLog,
             Substitute.For<INotificationEmitter>(),
@@ -71,6 +69,8 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
             Clock,
             NullLogger<ShiftSignupService>.Instance,
             users,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
+            Substitute.For<IPermissionLookup>(),
             localizer);
     }
 
@@ -78,7 +78,7 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
     public async Task SignUpAsync_IgnoresCapacityUsageFromDifferentEarlyEntryDay()
     {
         var (eventSettings, rota) = SeedBuildScenario();
-        eventSettings.EarlyEntryCapacity = new Dictionary<int, int>
+        Calendars[eventSettings.Id].EarlyEntryCapacity = new Dictionary<int, int>
         {
             [-3] = 2,
             [-2] = 1
@@ -87,7 +87,7 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
         var existingShift = SeedAllDayShift(rota, -3);
         var targetShift = SeedAllDayShift(rota, -2);
         SeedSignup(Guid.NewGuid(), existingShift.Id, SignupStatus.Confirmed);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.SignUpAsync(Guid.NewGuid(), targetShift.Id);
 
@@ -96,10 +96,10 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
     }
 
     [HumansFact(Timeout = 10000)]
-    public async Task SignUpRangeAsync_WarnsWhenLaterEarlyEntryDayIsFull()
+    public async Task SignUpRangeAsync_LaterEarlyEntryDayFull_Warns()
     {
         var (eventSettings, rota) = SeedBuildScenario();
-        eventSettings.EarlyEntryCapacity = new Dictionary<int, int>
+        Calendars[eventSettings.Id].EarlyEntryCapacity = new Dictionary<int, int>
         {
             [-3] = 2,
             [-2] = 2,
@@ -110,7 +110,7 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
         SeedAllDayShift(rota, -2);
         var finalDayShift = SeedAllDayShift(rota, -1);
         SeedSignup(Guid.NewGuid(), finalDayShift.Id, SignupStatus.Confirmed);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         // The day list is formatted in the current culture, which on a developer's machine is their own.
         using var culture = new Humans.Base.Extensions.CultureScope("en-US");
@@ -125,16 +125,20 @@ public sealed class ShiftSignupServiceEarlyEntryTests : ShiftsTestHarness
         var eventSettings = new EventSettings
         {
             Id = Guid.NewGuid(),
+            IsShiftBrowsingOpen = true,
+            CreatedAt = TestNow,
+            UpdatedAt = TestNow,
+        };
+        Calendars[eventSettings.Id] = new TestEventCalendar
+        {
+            Id = eventSettings.Id,
             EventName = "Test Event 2026",
             TimeZoneId = "Europe/Madrid",
             GateOpeningDate = new LocalDate(2026, 7, 1),
             BuildStartOffset = -14,
             EventEndOffset = 6,
             StrikeEndOffset = 9,
-            IsShiftBrowsingOpen = true,
             IsActive = true,
-            CreatedAt = TestNow,
-            UpdatedAt = TestNow
         };
         ShiftsDb.EventSettings.Add(eventSettings);
 

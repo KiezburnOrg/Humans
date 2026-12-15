@@ -61,6 +61,15 @@ public interface ITicketingPlatform : IApplicationService
     [ExternalWrite]
     Task ErasePersonalDataAsync(string platformOrderId, string email, CancellationToken ct = default);
 
+    /// <summary>
+    /// GDPR erasure for a whole event, once its post-event hold has passed: removes the personal data the platform keeps
+    /// for <paramref name="platformEventRef"/> that <see cref="ErasePersonalDataAsync"/> cannot reach (order logs, payment
+    /// billing details). Tickets calls it once per event. Idempotent. Throws when it could not, so the next run retries;
+    /// a no-op for a platform that keeps no such data.
+    /// </summary>
+    [ExternalWrite]
+    Task EraseEventPersonalDataAsync(string? platformEventRef, CancellationToken ct = default);
+
     /// <summary>What an admin needs to connect this platform, shown on Tickets' platforms page. Never throws.</summary>
     PlatformSetup Setup { get; }
 
@@ -114,7 +123,19 @@ public sealed record PaymentLedgerEntry(
     long AmountMinor,
     long FeeMinor,
     Guid? HumansOrderId,
-    string? Description);
+    string? Description)
+{
+    /// <summary>Maps Stripe reporting categories consistently across ticketing adapters.</summary>
+    public static PaymentLedgerEntryKind KindOf(string reportingCategory) => reportingCategory switch
+    {
+        "charge" or "charge_failure" or "partial_capture_reversal" => PaymentLedgerEntryKind.Charge,
+        "refund" or "refund_failure" => PaymentLedgerEntryKind.Refund,
+        "dispute" or "dispute_reversal" => PaymentLedgerEntryKind.Chargeback,
+        "fee" => PaymentLedgerEntryKind.Fee,
+        "payout" or "payout_reversal" => PaymentLedgerEntryKind.Payout,
+        _ => PaymentLedgerEntryKind.Other,
+    };
+}
 
 public enum PaymentLedgerEntryKind
 {
@@ -184,14 +205,12 @@ public sealed record PlatformSetting(string Name, string Purpose, bool IsSecret,
 public sealed record PlatformFinding(bool Ok, string Text);
 
 /// <summary>
-/// <paramref name="EventId"/> is the Humans (Settings) event the order is for; several events may sell at once.
 /// <paramref name="PlatformEventRef"/> is the event's id inside the platform (a pretix event slug, a Hi.Events event id),
 /// set per event in Tickets; null for a platform that needs none. <paramref name="ReturnUrl"/> is where the buyer lands
 /// after paying or abandoning; Tickets reads the outcome from <see cref="ITicketingPlatform.GetStatusAsync"/>.
 /// </summary>
 public sealed record PlatformOrderRequest(
     Guid OrderId,
-    Guid EventId,
     string? PlatformEventRef,
     string BuyerName,
     string BuyerEmail,

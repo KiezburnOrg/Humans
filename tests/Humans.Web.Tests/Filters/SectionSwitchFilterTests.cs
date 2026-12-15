@@ -4,13 +4,11 @@ using Humans.Web.Controllers;
 using Humans.Web.Filters;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
 using NSubstitute;
 using System.Reflection;
-using Xunit;
 
 namespace Humans.Web.Tests.Filters;
 
@@ -81,8 +79,8 @@ public class SectionSwitchFilterTests
         ];
 
         essential.Should().OnlyContain(section => !section.CanBeSwitchedOff);
-        ((ISection)new Humans.Teams.Section()).CanBeSwitchedOff.Should().BeTrue();
-        ((ISection)new Humans.Consent.Section()).CanBeSwitchedOff.Should().BeTrue();
+        new Humans.Teams.Section().CanBeSwitchedOff.Should().BeTrue();
+        new Humans.Consent.Section().CanBeSwitchedOff.Should().BeTrue();
     }
 
     /// <summary>Consent can be switched off, but a member's own data export and deletion request cannot go with it.</summary>

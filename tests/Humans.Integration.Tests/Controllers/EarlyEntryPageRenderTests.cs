@@ -1,8 +1,10 @@
 using System.Net;
+using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Integration.Tests.Infrastructure;
 using Humans.Settings.Contracts;
 using Humans.Teams.Services;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
 
@@ -25,20 +27,20 @@ public class EarlyEntryPageRenderTests(HumansTestDatabase database) : Integratio
     private const string RosterUrl = "/Shifts/Admin/EarlyEntry";
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_roster_renders_a_seeded_grant_with_its_table_and_tag_helpers()
+    public async Task Roster_SeededGrant_RendersTable()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        await SeedTeamEarlyEntryGrantAsync(userId, new LocalDate(2026, 8, 20), "Effigy build", ct);
+        await SeedTeamEarlyEntryGrantAsync(userId, new LocalDate(2026, 8, 20), "Effigy build");
 
-        var response = await Client.GetAsync(RosterUrl, ct);
+        var response = await Client.GetAsync(RosterUrl);
         response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {RosterUrl} must render");
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         // Proves the view resolved, not just the route.
         html.Should().Contain("Early Entry Roster");
+        html.Should().Contain("Download spreadsheet");
         html.Should().Contain("Everyone granted early entry");
 
         // The table branch. Without the seed above, none of these three exist on the page.
@@ -54,13 +56,25 @@ public class EarlyEntryPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task A_volunteer_cannot_reach_the_roster()
+    public async Task Export_Board_CanOnlyReadRoster()
     {
-        // An internal controller in another assembly, guarded by a policy Shifts registers, not this section.
-        var ct = Xunit.TestContext.Current.CancellationToken;
+        await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Board);
+
+        var html = await Client.GetStringAsync(RosterUrl);
+        html.Should().Contain("Early Entry Roster").And.NotContain("Download spreadsheet");
+
+        var response = await Client.GetAsync($"{RosterUrl}/Xlsx");
+        response.StatusCode.Should().Be(HttpStatusCode.Found);
+        response.Headers.Location?.AbsolutePath.Should().Be("/Account/AccessDenied");
+    }
+
+    [HumansFact(Timeout = 120000)]
+    public async Task Roster_Volunteer_IsDenied()
+    {
+        // An internal controller in another assembly, guarded by the policy EarlyEntry's Section registers.
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync(RosterUrl, ct);
+        var response = await Client.GetAsync(RosterUrl);
 
         response.StatusCode.Should().Be(HttpStatusCode.Found, $"GET {RosterUrl} must be gated");
         response.Headers.Location?.AbsolutePath.Should().Be("/Account/AccessDenied",
@@ -68,9 +82,14 @@ public class EarlyEntryPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     private async Task SeedTeamEarlyEntryGrantAsync(
-        Guid userId, LocalDate entryDate, string projectName, CancellationToken ct)
+        Guid userId, LocalDate entryDate, string projectName)
     {
         await using var scope = Factory.Services.CreateAsyncScope();
+        // Teams reads the caller itself; the grant is added as the signed-in Admin, as the page would.
+        scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>().HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test")),
+        };
         var write = scope.ServiceProvider.GetRequiredService<ITeamManagementService>();
         var eventId = Guid.NewGuid();
         await scope.ServiceProvider.GetRequiredService<IEventSettingsSeeding>().CreateActiveEventAsync(
@@ -85,19 +104,19 @@ public class EarlyEntryPageRenderTests(HumansTestDatabase database) : Integratio
                 StrikeEndOffset: 9,
                 EarlyEntryCapacity: new Dictionary<int, int>(),
                 BarriosEarlyEntryAllocation: null,
-                EarlyEntryClose: null), ct);
+                EarlyEntryClose: null), CancellationToken.None);
 
         // A fresh team: the flag flip below is a real write, and the seeded system teams are shared.
         var team = await write.CreateTeamAsync(
-            "Build Crew", "EE fixture", requiresApproval: false, cancellationToken: ct);
+            "Build Crew", "EE fixture", requiresApproval: false, cancellationToken: CancellationToken.None);
 
         // Only a team with EarlyEntryEnabled contributes grants, and AddEarlyEntryGrantAsync
         // rejects a disabled one.
         await write.UpdateTeamAsync(
             team.Id, team.Name, team.Description, team.RequiresApproval, isActive: true,
-            earlyEntryEnabled: true, cancellationToken: ct);
+            earlyEntryEnabled: true, cancellationToken: CancellationToken.None);
 
-        var result = await write.AddEarlyEntryGrantAsync(team.Id, userId, entryDate, projectName, userId, eventId, ct);
+        var result = await write.AddEarlyEntryGrantAsync(team.Id, userId, entryDate, projectName, eventId, CancellationToken.None);
         result.Refusal.Should().BeNull();
     }
 }

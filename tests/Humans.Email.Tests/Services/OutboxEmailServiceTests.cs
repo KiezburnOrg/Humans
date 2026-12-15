@@ -1,17 +1,14 @@
-using Humans.Testing;
 using Microsoft.Extensions.Logging;
 using Humans.Base.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using AwesomeAssertions;
-using Humans.Base.Interfaces;
 using Humans.Email.Contracts;
 using Humans.Users.Contracts;
 using Humans.Email.Services;
 using Humans.Base.Enums;
 using Humans.Email.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using NodaTime.Testing;
@@ -42,17 +39,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
     // InternalsVisibleTo on it.
     private readonly FakeClock _clock = new(Instant.FromUtc(2026, 3, 1, 12, 0));
 
-    private static DbContextOptions<TContext> NewSectionDbOptions<TContext>()
-        where TContext : DbContext =>
-        new DbContextOptionsBuilder<TContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
-
     public void Dispose() => _emailDb.Dispose();
 
     private readonly OutboxEmailService _service;
-    private readonly IHumansMetrics _metrics = Substitute.For<IHumansMetrics>();
     private readonly IImmediateOutboxProcessor _immediate = Substitute.For<IImmediateOutboxProcessor>();
     private readonly ICommunicationPreferenceManagement _commPrefService = Substitute.For<ICommunicationPreferenceManagement>();
     private readonly IEmailBodyComposer _bodyComposer = Substitute.For<IEmailBodyComposer>();
@@ -66,7 +55,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
         _bodyComposer.Compose(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>())
             .Returns(ci => ((string)ci[0], "plain-text-stub"));
 
-        var emailDbOptions = NewSectionDbOptions<EmailDbContext>();
+        var emailDbOptions = TestDbOptions.InMemory<EmailDbContext>();
         _emailDb = new EmailDbContext(emailDbOptions);
         var repo = new EmailOutboxRepository(new TestDbContextFactory<EmailDbContext>(emailDbOptions));
 
@@ -75,7 +64,6 @@ public sealed class OutboxEmailServiceTests : IDisposable
             _bodyComposer,
             _immediate,
             _transport,
-            _metrics,
             _clock,
             _commPrefService,
             NullLogger<OutboxEmailService>.Instance);
@@ -99,9 +87,8 @@ public sealed class OutboxEmailServiceTests : IDisposable
     [InlineData("a")]
     [InlineData("😀")]
     [InlineData("<")]
-    public async Task ComposerSelfSend_ValidMaximumSubject_QueuesWithoutLosingTheFullSubject(string character)
+    public async Task ComposerSelfSend_MaximumSubject_KeepsFullSubject(string character)
     {
-        var ct = TestContext.Current.CancellationToken;
         var userId = Guid.NewGuid();
         var localizer = Substitute.For<IStringLocalizer<EmailResource>>().AddFormatting();
         localizer["Email_ComposerSelfTest_Subject"].Returns(new LocalizedString("subject", "[Test] {0}"));
@@ -110,15 +97,15 @@ public sealed class OutboxEmailServiceTests : IDisposable
             .Returns(UserInfo.Create(new User { Id = userId, Email = "self@example.com" }, [], [], null));
         var selfSend = new ComposerSelfSendService(
             users, _service,
-            Substitute.For<Humans.AuditLog.Contracts.IAuditLogService>(), localizer,
+            Substitute.For<Humans.Audit.Contracts.IAuditLogService>(), localizer,
             NullLogger<ComposerSelfSendService>.Instance);
         var subject = string.Concat(Enumerable.Repeat(character, 1000));
         _bodyComposer.Compose(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>())
             .Returns(call => (call.ArgAt<string>(0), HtmlPlainTextConverter.Convert(call.ArgAt<string>(0))));
 
-        await selfSend.SendToSelfAsync(userId, subject, "Original body", ct);
+        await selfSend.SendToSelfAsync(userId, subject, "Original body");
 
-        var row = (await _emailDb.EmailOutboxMessages.AsNoTracking().ToListAsync(ct)).Should().ContainSingle().Subject;
+        var row = (await _emailDb.EmailOutboxMessages.AsNoTracking().ToListAsync()).Should().ContainSingle().Subject;
         row.Subject.EnumerateRunes().Should().HaveCount(1000);
         row.Subject.Should().EndWith("…");
         row.HtmlBody.Should().Contain(WebUtility.HtmlEncode("[Test] " + subject)).And.Contain("Original body");
@@ -129,12 +116,12 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_SubjectAtUnicodeCharacterLimit_PreservesHeaderAndBody()
+    public async Task SendAsync_SubjectAtUnicodeLimit_IsPreserved()
     {
         var subject = string.Concat(Enumerable.Repeat("😀", 1000));
-        await _service.SendAsync(Message(subject: subject), TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(subject: subject));
 
-        var row = (await _emailDb.EmailOutboxMessages.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken))
+        var row = (await _emailDb.EmailOutboxMessages.AsNoTracking().ToListAsync())
             .Should().ContainSingle().Subject;
         row.Subject.Should().Be(subject);
         row.HtmlBody.Should().Be(Message().HtmlBody);
@@ -145,18 +132,16 @@ public sealed class OutboxEmailServiceTests : IDisposable
     [InlineData(false)]
     public async Task SendAsync_StableDeliveryId_ReusesOnlyExplicitlyIdentifiedDeliveries(bool stable)
     {
-        var ct = TestContext.Current.CancellationToken;
         var message = Message() with { DeliveryId = stable ? Guid.NewGuid() : null };
-        await _service.SendAsync(message, ct);
-        await _service.SendAsync(message with { Subject = "Changed on retry" }, ct);
-        var rows = await _emailDb.EmailOutboxMessages.AsNoTracking().ToListAsync(ct);
+        await _service.SendAsync(message);
+        await _service.SendAsync(message with { Subject = "Changed on retry" });
+        var rows = await _emailDb.EmailOutboxMessages.AsNoTracking().ToListAsync();
         rows.Should().HaveCount(stable ? 1 : 2);
         if (stable)
         {
             rows[0].Id.Should().Be(message.DeliveryId!.Value);
             rows[0].Subject.Should().Be(message.Subject);
         }
-        _metrics.Received(stable ? 1 : 2).RecordEmailQueued(message.TemplateName);
     }
 
     [HumansTheory]
@@ -164,7 +149,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Transport_RedactedLogsRetainOnlyTemplateAndFailureType(bool smtp, bool redact)
+    public async Task Transport_RedactedLogs_KeepOnlyTemplateFailureType(bool smtp, bool redact)
     {
         const string recipient = "erased[invalid";
         const string subject = "Goodbye Erased Name";
@@ -176,8 +161,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
             : new StubEmailTransport((ILogger<StubEmailTransport>)logger);
         // Invalid MIME recipient fails before any network call, exercising SMTP's failure logging.
         var failure = await Record.ExceptionAsync(() => transport.SendAsync(
-            recipient, "Erased Name", subject, "private body", null,
-            cancellationToken: TestContext.Current.CancellationToken, redact: redact, templateName: template));
+            recipient, "Erased Name", subject, "private body", null, redact: redact, templateName: template));
 
         if (smtp) failure.Should().NotBeNull();
         else failure.Should().BeNull();
@@ -199,7 +183,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SmtpDisconnectFailure_PreservesAcceptanceAndRedactedLogging(bool redact)
+    public async Task Smtp_DisconnectFails_KeepsAcceptance(bool redact)
     {
         const string recipient = "erased@example.com";
         const string subject = "Goodbye Erased Name";
@@ -215,8 +199,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
             CreateClient = () => smtp
         };
 
-        await transport.SendAsync(recipient, "Erased Name", subject, "private body", null,
-            cancellationToken: TestContext.Current.CancellationToken, redact: redact, templateName: template);
+        await transport.SendAsync(recipient, "Erased Name", subject, "private body", null, redact: redact, templateName: template);
 
         var logs = logger.ReceivedCalls()
             .Where(call => string.Equals(call.GetMethodInfo().Name, "Log", StringComparison.Ordinal))
@@ -248,9 +231,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
             .Returns(call => composer.Compose(call.ArgAt<string>(0), call.ArgAt<string?>(1), call.ArgAt<string?>(2)));
         const string html = "<h2>Confirm address</h2><p><a href=\"https://humans.example/verify?t=A%2FB&amp;email=a%40example.com\">Verify email</a></p>";
 
-        await _service.SendAsync(Message(html: html), TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(html: html));
 
-        var queued = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var queued = await _emailDb.EmailOutboxMessages.SingleAsync();
         queued.PlainTextBody.Should().Be(
             "Confirm address\n\nVerify email (https://humans.example/verify?t=A%2FB&email=a%40example.com)");
         queued.HtmlBody.Should().Contain("https://humans.example/verify?t=A%2FB&amp;email=a%40example.com");
@@ -292,9 +275,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
         _commPrefService.GenerateBrowserUnsubscribeUrl(userId, MessageCategory.Governance).Returns(unsubscribeUrl);
         var message = Message(category: MessageCategory.Governance, userId: userId) with { Culture = culture };
 
-        await _service.SendAsync(message, TestContext.Current.CancellationToken);
+        await _service.SendAsync(message);
 
-        var queued = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var queued = await _emailDb.EmailOutboxMessages.SingleAsync();
         queued.HtmlBody.Should().Contain(WebUtility.HtmlEncode(expected));
         queued.HtmlBody.Should().Contain(WebUtility.HtmlEncode(unsubscribeUrl));
         queued.PlainTextBody.Should().Be($"Body\n\n{expected} ({unsubscribeUrl})");
@@ -304,9 +287,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
     [HumansFact]
     public async Task SendAsync_CreatesOutboxRowWithCorrectFields()
     {
-        await _service.SendAsync(Message(subject: "Access Suspended", html: "<p>Hello Alice</p>"), TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(subject: "Access Suspended", html: "<p>Hello Alice</p>"));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.RecipientEmail.Should().Be("alice@example.com");
         msg.RecipientName.Should().Be("Alice");
         msg.Subject.Should().Be("Access Suspended");
@@ -318,18 +301,17 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_DoNotPersist_SendsThroughTransportAndWritesNoRow()
+    public async Task SendAsync_DoNotPersist_WritesNoRow()
     {
         await _service.SendAsync(
-            Message(template: "account_deleted", html: "<p>Goodbye</p>", doNotPersist: true),
-            TestContext.Current.CancellationToken);
+            Message(template: "account_deleted", html: "<p>Goodbye</p>", doNotPersist: true));
 
         await _transport.Received(1).SendAsync(
             "alice@example.com", "Alice", "Subject",
             Arg.Is<string>(h => h.Contains("<p>Goodbye</p>")), "plain-text-stub",
             Arg.Any<string?>(), Arg.Any<IDictionary<string, string>?>(), Arg.Any<CancellationToken>(), true, "account_deleted");
 
-        (await _emailDb.EmailOutboxMessages.AnyAsync(TestContext.Current.CancellationToken))
+        (await _emailDb.EmailOutboxMessages.AnyAsync())
             .Should().BeFalse();
     }
 
@@ -340,18 +322,16 @@ public sealed class OutboxEmailServiceTests : IDisposable
     public async Task SendAsync_DoNotPersist_TestAddressNeverReachesTransport(string address)
     {
         await _service.SendAsync(
-            Message(template: "account_deleted", doNotPersist: true) with { RecipientEmail = address },
-            TestContext.Current.CancellationToken);
+            Message(template: "account_deleted", doNotPersist: true) with { RecipientEmail = address });
 
         _transport.ReceivedCalls().Should().BeEmpty();
-        _metrics.DidNotReceive().RecordEmailQueued(Arg.Any<string>());
         (await _emailDb.EmailOutboxMessages.AnyAsync(TestContext.Current.CancellationToken)).Should().BeFalse();
     }
 
     [HumansFact]
     public async Task SendAsync_WithoutDoNotPersist_DoesNotCallTransportDirectly()
     {
-        await _service.SendAsync(Message(), TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message());
 
         await _transport.DidNotReceive().SendAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string>(), Arg.Any<string>(),
@@ -360,35 +340,27 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_RecordsEmailQueuedMetricKeyedOnTemplate()
+    public async Task SendAsync_Urgent_RunsImmediateProcessor()
     {
-        await _service.SendAsync(Message(template: "access_suspended"), TestContext.Current.CancellationToken);
-        _metrics.Received(1).RecordEmailQueued("access_suspended");
-    }
-
-    [HumansFact]
-    public async Task SendAsync_Urgent_RunsImmediateProcessorAndPersistsTheFlag()
-    {
-        await _service.SendAsync(Message() with { Urgent = true }, TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message() with { Urgent = true });
 
         _immediate.Received(1).TriggerImmediate();
-        (await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken)).Urgent.Should().BeTrue();
+        (await _emailDb.EmailOutboxMessages.SingleAsync()).Urgent.Should().BeTrue();
     }
 
     [HumansFact]
     public async Task SendAsync_ImmediateTriggerFailure_KeepsSuccessfullyQueuedMessage()
     {
         _immediate.When(processor => processor.TriggerImmediate())
-            .Do(_ => throw new InvalidOperationException("Hangfire unavailable"));
+            .Do(_ => throw new InvalidOperationException("Cron unavailable"));
 
-        await _service.SendAsync(Message(template: "magic_link_login") with { Urgent = true }, TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(template: "magic_link_login") with { Urgent = true });
 
-        var queued = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var queued = await _emailDb.EmailOutboxMessages.SingleAsync();
         queued.TemplateName.Should().Be("magic_link_login");
         queued.Status.Should().Be(EmailOutboxStatus.Queued);
         queued.PickedUpAt.Should().BeNull();
         queued.RetryCount.Should().Be(0);
-        _metrics.Received(1).RecordEmailQueued("magic_link_login");
         _immediate.Received(1).TriggerImmediate();
     }
 
@@ -396,10 +368,10 @@ public sealed class OutboxEmailServiceTests : IDisposable
     public async Task SendAsync_NotUrgent_DoesNotRunImmediateProcessor()
     {
         // The template name alone no longer decides it.
-        await _service.SendAsync(Message(template: "magic_link_login"), TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(template: "magic_link_login"));
 
         _immediate.DidNotReceive().TriggerImmediate();
-        (await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken)).Urgent.Should().BeFalse();
+        (await _emailDb.EmailOutboxMessages.SingleAsync()).Urgent.Should().BeFalse();
     }
 
     [HumansFact]
@@ -408,18 +380,18 @@ public sealed class OutboxEmailServiceTests : IDisposable
         await _service.SendAsync(Message(
             template: "facilitated_message",
             category: MessageCategory.FacilitatedMessages,
-            replyTo: "dave@example.com"), TestContext.Current.CancellationToken);
+            replyTo: "dave@example.com"));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.ReplyTo.Should().Be("dave@example.com");
     }
 
     [HumansFact]
-    public async Task SendAsync_NullCategory_NeverSuppressesAndStampsNoUnsubscribe()
+    public async Task SendAsync_NullCategory_IsNeverSuppressed()
     {
-        await _service.SendAsync(Message(category: null, userId: Guid.NewGuid()), TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(category: null, userId: Guid.NewGuid()));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.ExtraHeaders.Should().NotContain("List-Unsubscribe", "always-send mail carries no List-Unsubscribe headers");
         msg.ExtraHeaders.Should().Contain("Feedback-ID");
         await _commPrefService.DidNotReceive()
@@ -428,12 +400,11 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_SystemCategory_NeverSuppressesAndStampsNoUnsubscribe()
+    public async Task SendAsync_SystemCategory_IsNeverSuppressed()
     {
-        await _service.SendAsync(Message(template: "signup_rejected", category: MessageCategory.System, userId: Guid.NewGuid()),
-            TestContext.Current.CancellationToken);
+        await _service.SendAsync(Message(template: "signup_rejected", category: MessageCategory.System, userId: Guid.NewGuid()));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.ExtraHeaders.Should().NotContain("List-Unsubscribe");
         msg.ExtraHeaders.Should().Contain("Feedback-ID");
         await _commPrefService.DidNotReceive()
@@ -441,14 +412,13 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_StampsFeedbackIdWithTemplateCategoryAndCampaign()
+    public async Task SendAsync_Campaign_StampsFeedbackId()
     {
         var campaignId = Guid.NewGuid();
         await _service.SendAsync(Message(
-            template: "campaign_code", category: MessageCategory.CampaignCodes, campaignId: campaignId),
-            TestContext.Current.CancellationToken);
+            template: "campaign_code", category: MessageCategory.CampaignCodes, campaignId: campaignId));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         var headers = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(msg.ExtraHeaders!);
         headers!["Feedback-ID"].Should().Be($"campaign_code:{campaignId}:CampaignCodes:humans-nobodies");
     }
@@ -457,10 +427,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
     public async Task SendAsync_StampsFeedbackIdWithNoneWhenCampaignIdMissing()
     {
         await _service.SendAsync(Message(
-            template: "campaign_code", category: MessageCategory.CampaignCodes),
-            TestContext.Current.CancellationToken);
+            template: "campaign_code", category: MessageCategory.CampaignCodes));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         var headers = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(msg.ExtraHeaders!);
         headers!["Feedback-ID"].Should().Be($"campaign_code:none:CampaignCodes:humans-nobodies");
     }
@@ -469,8 +438,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
     public async Task SendAsync_DoNotPersist_PassesFeedbackIdToTransport()
     {
         await _service.SendAsync(
-            Message(template: "account_deleted", doNotPersist: true),
-            TestContext.Current.CancellationToken);
+            Message(template: "account_deleted", doNotPersist: true));
 
         await _transport.Received(1).SendAsync(
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>(),
@@ -480,7 +448,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_WhenUserOptedOutOfCategory_DoesNotCreateOutboxRow()
+    public async Task SendAsync_OptedOutOfCategory_CreatesNoRow()
     {
         var userId = Guid.NewGuid();
         _commPrefService.IsOptedOutAsync(userId, MessageCategory.TeamUpdates, Arg.Any<CancellationToken>())
@@ -488,14 +456,14 @@ public sealed class OutboxEmailServiceTests : IDisposable
 
         await _service.SendAsync(Message(
             recipient: "charlie@example.com", name: "Charlie",
-            template: "added_to_team", category: MessageCategory.TeamUpdates, userId: userId), TestContext.Current.CancellationToken);
+            template: "added_to_team", category: MessageCategory.TeamUpdates, userId: userId));
 
-        (await _emailDb.EmailOutboxMessages.ToListAsync(TestContext.Current.CancellationToken)).Should()
+        (await _emailDb.EmailOutboxMessages.ToListAsync()).Should()
             .BeEmpty("the email is suppressed because the user opted out of TeamUpdates");
     }
 
     [HumansFact]
-    public async Task SendAsync_WhenOptedIn_StampsUnsubscribeHeadersAndUrl()
+    public async Task SendAsync_OptedIn_StampsUnsubscribeHeaders()
     {
         var userId = Guid.NewGuid();
         _commPrefService.IsOptedOutAsync(userId, MessageCategory.Governance, Arg.Any<CancellationToken>())
@@ -510,9 +478,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
 
         await _service.SendAsync(Message(
             recipient: "grace@example.com", name: "Grace",
-            template: "application_approved", category: MessageCategory.Governance, userId: userId), TestContext.Current.CancellationToken);
+            template: "application_approved", category: MessageCategory.Governance, userId: userId));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.UserId.Should().Be(userId);
         msg.ExtraHeaders.Should().NotBeNull("List-Unsubscribe headers must be stamped for opt-outable mail");
         _bodyComposer.Received().Compose(Arg.Any<string>(), "https://example.com/Unsubscribe/abc");
@@ -530,25 +498,23 @@ public sealed class OutboxEmailServiceTests : IDisposable
         await _service.SendAsync(Message(
             recipient: "zoe@example.com", name: "Zoe",
             template: "application_approved", category: MessageCategory.Governance,
-            replyTo: "reply@example.com", userId: userId), TestContext.Current.CancellationToken);
+            replyTo: "reply@example.com", userId: userId));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.UserId.Should().Be(userId);
-#pragma warning disable CS0618 // a retired column must stay unwritten until its drop is approved
-        msg.CampaignGrantId.Should().BeNull();
-#pragma warning restore CS0618
+        _emailDb.Entry(msg).Property<Guid?>("CampaignGrantId").CurrentValue.Should().BeNull();
         msg.ReplyTo.Should().Be("reply@example.com");
         msg.ExtraHeaders.Should().NotBeNull();
     }
 
     [HumansFact]
-    public async Task SendAsync_NoUser_IsNeverResolvedFromTheAddress_AndCarriesNoOptOut()
+    public async Task SendAsync_NoUser_IsNotResolvedFromAddress()
     {
         await _service.SendAsync(Message(
             recipient: "camp@example.com", template: "facilitated_message",
-            category: MessageCategory.FacilitatedMessages, userId: null), TestContext.Current.CancellationToken);
+            category: MessageCategory.FacilitatedMessages, userId: null));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.UserId.Should().BeNull();
         msg.ExtraHeaders.Should().NotContain("List-Unsubscribe");
         await _commPrefService.DidNotReceive()
@@ -557,7 +523,7 @@ public sealed class OutboxEmailServiceTests : IDisposable
     }
 
     [HumansFact]
-    public async Task SendAsync_CampaignCodesCategory_NeverSuppressesAndStampsNoUnsubscribe()
+    public async Task SendAsync_CampaignCodesCategory_IsNeverSuppressed()
     {
         // CampaignCodes is always-on by design:
         // the opt-out it would advertise can never take effect, so the transport must not
@@ -566,9 +532,9 @@ public sealed class OutboxEmailServiceTests : IDisposable
         var userId = Guid.NewGuid();
 
         await _service.SendAsync(Message(
-            template: "campaign_code", category: MessageCategory.CampaignCodes, userId: userId), TestContext.Current.CancellationToken);
+            template: "campaign_code", category: MessageCategory.CampaignCodes, userId: userId));
 
-        var msg = await _emailDb.EmailOutboxMessages.SingleAsync(TestContext.Current.CancellationToken);
+        var msg = await _emailDb.EmailOutboxMessages.SingleAsync();
         msg.ExtraHeaders.Should().NotContain("List-Unsubscribe", "campaign codes are always-on; there is no opt-out to advertise");
         await _commPrefService.DidNotReceive()
             .IsOptedOutAsync(Arg.Any<Guid>(), Arg.Any<MessageCategory>(), Arg.Any<CancellationToken>());

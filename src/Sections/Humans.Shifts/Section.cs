@@ -1,11 +1,10 @@
-using Humans.Base.Extensions;
+using Humans.Google.Contracts;
 using System.Globalization;
-using System.Security.Claims;
 using Humans.Base;
 using Humans.Base.Authorization;
 using Humans.Base.Constants;
 using Humans.Base.Hosting;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Base.Interfaces.Caching;
 using Humans.Base.Models;
@@ -21,6 +20,7 @@ using Humans.Shifts.Authorization;
 using Humans.Shifts.Contracts;
 using Humans.Shifts.Data;
 using Humans.Shifts.Helpers;
+using Humans.Shifts.Mcp;
 using Humans.Shifts.Models;
 using Humans.Shifts.Services;
 using Humans.Shifts.Services.Demo;
@@ -37,11 +37,12 @@ using Microsoft.Extensions.Localization;
 using NodaTime;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
+using Humans.Shifts.Controllers;
 
 namespace Humans.Shifts;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     IIssueQueueOwner,
     ISectionRoles,
     ISectionAccessMatrix,
@@ -68,7 +69,7 @@ public sealed class Section :
             FormerNames: ["VolunteerCoordinator"]),
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, ShiftsAuditActions>();
         services.AddSingleton<INotificationSourceContributor, ShiftsNotificationSources>();
@@ -78,7 +79,9 @@ public sealed class Section :
         services.AddScoped<IShiftManagementRepository>(sp => sp.GetRequiredService<ShiftRepository>());
         // Inner services are keyed-only: every write goes through CachingShiftService, which refreshes the rotas it touched.
         const string inner = CachingShiftService.InnerServiceKey;
+        services.AddScoped<ShiftsCaller>();
         services.AddKeyedScoped<ShiftManagementService>(inner);
+        services.AddScoped<INotificationMeterContributor>(sp => sp.GetRequiredKeyedService<ShiftManagementService>(inner));
         services.AddKeyedScoped<IShiftManagement>(inner, (sp, k) => sp.GetRequiredKeyedService<ShiftManagementService>(k));
         services.AddKeyedScoped<IShiftRotaRows>(inner, (sp, k) => sp.GetRequiredKeyedService<ShiftManagementService>(k));
         services.AddKeyedScoped<IUserMerge>(inner, (sp, k) => sp.GetRequiredKeyedService<ShiftManagementService>(k));
@@ -108,7 +111,7 @@ public sealed class Section :
         services.AddSingleton<ICacheStats>(sp => sp.GetRequiredService<CachingShiftService>());
         services.AddHostedService(sp => sp.GetRequiredService<CachingShiftService>());
 
-        services.AddScoped<IBurnSettingsService, BurnSettingsService>();
+        services.AddScoped<IBurnSettingsService>(sp => sp.GetRequiredService<EventCalendarResolver>());
 
         services.AddScoped<EventCalendarResolver>();
 
@@ -130,6 +133,7 @@ public sealed class Section :
         services.AddScoped<ShiftVolunteerSearchBuilder>();
 
         services.AddScoped<IWorkloadService, WorkloadService>();
+        services.AddScoped<IGoogleGroupMembershipSource, ShiftGoogleGroupSource>();
 
         services.AddScoped<IRotaCoordinatorMessageService, RotaCoordinatorMessageService>();
 
@@ -137,6 +141,8 @@ public sealed class Section :
         services.AddScoped<IEmailPreviewContributor, ShiftsEmailPreviews>();
 
         services.AddScoped<IAuthorizationHandler, IsAnyTeamManagerOrCoordinatorHandler>();
+        services.AddScoped<IAuthorizationHandler, ShiftsManagerHandler>();
+        services.AddMcpServer().WithTools<ShiftsTool>().WithTools<ShiftManagerTool>();
 
         // Base cannot name these enums, so the section registers them. An unregistered value falls back to
         // "bg-secondary" silently; ShiftsBadgeRowsTests pins every row.
@@ -193,37 +199,38 @@ public sealed class Section :
         }
     ];
 
+    private static readonly AdminNavItem DashboardLink =
+        AdminLink<ShiftDashboardController>("Dashboard", nameof(ShiftDashboardController.Index), "fa-solid fa-gauge", ShiftsPolicies.DepartmentRead);
+
+    private static readonly AdminNavItem WorkloadLink =
+        AdminLink<ShiftWorkloadAdminController>("Workload", nameof(ShiftWorkloadAdminController.Index), "fa-solid fa-scale-unbalanced", ShiftsPolicies.Read);
+
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Shifts", [
-            new("Dashboard",         "ShiftDashboard",      "Index",          null, null, "fa-solid fa-gauge",            ShiftsPolicies.DepartmentRead),
-            new("Summary by camp",   "Shifts",              "Summary",        null, null, "fa-solid fa-campground",       ShiftsPolicies.DepartmentRead),
-            new("Volunteer tracking","VolunteerTracking",   "Index",          null, null, "fa-solid fa-user-clock",       ShiftsPolicies.Read),
-            new("Workload",          "ShiftWorkloadAdmin",  "Index",          null, null, "fa-solid fa-scale-unbalanced", ShiftsPolicies.Read),
-            new("Post-event stats",  "ShiftDashboard",      "PostEventStats", null, null, "fa-solid fa-chart-bar",        ShiftsPolicies.Read),
+        AdminGroup([
+            DashboardLink,
+            AdminLink<ShiftsController>("Summary by camp", nameof(ShiftsController.Summary), "fa-solid fa-campground", ShiftsPolicies.DepartmentRead),
+            AdminLink<VolunteerTrackingController>("Volunteer tracking", nameof(VolunteerTrackingController.Index), "fa-solid fa-user-clock", ShiftsPolicies.Read),
+            WorkloadLink,
+            AdminLink<ShiftDashboardController>("Post-event stats", nameof(ShiftDashboardController.PostEventStats), "fa-solid fa-chart-bar", ShiftsPolicies.Read),
+            AdminLink<ShiftCopyAdminController>("Copy last event", nameof(ShiftCopyAdminController.Index), "fa-solid fa-copy", PolicyNames.AdminOnly),
         ])
     ];
 
     IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
     [
-        new AdminTile("shifts.coverage", "Shifts staffed", "fa-solid fa-calendar-check", CoverageAsync, Weight: 40)
+        new AdminTile("shifts.coverage", "Shifts", CoverageAsync, ShiftsPolicies.DepartmentRead, Weight: 10)
+        {
+            Tools = [DashboardLink with { Label = "Coverage" }, WorkloadLink]
+        }
     ];
 
     private static async ValueTask<AdminTileValue?> CoverageAsync(IServiceProvider sp, CancellationToken ct)
     {
-        var (filled, total, ratio) = await sp.GetRequiredService<IShiftManagement>().GetOverallCoverageAsync(ct);
-        var percent = total > 0 ? (int)Math.Round(ratio * 100) : 0;
-        return total > 0
-            ? new AdminTileValue(
-                filled.ToString(CultureInfo.CurrentCulture),
-                Detail: $"{percent}% of slots filled",
-                Secondary: $"/ {total}",
-                Summary: $"{percent}% shift coverage")
-            : new AdminTileValue(
-                "",
-                Detail: $"{percent}% of slots filled",
-                Secondary: "—",
-                Summary: $"{percent}% shift coverage");
+        var (_, total, ratio) = await sp.GetRequiredService<IShiftManagement>().GetOverallCoverageAsync(ct);
+        return total == 0
+            ? new AdminTileValue("—", Detail: "no scheduled slots")
+            : new AdminTileValue(ratio.ToString("P0", CultureInfo.CurrentCulture), Detail: "of slots filled");
     }
 
     IEnumerable<UserPart> IUserPart.Parts() =>
@@ -234,8 +241,8 @@ public sealed class Section :
 
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
         [
-            new(ChromeSlots.AdminDashboard, typeof(StaffingByDepartmentViewComponent), Weight: 10),
             new(ChromeSlots.WidgetGallery, typeof(ShiftsGalleryViewComponent)),
+            new("community-activity", typeof(CommunityShiftActivityViewComponent)),
         ];
 
     IReadOnlyList<SectionHelpEntry> ISectionHelp.HelpEntries => Entries;
@@ -273,6 +280,9 @@ public sealed class Section :
         options.AddPolicy(ShiftsPolicies.Read, policy =>
             policy.RequireRole(RoleNames.Admin, RoleNames.Board, ShiftsRoles.ShiftsAdmin));
 
+        options.AddPolicy(ShiftsManagerPolicy.Name, policy =>
+            policy.RequireAuthenticatedUser().AddRequirements(new ShiftsManagerRequirement()));
+
         options.AddPolicy(ShiftsPolicies.Manage, policy =>
             policy.RequireRole(RoleNames.Admin, ShiftsRoles.ShiftsAdmin));
 
@@ -293,15 +303,15 @@ public sealed class Section :
     ];
 
     async ValueTask<IEnumerable<ThingsToDoEntry>> ISectionThingsToDo.EntriesAsync(
-        IServiceProvider services, ClaimsPrincipal user, CancellationToken ct)
+        IServiceProvider services, CancellationToken ct)
     {
-        if (user.GetUserId() is not { } userId
-            || !await HasSignupsAsync(services, userId, ct))
+        if (services.GetRequiredService<ICurrentUserContext>().UserId is not { } userId
+            || !await HasSignupsAsync(services, userId, ct)
+            || !await NeedsShiftInfoAsync(services, userId, ct))
         {
             return [];
         }
 
-        var needsShiftInfo = await NeedsShiftInfoAsync(services, userId, ct);
         var localizer = services.GetRequiredService<IStringLocalizer<SharedResource>>();
 
         return
@@ -309,10 +319,7 @@ public sealed class Section :
             new ThingsToDoEntry("shift-info", localizer["Todo_ShiftInfo_Title"].Value,
                 "fa-solid fa-calendar-check", Controller: "ShiftProfile", Action: "ShiftInfo", Weight: 40)
             {
-                Description = needsShiftInfo
-                    ? localizer["Todo_ShiftInfo_Pending"].Value
-                    : localizer["Todo_ShiftInfo_Done"].Value,
-                IsDone = !needsShiftInfo,
+                Description = localizer["Todo_ShiftInfo_Pending"].Value,
                 ActionText = localizer["Todo_ShiftInfo_Action"].Value,
             }
         ];

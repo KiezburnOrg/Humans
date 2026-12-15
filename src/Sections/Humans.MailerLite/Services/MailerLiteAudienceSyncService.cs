@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.MailerLite.Data;
 using Humans.MailerLite.Domain;
 using Humans.MailerLite.Services.Dtos;
@@ -14,14 +14,15 @@ internal sealed class MailerLiteAudienceSyncService(
     IMailerLiteRepository repository,
     IClock clock,
     IEnumerable<IMailerLiteAudience> audiences,
+    MailerLiteCaller caller,
     ILogger<MailerLiteAudienceSyncService> logger) : IMailerLiteAudienceSyncService
 {
     private const string HumansGroupPrefix = "Humans - ";
     private const string JobName = nameof(MailerLiteAudienceSyncService);
 
-    public async Task<IReadOnlyList<AudienceSyncResult>> SyncAllAsync(
-        Guid? actorUserId = null, CancellationToken ct = default)
+    public async Task<IReadOnlyList<AudienceSyncResult>> SyncAllAsync(CancellationToken ct = default)
     {
+        var actorUserId = await caller.AdminOrSystemAsync(ct);
         var results = new List<AudienceSyncResult>();
         var failures = new List<Exception>();
         try
@@ -33,11 +34,7 @@ internal sealed class MailerLiteAudienceSyncService(
                 {
                     results.Add(await SyncAsync(audience, actorUserId, ct));
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     failures.Add(ex);
                     logger.LogError(ex, "Audience sync failed for {Audience}", audience.Key);
@@ -60,12 +57,8 @@ internal sealed class MailerLiteAudienceSyncService(
     {
         var snapshot = await BuildSnapshotAsync(ct);
 
-        // Single read of the section's own sync-state table; map by key in memory. Grouped
-        // rather than ToDictionary'd: the upsert lock keeps it one row per key, and a stale
-        // number beats a dashboard that 500s if a duplicate ever slips past anyway.
         var lastByKey = (await repository.GetSyncStatesAsync(ct))
-            .GroupBy(s => s.Key, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.MaxBy(s => s.LastSyncAt)!, StringComparer.Ordinal);
+            .ToDictionary(s => s.Key, StringComparer.Ordinal);
 
         var rows = new List<AudienceStats>();
         foreach (var audience in audiences)
@@ -75,15 +68,17 @@ internal sealed class MailerLiteAudienceSyncService(
                 stats = stats with
                 {
                     LastSyncAt = state.LastSyncAt,
-                    LastSyncSummary = state.Summary,
                 };
             rows.Add(stats);
         }
         return rows;
     }
 
-    public async Task<AudienceSyncResult> SyncAsync(
-        IMailerLiteAudience audience, Guid? actorUserId = null, CancellationToken ct = default)
+    public async Task<AudienceSyncResult> SyncAsync(IMailerLiteAudience audience, CancellationToken ct = default) =>
+        await SyncAsync(audience, await caller.AdminOrSystemAsync(ct), ct);
+
+    private async Task<AudienceSyncResult> SyncAsync(
+        IMailerLiteAudience audience, Guid? actorUserId, CancellationToken ct)
     {
         if (!audience.MailerLiteGroupName.StartsWith(HumansGroupPrefix, StringComparison.Ordinal))
             throw new InvalidOperationException(
@@ -232,7 +227,7 @@ internal sealed class MailerLiteAudienceSyncService(
         {
             await audit.LogAsync(
                 MailerLiteAuditActions.MailerLiteAudienceSyncCompleted,
-                entityType: "MailerLiteAudience", entityId: state.Id,
+                subjectType: "MailerLiteAudience", subjectId: state.Id,
                 description: description,
                 actorUserId: actor);
         }
@@ -240,7 +235,7 @@ internal sealed class MailerLiteAudienceSyncService(
         {
             await audit.LogAsync(
                 MailerLiteAuditActions.MailerLiteAudienceSyncCompleted,
-                entityType: "MailerLiteAudience", entityId: state.Id,
+                subjectType: "MailerLiteAudience", subjectId: state.Id,
                 description: description,
                 jobName: JobName);
         }
@@ -280,8 +275,7 @@ internal sealed class MailerLiteAudienceSyncService(
             Candidates: userEmailMap.Count,
             ExcludedUnsubscribed: excluded,
             CurrentlyInGroup: inGroup,
-            LastSyncAt: null,
-            LastSyncSummary: null);
+            LastSyncAt: null);
     }
 
     private sealed record MlSnapshot(

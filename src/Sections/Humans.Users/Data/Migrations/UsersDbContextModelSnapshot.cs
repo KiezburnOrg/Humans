@@ -81,6 +81,9 @@ namespace Humans.Users.Data.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("GoogleEmail");
 
+                    b.Property<bool?>("HighContrast")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("LastName")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -126,10 +129,6 @@ namespace Humans.Users.Data.Migrations
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)")
                         .HasDefaultValue("en");
-
-                    b.Property<string>("ProfilePictureUrl")
-                        .HasMaxLength(2048)
-                        .HasColumnType("character varying(2048)");
 
                     b.Property<string>("SecurityStamp")
                         .HasColumnType("text");
@@ -314,6 +313,20 @@ namespace Humans.Users.Data.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("user_contact_fields", (string)null);
+                });
+
+            modelBuilder.Entity("Humans.Users.Domain.ErasedAddress", b =>
+                {
+                    b.Property<byte[]>("Fingerprint")
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.Property<LocalDate>("ErasedOn")
+                        .HasColumnType("date");
+
+                    b.HasKey("Fingerprint");
+
+                    b.ToTable("erased_addresses", (string)null);
                 });
 
             modelBuilder.Entity("Humans.Users.Domain.Profile", b =>

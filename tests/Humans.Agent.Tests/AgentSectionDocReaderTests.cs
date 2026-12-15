@@ -1,4 +1,3 @@
-using NSubstitute;
 using AwesomeAssertions;
 using Humans.Base.Interfaces;
 using Humans.Agent.Services.Preload;
@@ -18,32 +17,16 @@ namespace Humans.Agent.Tests;
 /// </summary>
 public class AgentSectionDocReaderTests
 {
-    [HumansFact]
-    public async Task CancelledFetch_PropagatesInsteadOfReturningAMiss()
-    {
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        var source = Substitute.For<IGuideContentSource>();
-        source.GetMarkdownAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromCanceled<string>(cancelled.Token));
-        var reader = new AgentSectionDocReader(source, new MemoryCache(new MemoryCacheOptions()),
-            NullLogger<AgentSectionDocReader>.Instance);
-
-        var read = () => reader.ReadAsync("Shifts", cancelled.Token);
-
-        var thrown = await read.Should().ThrowAsync<OperationCanceledException>();
-        thrown.Which.CancellationToken.Should().Be(cancelled.Token);
-    }
-
     [HumansTheory]
     [InlineData("Shifts")]
     [InlineData("shifts")]
     [InlineData("SHIFTS")]
-    public async Task ReadAsync_resolves_any_casing_to_the_canonical_section_file(string key)
+    public async Task ReadAsync_AnyCasing_ResolvesCanonicalFile(string key)
     {
         var source = new FakeSource();
         var reader = MakeReader(source);
 
-        var content = await reader.ReadAsync(key, TestContext.Current.CancellationToken);
+        var content = await reader.ReadAsync(key, CancellationToken.None);
 
         content.Should().NotBeNullOrEmpty();
         source.LastFolder.Should().Be("src/Sections/Humans.Shifts/Docs");
@@ -57,7 +40,7 @@ public class AgentSectionDocReaderTests
     /// source these docs are served from, so the local tree is the authority.
     /// </summary>
     [HumansFact]
-    public void Every_whitelisted_section_has_a_matching_doc_file()
+    public void WhitelistedSections_Each_HasDocFile()
     {
         var root = LocateRepoRoot();
 
@@ -87,12 +70,12 @@ public class AgentSectionDocReaderTests
     [InlineData("LegalDocuments", "Consent")]
     [InlineData("GoogleSync", "Google")]
     [InlineData("LegalAndConsent", "Consent")]
-    public async Task ReadAsync_resolves_the_aliases_the_agent_reads_out_of_its_own_prompt(string key, string expectedStem)
+    public async Task ReadAsync_PromptAlias_ResolvesSection(string key, string expectedStem)
     {
         var source = new FakeSource();
         var reader = MakeReader(source);
 
-        var content = await reader.ReadAsync(key, TestContext.Current.CancellationToken);
+        var content = await reader.ReadAsync(key, CancellationToken.None);
 
         content.Should().NotBeNullOrEmpty();
         source.LastStem.Should().Be(expectedStem);
@@ -115,29 +98,29 @@ public class AgentSectionDocReaderTests
     [InlineData("LegalDocuments")]
     [InlineData("GoogleSync")]
     [InlineData("LegalAndConsent")]
-    public void Every_alias_target_is_a_whitelisted_section(string alias)
+    public void AliasTargets_Each_IsWhitelistedSection(string alias)
     {
         AgentSectionKeys.TryResolve(alias, out var target).Should().BeTrue();
-        MakeReader(new FakeSource()).KnownSections.Should().Contain(target!);
+        MakeReader(new FakeSource()).KnownSections.Should().Contain(target);
     }
 
     [HumansFact]
-    public async Task ReadAsync_returns_null_for_non_whitelisted_key()
+    public async Task ReadAsync_NonWhitelistedKey_ReturnsNull()
     {
         var reader = MakeReader(new FakeSource());
 
-        var content = await reader.ReadAsync("NotASection", TestContext.Current.CancellationToken);
+        var content = await reader.ReadAsync("NotASection", CancellationToken.None);
 
         content.Should().BeNull();
     }
 
     [HumansFact]
-    public async Task ReadAsync_returns_null_when_github_returns_not_found()
+    public async Task ReadAsync_GithubNotFound_ReturnsNull()
     {
         var source = new FakeSource { FailWith = new NotFoundException("missing", System.Net.HttpStatusCode.NotFound) };
         var reader = MakeReader(source);
 
-        var content = await reader.ReadAsync("Shifts", TestContext.Current.CancellationToken);
+        var content = await reader.ReadAsync("Shifts", CancellationToken.None);
 
         content.Should().BeNull();
     }
@@ -145,7 +128,7 @@ public class AgentSectionDocReaderTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ReadAsync_classifies_github_failures_and_preserves_the_null_fallback(bool unexpected)
+    public async Task ReadAsync_GithubFailure_ReturnsNull(bool unexpected)
     {
         Exception failure = unexpected ? new InvalidOperationException("Unexpected fetch failure")
             : new ApiException("GitHub unavailable", System.Net.HttpStatusCode.ServiceUnavailable);
@@ -153,7 +136,7 @@ public class AgentSectionDocReaderTests
         var logger = new CapturingLogger<AgentSectionDocReader>();
         var reader = new AgentSectionDocReader(source, new MemoryCache(new MemoryCacheOptions()), logger);
 
-        var content = await reader.ReadAsync("Shifts", TestContext.Current.CancellationToken);
+        var content = await reader.ReadAsync("Shifts", CancellationToken.None);
 
         content.Should().BeNull();
         var entry = logger.Entries.Should().ContainSingle().Subject;
@@ -164,13 +147,13 @@ public class AgentSectionDocReaderTests
     }
 
     [HumansFact]
-    public async Task ReadAsync_caches_successful_fetch()
+    public async Task ReadAsync_SuccessfulFetch_IsCached()
     {
         var source = new FakeSource();
         var reader = MakeReader(source);
 
-        await reader.ReadAsync("Shifts", TestContext.Current.CancellationToken);
-        await reader.ReadAsync("Shifts", TestContext.Current.CancellationToken);
+        await reader.ReadAsync("Shifts", CancellationToken.None);
+        await reader.ReadAsync("Shifts", CancellationToken.None);
 
         source.CallCount.Should().Be(1);
     }

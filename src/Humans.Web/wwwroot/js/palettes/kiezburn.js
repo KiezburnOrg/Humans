@@ -739,7 +739,7 @@
     // window, so nothing is copied. The thread's springs drive it, so it ties, slides and waves as the
     // lines do, and nothing moves at rest. three.js loads once per page, when the margin wires are
     // first drawn. Where WebGL is missing or the library cannot load, the lines stay.
-    const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
+    const THREE_URL = '/lib/three/0.170.0/three.module.min.js';
     const RING = 6, MOST = 4096;
     let metal = null;
     let metalAsked = false;

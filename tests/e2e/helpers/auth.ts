@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 
 const BASE_URL = process.env.BASE_URL || 'https://humans.n.burn.camp';
-const NAV_SELECTOR = '[data-testid="user-nav"], .navbar .dropdown:has(.profile-dropdown-menu)';
+export const NAV_SELECTOR = '[data-testid="user-nav"], .navbar .dropdown:has(.profile-dropdown-menu)';
 
 // Every persona the suite logs in (= the /dev/login/{slug} segment). auth.setup.ts captures each
 // one's cookie once per run; loginAs() reuses it.
@@ -13,8 +13,8 @@ const NAV_SELECTOR = '[data-testid="user-nav"], .navbar .dropdown:has(.profile-d
 // against QA (Staging) — can never mint a full-Admin session. AdminOnly routes are covered
 // in-process instead, by tests/Humans.Integration.Tests (DevPersona.Admin).
 export const PERSONAS = [
-  'volunteer', 'board', 'consent-coordinator', 'teams-admin',
-  'camps-admin', 'tickets-admin', 'shifts-no-info', 'shifts-admin',
+  'volunteer', 'board', 'consent-admin', 'teams-admin',
+  'camps-admin', 'tickets-admin', 'shifts-admin',
   'users-admin', 'finance-admin', 'city-planning',
   'coordinator', 'events-admin', 'store-admin', 'cantina-admin',
   'early-entry-admin', 'barrio-1-lead',
@@ -22,7 +22,9 @@ export const PERSONAS = [
 export type Persona = (typeof PERSONAS)[number];
 
 // Resolve relative to THIS file (not cwd): tests run via --config from a different cwd.
-const AUTH_DIR = path.join(__dirname, '..', 'playwright', '.auth');
+const AUTH_DIR = process.env.HUMANS_SCREEN_MANIFEST
+  ? path.join(path.dirname(process.env.HUMANS_SCREEN_MANIFEST), '.screen-auth')
+  : path.join(__dirname, '..', 'playwright', '.auth');
 export const authFile = (slug: string): string => path.join(AUTH_DIR, `${slug}.json`);
 
 /**

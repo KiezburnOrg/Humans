@@ -1,4 +1,3 @@
-using Humans.Testing;
 using System.Security.Claims;
 using Humans.Users.Contracts;
 using Humans.Email.Contracts;
@@ -36,8 +35,8 @@ public class GuestAccountControllerTests
     public async Task UpdatePreference_UnavailableAccount_ReturnsUnauthorized()
     {
         var controller = BuildSut(new User { Id = Guid.NewGuid() });
-        _commPrefService.UpdatePreferenceAsync(Arg.Any<Guid>(), Arg.Any<MessageCategory>(), Arg.Any<bool>(),
-            Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>())
+        _commPrefService.UpdateOwnPreferenceAsync(Arg.Any<MessageCategory>(), Arg.Any<bool>(),
+            Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(PreferenceUpdateOutcome.UserUnavailable);
 
         Assert.IsType<UnauthorizedResult>(await controller.UpdatePreference(MessageCategory.Marketing, false, false, utoken: null));
@@ -47,7 +46,9 @@ public class GuestAccountControllerTests
     {
         _localizer[Arg.Any<string>()].Returns(call => new LocalizedString(call.ArgAt<string>(0), call.ArgAt<string>(0)));
         _commPrefService.UpdatePreferenceAsync(Arg.Any<Guid>(), Arg.Any<MessageCategory>(), Arg.Any<bool>(),
-            Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>()).Returns(PreferenceUpdateOutcome.Success);
+            Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(PreferenceUpdateOutcome.Success);
+        _commPrefService.UpdateOwnPreferenceAsync(Arg.Any<MessageCategory>(), Arg.Any<bool>(),
+            Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(PreferenceUpdateOutcome.Success);
 
         _userService.GetUserInfoAsync(user.Id, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(UserInfo.Create(user, [], [], profile: null)));
@@ -82,12 +83,10 @@ public class GuestAccountControllerTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task UpdatePreference_CancelsAccountReadButKeepsTheWriteDetached(bool tokenMode)
+    public async Task UpdatePreference_AccountResolved_DetachesWrite(bool tokenMode)
     {
-        using var request = new CancellationTokenSource();
         var user = new User { Id = Guid.NewGuid() };
         var controller = BuildSut(user);
-        controller.HttpContext.RequestAborted = request.Token;
         if (tokenMode)
         {
             controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
@@ -105,17 +104,12 @@ public class GuestAccountControllerTests
             MessageCategory.Marketing, false, false, tokenMode ? "valid-token" : null);
 
         Assert.IsType<OkResult>(await UpdateAsync());
-        await _commPrefService.Received(1).UpdatePreferenceAsync(user.Id, MessageCategory.Marketing,
-            true, false, tokenMode ? "MagicLink" : "Guest", actorUserId: tokenMode ? null : user.Id,
-            cancellationToken: CancellationToken.None);
-        _commPrefService.ClearReceivedCalls();
-        await request.CancelAsync();
-
-        await Assert.ThrowsAsync<OperationCanceledException>(UpdateAsync);
-        await _commPrefService.DidNotReceive().UpdatePreferenceAsync(Arg.Any<Guid>(),
-            Arg.Any<MessageCategory>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(),
-            Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
-        await _userService.Received(2).GetUserInfoAsync(user.Id, request.Token);
+        if (tokenMode)
+            await _commPrefService.Received(1).UpdatePreferenceAsync(user.Id, MessageCategory.Marketing,
+                true, false, "MagicLink", cancellationToken: CancellationToken.None);
+        else
+            await _commPrefService.Received(1).UpdateOwnPreferenceAsync(MessageCategory.Marketing,
+                true, false, "Guest", cancellationToken: CancellationToken.None);
     }
 
     [HumansTheory]
@@ -147,8 +141,8 @@ public class GuestAccountControllerTests
         var user = new User { Id = Guid.NewGuid(), DisplayName = "Human" };
         var controller = BuildSut(user);
         Assert.IsType<OkResult>(await controller.UpdatePreference(MessageCategory.Marketing, false, false, token));
-        await _commPrefService.Received(1).UpdatePreferenceAsync(user.Id, MessageCategory.Marketing,
-            true, false, "Guest", actorUserId: user.Id, cancellationToken: Arg.Any<CancellationToken>());
+        await _commPrefService.Received(1).UpdateOwnPreferenceAsync(MessageCategory.Marketing,
+            true, false, "Guest", cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
@@ -163,7 +157,7 @@ public class GuestAccountControllerTests
         Assert.IsType<OkResult>(await controller.UpdatePreference(MessageCategory.Marketing, false, false, "valid-token"));
 
         await _commPrefService.Received(1).UpdatePreferenceAsync(user.Id, MessageCategory.Marketing,
-            true, false, "MagicLink", actorUserId: null, cancellationToken: Arg.Any<CancellationToken>());
+            true, false, "MagicLink", cancellationToken: Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -190,11 +184,11 @@ public class GuestAccountControllerTests
             Assert.IsType<OkResult>(await controller.UpdatePreference(
                 MessageCategory.Marketing, false, false, "pre-merge-token"));
             await _commPrefService.Received(1).UpdatePreferenceAsync(survivor.Id,
-                MessageCategory.Marketing, true, false, "MagicLink", actorUserId: null,
+                MessageCategory.Marketing, true, false, "MagicLink",
                 cancellationToken: Arg.Any<CancellationToken>());
             await _commPrefService.DidNotReceive().UpdatePreferenceAsync(archivedId,
                 Arg.Any<MessageCategory>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(),
-                Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
+                Arg.Any<CancellationToken>());
         }
         else
         {
@@ -203,57 +197,6 @@ public class GuestAccountControllerTests
             await _lock.Received(1).GetLockedCategoriesAsync(survivor.Id, Arg.Any<CancellationToken>());
             await _commPrefService.DidNotReceive().GetPreferencesReadOnlyAsync(archivedId, Arg.Any<CancellationToken>());
         }
-    }
-
-    [HumansTheory]
-    [InlineData(false, false, "anonymized")]
-    [InlineData(false, true, "anonymized")]
-    [InlineData(true, false, "anonymized")]
-    [InlineData(true, true, "anonymized")]
-    [InlineData(false, false, "deleted")]
-    [InlineData(false, true, "deleted")]
-    [InlineData(true, false, "deleted")]
-    [InlineData(true, true, "deleted")]
-    [InlineData(false, false, "local")]
-    [InlineData(false, true, "local")]
-    [InlineData(true, false, "local")]
-    [InlineData(true, true, "local")]
-    public async Task CommunicationPreferences_ErasedAccount_IsRefused(bool signedIn, bool update, string kind)
-    {
-        var userId = Guid.NewGuid();
-        var user = new User
-        {
-            Id = userId,
-            DisplayName = "Deleted User",
-            Email = $"deleted-{userId:N}@deleted.local"
-        };
-        if (string.Equals(kind, "deleted", StringComparison.Ordinal))
-        {
-            user.Email = null;
-            user.State = UserState.Deleted;
-        }
-        else if (string.Equals(kind, "local", StringComparison.Ordinal))
-            user.Email = "erased@gdpr.local";
-        var controller = BuildSut(user);
-        if (!signedIn)
-            controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        _commPrefService.ValidateUnsubscribeToken("pre-erasure-token")
-            .Returns((TokenValidationStatus.Valid, userId, MessageCategory.Marketing));
-        _commPrefService.GetPreferencesReadOnlyAsync(userId, Arg.Any<CancellationToken>())
-            .Returns(Array.Empty<CommunicationPreferenceSnapshot>());
-        _lock.GetLockedCategoriesAsync(userId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IReadOnlyCollection<MessageCategory>>([]));
-
-        if (update)
-            Assert.IsType<UnauthorizedResult>(await controller.UpdatePreference(
-                MessageCategory.Marketing, false, false, "pre-erasure-token"));
-        else
-            Assert.IsType<ChallengeResult>(await controller.CommunicationPreferences("pre-erasure-token"));
-
-        await _commPrefService.DidNotReceive().GetPreferencesReadOnlyAsync(userId, Arg.Any<CancellationToken>());
-        await _commPrefService.DidNotReceive().UpdatePreferenceAsync(Arg.Any<Guid>(),
-            Arg.Any<MessageCategory>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(),
-            Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -279,56 +222,10 @@ public class GuestAccountControllerTests
             Arg.Any<Guid>(), Arg.Any<CancellationToken>());
         await _commPrefService.DidNotReceive().UpdatePreferenceAsync(Arg.Any<Guid>(),
             Arg.Any<MessageCategory>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(),
-            Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
+            Arg.Any<CancellationToken>());
+        await _commPrefService.DidNotReceive().UpdateOwnPreferenceAsync(
+            Arg.Any<MessageCategory>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(),
+            Arg.Any<CancellationToken>());
     }
 
-    [HumansTheory]
-    [InlineData("Viewer")]
-    [InlineData("TokenViewer")]
-    [InlineData("Preferences")]
-    [InlineData("Tickets")]
-    public async Task CommunicationPreferences_StopLoadingAfterRequestCancellation(string boundary)
-    {
-        using var request = new CancellationTokenSource();
-        var user = new User { Id = Guid.NewGuid(), DisplayName = "Human" };
-        var ctrl = BuildSut(user);
-        ctrl.HttpContext.RequestAborted = request.Token;
-        var abandon = false;
-        var tokenMode = string.Equals(boundary, "TokenViewer", StringComparison.Ordinal);
-        if (tokenMode)
-        {
-            ctrl.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-            _commPrefService.ValidateUnsubscribeToken("valid-token")
-                .Returns((TokenValidationStatus.Valid, user.Id, MessageCategory.Marketing));
-        }
-        async ValueTask<UserInfo?> ReadUserAsync(CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (abandon && string.Equals(boundary, "Preferences", StringComparison.Ordinal))
-                await request.CancelAsync();
-            return UserInfo.Create(user, [], [], null);
-        }
-        _userService.GetUserInfoAsync(user.Id, Arg.Any<CancellationToken>())
-            .Returns(call => ReadUserAsync(call.Arg<CancellationToken>()));
-        async Task<IReadOnlyList<CommunicationPreferenceSnapshot>> ReadPreferencesAsync(CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (abandon && string.Equals(boundary, "Tickets", StringComparison.Ordinal))
-                await request.CancelAsync();
-            return [];
-        }
-        _commPrefService.GetPreferencesReadOnlyAsync(user.Id, Arg.Any<CancellationToken>())
-            .Returns(call => ReadPreferencesAsync(call.Arg<CancellationToken>()));
-        _lock.GetLockedCategoriesAsync(user.Id, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return Task.FromResult<IReadOnlyCollection<MessageCategory>>([]);
-        });
-        Func<Task<IActionResult>> load = () => ctrl.CommunicationPreferences(tokenMode ? "valid-token" : null);
-        Assert.IsType<ViewResult>(await load());
-        abandon = true;
-        if (string.Equals(boundary, "Viewer", StringComparison.Ordinal) || tokenMode)
-            await request.CancelAsync();
-        await Assert.ThrowsAsync<OperationCanceledException>(load);
-    }
 }

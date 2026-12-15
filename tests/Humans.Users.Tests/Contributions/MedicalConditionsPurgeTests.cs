@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Users.Contracts;
 using Humans.Users.Data;
@@ -18,25 +18,9 @@ namespace Humans.Users.Tests.Contributions;
 /// </summary>
 public sealed class MedicalConditionsPurgeTests : IDisposable
 {
-    private sealed class RecordingAudit : IAuditLogService
-    {
-        public List<(string Action, Guid Subject, string Description, Guid Actor)> Entries { get; } = [];
-
-        public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-            string jobName, Guid? relatedEntityId = null, string? relatedEntityType = null) =>
-            throw new NotSupportedException();
-
-        public Task LogAsync(AuditActionDefinition action, string entityType, Guid entityId, string description,
-            Guid actorUserId, Guid? relatedEntityId = null, string? relatedEntityType = null)
-        {
-            Entries.Add((action.Name, entityId, description, actorUserId));
-            return Task.CompletedTask;
-        }
-    }
-
     private readonly UsersDbContext _db;
     private readonly FakeClock _clock = new(Instant.FromUtc(2026, 12, 1, 12, 0));
-    private readonly RecordingAudit _audit = new();
+    private readonly RecordingAuditLog _audit = new();
     private readonly IServiceProvider _services;
     private readonly Guid _actorId = Guid.NewGuid();
 

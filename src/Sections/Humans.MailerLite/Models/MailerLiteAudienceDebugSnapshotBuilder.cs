@@ -12,14 +12,13 @@ internal static class MailerLiteAudienceDebugSnapshotBuilder
         IMailerLiteService ml,
         IUserService users,
         ILogger logger,
-        CancellationToken ct)
+        CancellationToken ct = default)
     {
         var expectedIds = await audience.ComputeMemberUserIdsAsync(ct);
 
         // Any failure surfaces as MlError and the page renders Humans-side data only.
         List<MailerLiteSubscriber>? subscribers;
         MailerLiteGroup? group = null;
-        bool groupExists = false;
         string? mlError = null;
 
         try
@@ -27,7 +26,6 @@ internal static class MailerLiteAudienceDebugSnapshotBuilder
             var groups = await ml.ListGroupsAsync(ct);
             group = groups.FirstOrDefault(g =>
                 string.Equals(g.Name, audience.MailerLiteGroupName, StringComparison.Ordinal));
-            groupExists = group is not null;
 
             var fetched = new List<MailerLiteSubscriber>();
             await foreach (var s in ml.ListSubscribersAsync(ct))
@@ -73,12 +71,10 @@ internal static class MailerLiteAudienceDebugSnapshotBuilder
 
         // §2 includes suppressed subscribers: they really are on the list, and Sync unassigns them.
         var currentlyInMl = new List<DebugMlRow>();
-        var suppressedEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (subscribers is not null)
-        {
-            foreach (var s in subscribers.Where(s => s.IsSuppressed))
-                suppressedEmails.Add(MailerLiteEmailNormalization.Normalize(s.Email));
-        }
+        var suppressedEmails = (subscribers ?? [])
+            .Where(s => s.IsSuppressed)
+            .Select(s => MailerLiteEmailNormalization.Normalize(s.Email))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (subscribers is not null && group is not null)
         {
             foreach (var s in subscribers)
@@ -134,7 +130,7 @@ internal static class MailerLiteAudienceDebugSnapshotBuilder
             ToAdd: toAdd,
             ToRemove: toRemove,
             NonPrimary: nonPrimary,
-            GroupExists: groupExists,
+            GroupExists: group is not null,
             MlError: mlError);
     }
 

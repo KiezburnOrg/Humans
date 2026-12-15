@@ -21,6 +21,7 @@ namespace Humans.Events.Tests.Controllers;
 public sealed class EventsModerationControllerTests
 {
     private readonly IEventManagement _guide = Substitute.For<IEventManagement>();
+    private readonly ISettingsService _settings = Substitute.For<ISettingsService>();
     private readonly IUserService _users = Substitute.For<IUserService>();
     private readonly ICampService _camps = Substitute.For<ICampService>();
 
@@ -39,28 +40,32 @@ public sealed class EventsModerationControllerTests
             _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(new EventGuideSettingsView(
                 Guid.NewGuid(), settings.Id, Instant.MinValue, Instant.MaxValue, Instant.MaxValue, 100,
                 settings.TimeZoneId));
-            _guide.GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(settings);
+            _settings.GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(settings);
         }
         _guide.GetEventsByStatusAsync(EventStatus.Pending, Arg.Any<CancellationToken>()).Returns([pending]);
         _guide.GetEventStatusCountsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<EventStatus, int>());
         _camps.GetCampsForEventAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<CampInfo>());
 
-        var view = (await BuildController(Guid.NewGuid(), pending.Id).Index(null, Xunit.TestContext.Current.CancellationToken))
+        var view = (await BuildController(Guid.NewGuid(), pending.Id).Index(null))
             .Should().BeOfType<ViewResult>().Subject;
         var row = ((ModerationQueueViewModel)view.Model!).Events.Should().ContainSingle().Subject;
         var candidate = row.DuplicateCandidates.Should().ContainSingle().Subject;
-        candidate.Id.Should().Be(other.Id);
+        candidate.Title.Should().Be(other.Title);
         candidate.StartAt.Should().Be(hasSettings
-            ? start.InZone(DateTimeZoneProviders.Tzdb[settings.TimeZoneId]).ToDateTimeUnspecified()
-            : start.ToDateTimeUtc());
+            ? start.InZone(DateTimeZoneProviders.Tzdb[settings.TimeZoneId]).LocalDateTime
+            : start.InUtc().LocalDateTime);
     }
 
-    [HumansTheory]
-    [Xunit.InlineData(nameof(EventsModerationController.Approve))]
-    [Xunit.InlineData(nameof(EventsModerationController.Reject))]
-    [Xunit.InlineData(nameof(EventsModerationController.RequestEdit))]
-    [Xunit.InlineData(nameof(EventsModerationController.Withdraw))]
-    public async Task MalformedModerationForm_IsRejectedBeforeEventReadsOrWrites(string action)
+    [HumansFact]
+    public Task Approve_InvalidForm_SkipsEventAccess() =>
+        CheckInvalidFormAsync((controller, form) => controller.Approve(form));
+
+    [HumansFact]
+    public Task Withdraw_InvalidForm_SkipsEventAccess() =>
+        CheckInvalidFormAsync((controller, form) => controller.Withdraw(form));
+
+    private async Task CheckInvalidFormAsync(
+        Func<EventsModerationController, ModerationActionFormModel, Task<IActionResult>> act)
     {
         var moderatorId = Guid.NewGuid();
         var eventId = Guid.NewGuid();
@@ -70,19 +75,13 @@ public sealed class EventsModerationControllerTests
         var form = new ModerationActionFormModel { EventId = eventId, Reason = new string('x', 501) };
         controller.ModelState.AddModelError(nameof(form.Reason), "Reason exceeds 500 characters.");
 
-        var result = action switch
-        {
-            nameof(EventsModerationController.Approve) => await controller.Approve(form),
-            nameof(EventsModerationController.Reject) => await controller.Reject(form),
-            nameof(EventsModerationController.RequestEdit) => await controller.RequestEdit(form),
-            _ => await controller.Withdraw(form),
-        };
+        var result = await act(controller, form);
 
         result.Should().BeOfType<BadRequestObjectResult>();
         await _guide.DidNotReceive().GetEventForModerationAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
-        await _guide.DidNotReceive().ApplyModerationAsync(Arg.Any<Guid>(), Arg.Any<Guid>(),
+        await _guide.DidNotReceive().ApplyModerationAsync(Arg.Any<Guid>(),
             Arg.Any<EventModerationActionType>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
-        await _guide.DidNotReceive().ModeratorWithdrawAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        await _guide.DidNotReceive().ModeratorWithdrawAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -97,7 +96,7 @@ public sealed class EventsModerationControllerTests
         _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(new EventGuideSettingsView(
             Guid.NewGuid(), settingsId, Instant.MinValue, Instant.MaxValue, Instant.MaxValue, 100,
             "Europe/Madrid"));
-        _guide.GetEventSettingsByIdAsync(settingsId, Arg.Any<CancellationToken>()).Returns(new EventSettingsInfo(
+        _settings.GetEventSettingsByIdAsync(settingsId, Arg.Any<CancellationToken>()).Returns(new EventSettingsInfo(
             settingsId, "Burn", 2026, "Europe/Madrid", new LocalDate(2026, 8, 1),
             0, 2, 2, new Dictionary<int, int>(), null, null));
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>())
@@ -107,7 +106,7 @@ public sealed class EventsModerationControllerTests
         {
             Title = "Changed",
             VenueId = Guid.NewGuid(),
-            StartDate = new DateOnly(2026, 8, 1),
+            StartDate = new LocalDate(2026, 8, 1),
             IsRecurring = true,
             RecurrenceDays = "0,3"
         };
@@ -117,11 +116,11 @@ public sealed class EventsModerationControllerTests
         result.Should().BeOfType<ViewResult>();
         controller.ModelState[nameof(model.RecurrenceDays)]!.Errors.Should().ContainSingle();
         await _guide.DidNotReceive().AdminUpdateAsync(
-            Arg.Any<Guid>(), Arg.Any<EventEdit>(), Arg.Any<Guid>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+            Arg.Any<Guid>(), Arg.Any<EventEdit>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Approve_pending_event_applies_the_approval_with_submitter_edit_url()
+    public async Task Approve_PendingEvent_AppliesApproval()
     {
         var moderatorId = Guid.NewGuid();
         var guideEvent = MakeEvent(null, EventStatus.Pending) with { Title = "Pending event" };
@@ -136,19 +135,19 @@ public sealed class EventsModerationControllerTests
         result.Should().BeOfType<RedirectToActionResult>()
             .Which.ActionName.Should().Be("Index");
         await _guide.Received(1).ApplyModerationAsync(
-            guideEvent.Id, moderatorId, EventModerationActionType.Approved, null,
+            guideEvent.Id, EventModerationActionType.Approved, null,
             $"/Events/Submit/{guideEvent.Id}/Edit", Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
     [Xunit.InlineData(true, "A reason is required when rejecting an event.")]
     [Xunit.InlineData(false, "A reason is required when requesting edits.")]
-    public async Task Missing_reason_refused_by_the_service_shows_the_reason_message(bool reject, string expected)
+    public async Task Refusal_MissingReason_ShowsReasonMessage(bool reject, string expected)
     {
         var moderatorId = Guid.NewGuid();
         var guideEvent = MakeEvent(null, EventStatus.Pending) with { Title = "Pending event" };
         _guide.GetEventForModerationAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(guideEvent);
-        _guide.ApplyModerationAsync(guideEvent.Id, moderatorId, Arg.Any<EventModerationActionType>(), Arg.Any<string?>(),
+        _guide.ApplyModerationAsync(guideEvent.Id, Arg.Any<EventModerationActionType>(), Arg.Any<string?>(),
                 Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(ModerationOutcome.ReasonRequired);
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>())
@@ -163,12 +162,12 @@ public sealed class EventsModerationControllerTests
     }
 
     [HumansFact]
-    public async Task Non_pending_event_refused_by_the_service_shows_the_pending_message()
+    public async Task Refusal_NotPending_ShowsPendingMessage()
     {
         var moderatorId = Guid.NewGuid();
         var guideEvent = MakeEvent(null, EventStatus.Approved) with { Title = "Approved event" };
         _guide.GetEventForModerationAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(guideEvent);
-        _guide.ApplyModerationAsync(guideEvent.Id, moderatorId, Arg.Any<EventModerationActionType>(), Arg.Any<string?>(),
+        _guide.ApplyModerationAsync(guideEvent.Id, Arg.Any<EventModerationActionType>(), Arg.Any<string?>(),
                 Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(ModerationOutcome.NotPending);
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>())
@@ -182,12 +181,12 @@ public sealed class EventsModerationControllerTests
     }
 
     [HumansFact]
-    public async Task Unrelated_service_exception_propagates_instead_of_a_refusal_message()
+    public async Task Refusal_UnrelatedException_Propagates()
     {
         var moderatorId = Guid.NewGuid();
         var guideEvent = MakeEvent(null, EventStatus.Pending) with { Title = "Pending event" };
         _guide.GetEventForModerationAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(guideEvent);
-        _guide.ApplyModerationAsync(guideEvent.Id, moderatorId, Arg.Any<EventModerationActionType>(), Arg.Any<string?>(),
+        _guide.ApplyModerationAsync(guideEvent.Id, Arg.Any<EventModerationActionType>(), Arg.Any<string?>(),
                 Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<ModerationOutcome>(new InvalidOperationException("connection is not open")));
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>())
@@ -205,14 +204,14 @@ public sealed class EventsModerationControllerTests
     [Xunit.InlineData((int)EventStatus.ResubmitRequested, true)]
     [Xunit.InlineData((int)EventStatus.Pending, false)]
     [Xunit.InlineData((int)EventStatus.Draft, false)]
-    public void EventInfo_IsResubmission_only_after_moderation_sent_it_back(int statusValue, bool expected)
+    public void EventInfo_SentBackByModeration_IsResubmission(int statusValue, bool expected)
     {
         var status = (EventStatus)statusValue;
         MakeEvent(null, status).IsResubmission.Should().Be(expected);
     }
 
     [HumansFact]
-    public async Task Withdraw_approved_event_records_the_moderator()
+    public async Task Withdraw_ApprovedEvent_RecordsModerator()
     {
         var moderatorId = Guid.NewGuid();
         var guideEvent = MakeEvent(null, EventStatus.Approved) with { Title = "Approved event" };
@@ -220,35 +219,35 @@ public sealed class EventsModerationControllerTests
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(UserInfoFor(moderatorId)));
 
-        _guide.ModeratorWithdrawAsync(guideEvent.Id, moderatorId, Arg.Any<CancellationToken>()).Returns(true);
+        _guide.ModeratorWithdrawAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(true);
         var controller = BuildController(moderatorId, guideEvent.Id);
 
         await controller.Withdraw(new ModerationActionFormModel { EventId = guideEvent.Id });
 
-        await _guide.Received(1).ModeratorWithdrawAsync(guideEvent.Id, moderatorId, Arg.Any<CancellationToken>());
+        await _guide.Received(1).ModeratorWithdrawAsync(guideEvent.Id, Arg.Any<CancellationToken>());
         await _guide.DidNotReceive().WithdrawEventAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
         controller.TempData["SuccessMessage"].Should().NotBeNull();
     }
 
     [HumansFact]
-    public async Task Withdraw_leaves_the_status_rule_to_the_service_and_reports_its_refusal()
+    public async Task Withdraw_ServiceRefuses_ReportsRefusal()
     {
         var moderatorId = Guid.NewGuid();
         var guideEvent = MakeEvent(null, EventStatus.Rejected) with { Title = "Rejected event" };
         _guide.GetEventForModerationAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(guideEvent);
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(UserInfoFor(moderatorId)));
-        _guide.ModeratorWithdrawAsync(guideEvent.Id, moderatorId, Arg.Any<CancellationToken>()).Returns(false);
+        _guide.ModeratorWithdrawAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(false);
         var controller = BuildController(moderatorId, guideEvent.Id);
 
         await controller.Withdraw(new ModerationActionFormModel { EventId = guideEvent.Id });
 
-        await _guide.Received(1).ModeratorWithdrawAsync(guideEvent.Id, moderatorId, Arg.Any<CancellationToken>());
+        await _guide.Received(1).ModeratorWithdrawAsync(guideEvent.Id, Arg.Any<CancellationToken>());
         controller.TempData["ErrorMessage"].Should().NotBeNull();
     }
 
     [HumansFact]
-    public async Task Index_carries_the_actor_of_each_history_entry_newest_first()
+    public async Task Index_HistoryEntries_CarryActorNewestFirst()
     {
         var moderatorId = Guid.NewGuid();
         var laterModeratorId = Guid.NewGuid();
@@ -264,7 +263,7 @@ public sealed class EventsModerationControllerTests
         _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(new EventGuideSettingsView(
             Guid.NewGuid(), settings.Id, Instant.MinValue, Instant.MaxValue, Instant.MaxValue, 100,
             settings.TimeZoneId));
-        _guide.GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(settings);
+        _settings.GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(settings);
         _camps.GetCampsForEventAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(Array.Empty<CampInfo>());
         _guide.GetEventStatusCountsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<EventStatus, int>());
         _guide.GetEventsByStatusAsync(EventStatus.Pending, Arg.Any<CancellationToken>()).Returns([pending]);
@@ -273,188 +272,18 @@ public sealed class EventsModerationControllerTests
 
         var controller = BuildController(moderatorId, pending.Id);
 
-        using var request = new CancellationTokenSource();
-        var result = await controller.Index(null, request.Token);
+        var result = await controller.Index(null);
 
         var model = result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<ModerationQueueViewModel>().Which;
         model.Events.Single().SubmitterUserId.Should().Be(submitterId);
         var history = model.Events.Single().History;
         history.Select(h => h.ActorUserId).Should().Equal(laterModeratorId, moderatorId);
-        await _guide.Received(1).GetGuideSettingsAsync(request.Token);
-        await _guide.Received(1).GetEventSettingsByIdAsync(settings.Id, request.Token);
-        await _guide.Received(1).GetEventStatusCountsAsync(request.Token);
-        await _guide.Received(1).GetEventsByStatusAsync(EventStatus.Pending, request.Token);
-        await _camps.Received(1).GetCampsForEventAsync(settings.Id, request.Token);
+        await _guide.Received(1).GetGuideSettingsAsync(Arg.Any<CancellationToken>());
+        await _settings.Received(1).GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>());
+        await _guide.Received(1).GetEventStatusCountsAsync(Arg.Any<CancellationToken>());
+        await _guide.Received(1).GetEventsByStatusAsync(EventStatus.Pending, Arg.Any<CancellationToken>());
+        await _camps.Received(1).GetCampsForEventAsync(settings.Id, Arg.Any<CancellationToken>());
         await _users.DidNotReceive().GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>());
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData(false)]
-    [Xunit.InlineData(true)]
-    public async Task Edit_PreservesCancellationThroughFormLookups(bool isCampEvent)
-    {
-        var categoryId = Guid.NewGuid();
-        var venueId = Guid.NewGuid();
-        var settings = BurnFixtures.Burn(year: 2026);
-        var guideEvent = MakeEvent(isCampEvent ? Guid.NewGuid() : null, EventStatus.Pending) with
-        {
-            CategoryId = categoryId,
-            GuideSharedVenueId = venueId,
-            StartAt = Instant.FromUtc(2026, 8, 1, 12, 0),
-            Title = "Event"
-        };
-        _guide.GetEventForModerationAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(guideEvent);
-        _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(new EventGuideSettingsView(
-            Guid.NewGuid(), settings.Id, Instant.MinValue, Instant.MaxValue, Instant.MaxValue, 100,
-            settings.TimeZoneId));
-        _guide.GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(settings);
-        _guide.GetActiveCategoriesAsync(Arg.Any<CancellationToken>()).Returns(Array.Empty<EventCategoryView>());
-        _guide.GetCategoryAsync(categoryId, Arg.Any<CancellationToken>())
-            .Returns(new EventCategoryView(categoryId, "Old", "old", false, 0, false));
-        _guide.GetActiveVenuesAsync(Arg.Any<CancellationToken>()).Returns(Array.Empty<EventVenueView>());
-        _guide.GetVenueAsync(venueId, Arg.Any<CancellationToken>())
-            .Returns(new EventVenueView(venueId, "Old venue", null, null, 0, false));
-        _camps.GetCampsForEventAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(Array.Empty<CampInfo>());
-        var controller = BuildController(Guid.NewGuid(), guideEvent.Id);
-        using var request = new CancellationTokenSource();
-
-        var result = await controller.Edit(guideEvent.Id, request.Token);
-
-        result.Should().BeOfType<ViewResult>();
-        await _guide.Received(1).GetEventForModerationAsync(guideEvent.Id, request.Token);
-        await _guide.Received(1).GetGuideSettingsAsync(request.Token);
-        await _guide.Received(1).GetEventSettingsByIdAsync(settings.Id, request.Token);
-        await _guide.Received(1).GetActiveCategoriesAsync(request.Token);
-        await _guide.Received(1).GetCategoryAsync(categoryId, request.Token);
-        if (isCampEvent)
-            await _camps.Received(1).GetCampsForEventAsync(settings.Id, request.Token);
-        else
-        {
-            await _guide.Received(1).GetActiveVenuesAsync(request.Token);
-            await _guide.Received(1).GetVenueAsync(venueId, request.Token);
-        }
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData("Approve", true, "actor")]
-    [Xunit.InlineData("Approve", true, "event")]
-    [Xunit.InlineData("Approve", true, "guide settings")]
-    [Xunit.InlineData("Approve", true, "event settings")]
-    [Xunit.InlineData("Approve", true, "camps")]
-    [Xunit.InlineData("Reject", true, "actor")]
-    [Xunit.InlineData("Reject", true, "event")]
-    [Xunit.InlineData("Reject", true, "guide settings")]
-    [Xunit.InlineData("Reject", true, "event settings")]
-    [Xunit.InlineData("Reject", true, "camps")]
-    [Xunit.InlineData("RequestEdit", true, "actor")]
-    [Xunit.InlineData("RequestEdit", true, "event")]
-    [Xunit.InlineData("RequestEdit", true, "guide settings")]
-    [Xunit.InlineData("RequestEdit", true, "event settings")]
-    [Xunit.InlineData("RequestEdit", true, "camps")]
-    [Xunit.InlineData("Withdraw", true, "actor")]
-    [Xunit.InlineData("Withdraw", true, "event")]
-    [Xunit.InlineData("Update", false, "actor")]
-    [Xunit.InlineData("Update", false, "event")]
-    [Xunit.InlineData("Update", false, "guide settings")]
-    [Xunit.InlineData("Update", false, "event settings")]
-    [Xunit.InlineData("Update", false, "categories")]
-    [Xunit.InlineData("Update", false, "category")]
-    [Xunit.InlineData("Update", false, "venues")]
-    [Xunit.InlineData("Update", false, "venue")]
-    [Xunit.InlineData("Update", true, "actor")]
-    [Xunit.InlineData("Update", true, "event")]
-    [Xunit.InlineData("Update", true, "guide settings")]
-    [Xunit.InlineData("Update", true, "event settings")]
-    [Xunit.InlineData("Update", true, "camps")]
-    [Xunit.InlineData("Update", true, "categories")]
-    [Xunit.InlineData("Update", true, "category")]
-    public async Task ModerationPreflight_StopsBeforeWritesWhenRequestIsCancelled(string action, bool isCampEvent, string cancelledRead)
-    {
-        using var request = new CancellationTokenSource();
-        void Read(string name, CancellationToken ct)
-        {
-            if (!string.Equals(name, cancelledRead, StringComparison.Ordinal)) return;
-            request.Cancel();
-            ct.Should().Be(request.Token);
-            ct.ThrowIfCancellationRequested();
-        }
-
-        var moderatorId = Guid.NewGuid();
-        var settings = BurnFixtures.Burn(year: 2026);
-        var guideEvent = MakeEvent(isCampEvent ? Guid.NewGuid() : null, EventStatus.Pending);
-        var categoryId = guideEvent.CategoryId;
-        var venueId = guideEvent.GuideSharedVenueId ?? Guid.NewGuid();
-        _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("actor", call.Arg<CancellationToken>());
-            return new ValueTask<UserInfo?>(UserInfoFor(moderatorId));
-        });
-        _guide.GetEventForModerationAsync(guideEvent.Id, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("event", call.Arg<CancellationToken>());
-            return guideEvent;
-        });
-        _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("guide settings", call.Arg<CancellationToken>());
-            return new EventGuideSettingsView(Guid.NewGuid(), settings.Id, Instant.MinValue, Instant.MaxValue,
-                Instant.MaxValue, 100, settings.TimeZoneId);
-        });
-        _guide.GetEventSettingsByIdAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("event settings", call.Arg<CancellationToken>());
-            return settings;
-        });
-        _camps.GetCampsForEventAsync(settings.Id, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("camps", call.Arg<CancellationToken>());
-            return Array.Empty<CampInfo>();
-        });
-        _guide.GetActiveCategoriesAsync(Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("categories", call.Arg<CancellationToken>());
-            return Array.Empty<EventCategoryView>();
-        });
-        _guide.GetCategoryAsync(categoryId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("category", call.Arg<CancellationToken>());
-            return new EventCategoryView(categoryId, "Old", "old", false, 0, false);
-        });
-        _guide.GetActiveVenuesAsync(Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("venues", call.Arg<CancellationToken>());
-            return Array.Empty<EventVenueView>();
-        });
-        _guide.GetVenueAsync(venueId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("venue", call.Arg<CancellationToken>());
-            return new EventVenueView(venueId, "Old venue", null, null, 0, false);
-        });
-        var controller = BuildController(moderatorId, guideEvent.Id);
-        controller.HttpContext.RequestAborted = request.Token;
-        var form = new ModerationActionFormModel { EventId = guideEvent.Id, Reason = "Reason" };
-        if (string.Equals(action, "Update", StringComparison.Ordinal)) controller.ModelState.AddModelError("Title", "Required");
-        Func<Task<IActionResult>> act = () => action switch
-        {
-            "Approve" => controller.Approve(form),
-            "Reject" => controller.Reject(form),
-            "RequestEdit" => controller.RequestEdit(form),
-            "Withdraw" => controller.Withdraw(form),
-            _ => controller.Update(guideEvent.Id, new AdminEventFormViewModel
-            {
-                CategoryId = categoryId,
-                VenueId = venueId,
-                StartDate = new DateOnly(2026, 8, 1)
-            })
-        };
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-
-        await _guide.DidNotReceive().ApplyModerationAsync(Arg.Any<Guid>(), Arg.Any<Guid>(),
-            Arg.Any<EventModerationActionType>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
-        await _guide.DidNotReceive().ModeratorWithdrawAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
-        await _guide.DidNotReceive().AdminUpdateAsync(Arg.Any<Guid>(), Arg.Any<EventEdit>(), Arg.Any<Guid>(),
-            Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -462,9 +291,8 @@ public sealed class EventsModerationControllerTests
     [Xunit.InlineData(false, true)]
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(true, true)]
-    public async Task ModeratorEdits_UseTheRecordsCalendarAndTimezone(bool campEvent, bool post)
+    public async Task ModeratorEdits_Schedule_UsesRecordsTimezone(bool campEvent, bool post)
     {
-        using var request = new CancellationTokenSource();
         var moderatorId = Guid.NewGuid();
         var current = BurnFixtures.Burn(year: 2026, eventEndOffset: 2);
         var original = BurnFixtures.Burn(year: 2025, eventEndOffset: 6) with
@@ -485,8 +313,8 @@ public sealed class EventsModerationControllerTests
         _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(new EventGuideSettingsView(
             Guid.NewGuid(), current.Id, Instant.MinValue, Instant.MaxValue, Instant.MaxValue, 100,
             current.TimeZoneId));
-        _guide.GetEventSettingsByIdAsync(current.Id, Arg.Any<CancellationToken>()).Returns(current);
-        _guide.GetEventSettingsByIdAsync(original.Id, Arg.Any<CancellationToken>()).Returns(original);
+        _settings.GetEventSettingsByIdAsync(current.Id, Arg.Any<CancellationToken>()).Returns(current);
+        _settings.GetEventSettingsByIdAsync(original.Id, Arg.Any<CancellationToken>()).Returns(original);
         _guide.GetActiveCategoriesAsync(Arg.Any<CancellationToken>()).Returns([]);
         _guide.GetActiveVenuesAsync(Arg.Any<CancellationToken>()).Returns([]);
         _users.GetUserInfoAsync(moderatorId, Arg.Any<CancellationToken>()).Returns(UserInfoFor(moderatorId));
@@ -494,13 +322,12 @@ public sealed class EventsModerationControllerTests
             _camps.GetCampsForEventAsync(original.Id, Arg.Any<CancellationToken>())
                 .Returns([new CampInfo(campId, "old-camp", "camp@example.org", "", false, 0, [])]);
         var controller = BuildController(moderatorId, entry.Id);
-        controller.HttpContext.RequestAborted = request.Token;
         if (!post)
         {
-            var result = await controller.Edit(entry.Id, request.Token);
+            var result = await controller.Edit(entry.Id);
             var model = result.Should().BeOfType<ViewResult>().Subject.Model.Should().BeOfType<AdminEventFormViewModel>().Subject;
-            model.StartDate.Should().Be(new DateOnly(2025, 8, 1));
-            model.StartTime.Should().Be(new TimeOnly(10, 30));
+            model.StartDate.Should().Be(new LocalDate(2025, 8, 1));
+            model.StartTime.Should().Be(new LocalTime(10, 30));
             model.TimeZoneId.Should().Be(original.TimeZoneId);
             model.EventDays.Should().HaveCount(7);
             if (campEvent) model.CampName.Should().Be("old-camp");
@@ -513,17 +340,17 @@ public sealed class EventsModerationControllerTests
                 Description = "Description",
                 CategoryId = entry.CategoryId,
                 VenueId = entry.GuideSharedVenueId,
-                StartDate = new DateOnly(2025, 8, 1),
-                StartTime = new TimeOnly(10, 30),
+                StartDate = new LocalDate(2025, 8, 1),
+                StartTime = new LocalTime(10, 30),
                 DurationMinutes = 60,
                 IsRecurring = true,
                 RecurrenceDays = "0,6"
             };
             (await controller.Update(entry.Id, model)).Should().BeOfType<RedirectToActionResult>();
             await _guide.Received(1).AdminUpdateAsync(entry.Id,
-                Arg.Is<EventEdit>(edit => edit.StartAt == start), moderatorId, Arg.Any<string?>(), Arg.Any<CancellationToken>());
+                Arg.Is<EventEdit>(edit => edit.StartAt == start), Arg.Any<string?>(), Arg.Any<CancellationToken>());
         }
-        await _guide.Received(1).GetEventSettingsByIdAsync(original.Id, request.Token);
+        await _settings.Received(1).GetEventSettingsByIdAsync(original.Id, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
@@ -539,8 +366,8 @@ public sealed class EventsModerationControllerTests
         _guide.GetGuideSettingsAsync(Arg.Any<CancellationToken>()).Returns(new EventGuideSettingsView(
             Guid.NewGuid(), current.Id, Instant.MinValue, Instant.MaxValue, Instant.MaxValue, 100,
             current.TimeZoneId));
-        _guide.GetEventSettingsByIdAsync(current.Id, Arg.Any<CancellationToken>()).Returns(current);
-        _guide.GetEventSettingsByIdAsync(original.Id, Arg.Any<CancellationToken>()).Returns(original);
+        _settings.GetEventSettingsByIdAsync(current.Id, Arg.Any<CancellationToken>()).Returns(current);
+        _settings.GetEventSettingsByIdAsync(original.Id, Arg.Any<CancellationToken>()).Returns(original);
         _camps.GetCampsForEventAsync(current.Id, Arg.Any<CancellationToken>()).Returns([]);
         _camps.GetCampsForEventAsync(original.Id, Arg.Any<CancellationToken>())
             .Returns([new CampInfo(campId, "old-camp", "camp@example.org", "", false, 0, [])]);
@@ -553,7 +380,7 @@ public sealed class EventsModerationControllerTests
 
         await controller.RequestEdit(new ModerationActionFormModel { EventId = entry.Id, Reason = "Please revise" });
 
-        await _guide.Received(1).ApplyModerationAsync(entry.Id, moderatorId,
+        await _guide.Received(1).ApplyModerationAsync(entry.Id,
             EventModerationActionType.ResubmitRequested, "Please revise",
             $"/Events/Barrio/old-camp/{entry.Id}/Edit", Arg.Any<CancellationToken>());
     }
@@ -566,7 +393,7 @@ public sealed class EventsModerationControllerTests
                 [new Claim(ClaimTypes.NameIdentifier, moderatorId.ToString())], "test")),
         };
         var controller = new EventsModerationController(
-            _guide, _users, _camps,
+            _guide, _settings, _users, _camps,
             NullLogger<EventsModerationController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = http },

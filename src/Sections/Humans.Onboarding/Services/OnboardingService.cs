@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Resources;
 using Humans.Base.Extensions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Auth.Contracts;
+using Humans.Base.Authorization;
 using Humans.Consent.Contracts;
 using Humans.Base.Constants;
 using Humans.Base.Enums;
@@ -26,13 +28,27 @@ internal sealed class OnboardingService(
     IHumanLifecycleService humanLifecycleService,
     IAuditLogService auditLogService,
     IAccountDeletionService accountDeletionService,
+    ICurrentUserContext caller,
+    ISystemRoleService roles,
     ILogger<OnboardingService> logger) : IOnboardingService
 {
     private static readonly ResourceManager NoticeResources = new(typeof(OnboardingResource));
 
-    public async Task<OnboardingResult> RejectSignupAsync(
-        Guid userId, Guid reviewerId, string? reason, CancellationToken ct = default)
+    /// <summary>Consent Admin, Users Admin, Board or Admin, checked on the survivor of a merged-away cookie.</summary>
+    private async Task<Guid> RequireRejecterAsync(CancellationToken ct)
     {
+        var id = caller.RequireUserId();
+        id = (await userService.GetUserInfoAsync(id, ct))?.Id ?? id;
+        if (await roles.IsUserAdminAsync(id, ct) || await roles.IsUserBoardMemberAsync(id, ct)
+            || await roles.HasActiveRoleAsync(id, ConsentRoles.ConsentAdmin, ct)
+            || await roles.HasActiveRoleAsync(id, UsersRoles.UsersAdmin, ct))
+            return id;
+        throw new AccessDeniedException("Only a Consent Admin, Users Admin, the Board or an Admin rejects a signup.");
+    }
+
+    public async Task<OnboardingResult> RejectSignupAsync(Guid userId, string? reason, CancellationToken ct = default)
+    {
+        var reviewerId = await RequireRejecterAsync(ct);
         // Two writes: Consent records the rejection (reason, time, reviewer), Users the state.
         var result = await consentWrite.RecordRejectionAsync(userId, reviewerId, reason, ct);
         if (!result.Success)
@@ -52,14 +68,14 @@ internal sealed class OnboardingService(
 
         await auditLogService.LogAsync(
             OnboardingAuditActions.SignupRejected,
-            AuditEntityTypes.Profile,
+            OnboardingAuditSubjectTypes.Profile,
             userId,
             $"Signup rejected{(string.IsNullOrWhiteSpace(reason) ? "" : $": {reason}")}",
             reviewerId);
 
         logger.LogInformation("Signup rejected for user {UserId} by {ReviewerId}", userId, reviewerId);
 
-        await DeprovisionApprovalGatedSystemTeamsAsync(userId);
+        await syncJob.SyncMembershipForUserAsync(userId, SystemTeamType.Volunteers, CancellationToken.None);
 
         var culture = CultureInfo.GetCultureInfo("en");
         try
@@ -74,11 +90,7 @@ internal sealed class OnboardingService(
                 reason,
                 culture.Name));
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Failed to send signup rejection email to {UserId}", userId);
         }
@@ -97,7 +109,7 @@ internal sealed class OnboardingService(
                 [userId],
                 body: body,
                 actionUrl: "/Profile",
-                actionLabel: NoticeResources.GetString("Onboarding_Notification_ViewProfile", culture)!,
+                actionLabel: NoticeResources.GetString("Onboarding_Notification_ViewProfile", culture),
                 cancellationToken: ct);
         }
         catch (Exception ex)
@@ -125,11 +137,8 @@ internal sealed class OnboardingService(
             "Cancelled pending deletion request for user {UserId} on profile setup", info.Id);
     }
 
-    public Task ConsentSignedAsync(Guid userId, CancellationToken ct = default) =>
-        SetConsentCheckPendingIfEligibleAsync(userId, ct);
-
     /// <summary>Raises no notification: the queue shows in the sidebar's Review pill.</summary>
-    private async Task SetConsentCheckPendingIfEligibleAsync(Guid userId, CancellationToken ct)
+    public async Task ConsentSignedAsync(Guid userId, CancellationToken ct = default)
     {
         var info = await userService.GetUserInfoAsync(userId, ct);
         if (info is null)
@@ -186,10 +195,5 @@ internal sealed class OnboardingService(
 
         return new NextConsentStepData(
             NextConsentStepOutcome.Document, detail, rows.Count - unsigned.Count + 1, rows.Count);
-    }
-
-    private async Task DeprovisionApprovalGatedSystemTeamsAsync(Guid userId)
-    {
-        await syncJob.SyncMembershipForUserAsync(userId, SystemTeamType.Volunteers, CancellationToken.None);
     }
 }

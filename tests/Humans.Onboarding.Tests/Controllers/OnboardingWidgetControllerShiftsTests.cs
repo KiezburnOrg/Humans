@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -78,7 +77,7 @@ public class OnboardingWidgetControllerShiftsTests
         _shiftMgmt.GetBrowseShiftsAsync(Arg.Any<ShiftBrowseQuery>(), Arg.Any<CancellationToken>())
             .Returns(Array.Empty<UrgentShiftInfo>());
 
-        var result = await BuildSut(inputId).Shifts(ct: TestContext.Current.CancellationToken);
+        var result = await BuildSut(inputId).Shifts();
 
         var model = Assert.IsType<Models.ShiftsStepViewModel>(Assert.IsType<ViewResult>(result).Model);
         await _shiftMgmt.Received(1).GetBrowseShiftsAsync(
@@ -101,38 +100,20 @@ public class OnboardingWidgetControllerShiftsTests
         _shiftMgmt.GetBrowseShiftsAsync(Arg.Any<ShiftBrowseQuery>(), Arg.Any<CancellationToken>())
             .Returns(new[] { row, row with { EarlyEntrySignupsClosed = otherLocked } });
 
-        var result = await BuildSut(userId).Shifts(ct: TestContext.Current.CancellationToken);
+        var result = await BuildSut(userId).Shifts();
 
         var model = Assert.IsType<Models.ShiftsStepViewModel>(Assert.IsType<ViewResult>(result).Model);
         Assert.Equal(locked && otherLocked, model.EarlyEntrySignupsClosed);
     }
 
-    [HumansFact]
-    public async Task Shifts_Get_StopsBrowseReadWhenRequestIsAbandoned()
-    {
-        var userId = Guid.NewGuid();
-        using var request = new CancellationTokenSource();
-        _burnSettings.GetActiveEventSettings()
-            .Returns(BurnFixtures.Burn());
-        _shiftMgmt.GetBrowseShiftsAsync(Arg.Any<ShiftBrowseQuery>(), Arg.Any<CancellationToken>())
-            .Returns(async call =>
-            {
-                await request.CancelAsync();
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return (IReadOnlyList<UrgentShiftInfo>)Array.Empty<UrgentShiftInfo>();
-            });
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildSut(userId).Shifts(ct: request.Token));
-    }
-
     [HumansTheory]
     [InlineData(null)]
     [InlineData("localized early-entry capacity warning")]
-    public async Task SignUp_Post_CallsService_AndRedirectsToConsents(string? warning)
+    public async Task SignUpPost_Success_RedirectsToConsents(string? warning)
     {
         var userId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
-        _signups.SignUpAsync(userId, shiftId)
+        _signups.SignUpAsync(shiftId)
             .Returns(SignupResult.Ok(Guid.NewGuid(), warning));
         var ctrl = BuildSut(userId);
 
@@ -141,15 +122,15 @@ public class OnboardingWidgetControllerShiftsTests
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Consents), redirect.ActionName);
         Assert.Equal(warning, ctrl.TempData[TempDataKeys.InfoMessage]);
-        await _signups.Received(1).SignUpAsync(userId, shiftId);
+        await _signups.Received(1).SignUpAsync(shiftId);
     }
 
     [HumansFact]
-    public async Task SignUp_Post_OnFailure_RedirectsToShifts_WithTempDataError()
+    public async Task SignUpPost_Failure_RedirectsToShifts()
     {
         var userId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
-        _signups.SignUpAsync(userId, shiftId)
+        _signups.SignUpAsync(shiftId)
             .Returns(SignupResult.Fail("nope"));
         var ctrl = BuildSut(userId);
 
@@ -167,7 +148,7 @@ public class OnboardingWidgetControllerShiftsTests
         var userId = Guid.NewGuid();
         var rotaId = Guid.NewGuid();
         const string warning = "localized warning naming full days omitted from signup";
-        _signups.SignUpRangeAsync(userId, rotaId, -3, -1)
+        _signups.SignUpRangeAsync(rotaId, -3, -1)
             .Returns(SignupResult.Ok(Guid.NewGuid(), warning));
         var ctrl = BuildSut(userId);
 
@@ -188,7 +169,7 @@ public class OnboardingWidgetControllerShiftsTests
     {
         var userId = Guid.NewGuid();
         var rotaId = Guid.NewGuid();
-        _signups.SignUpRangeAsync(userId, rotaId, 0, 0)
+        _signups.SignUpRangeAsync(rotaId, 0, 0)
             .Returns(SignupResult.Ok(Guid.NewGuid()));
         var ctrl = BuildSut(userId);
         if (field is not null && !missingOffset) ctrl.ModelState.AddModelError(field, "Not a number");
@@ -221,17 +202,17 @@ public class OnboardingWidgetControllerShiftsTests
         if (field is not null)
         {
             Assert.IsType<BadRequestObjectResult>(result);
-            await _signups.DidNotReceiveWithAnyArgs().SignUpRangeAsync(default, default, default, default);
+            await _signups.DidNotReceiveWithAnyArgs().SignUpRangeAsync(default, default, default);
         }
         else
         {
             Assert.IsType<RedirectToActionResult>(result);
-            await _signups.Received(1).SignUpRangeAsync(userId, rotaId, 0, 0);
+            await _signups.Received(1).SignUpRangeAsync(rotaId, 0, 0);
         }
     }
 
     [HumansFact]
-    public void Skip_Post_SetsSessionFlag_AndRedirectsToConsents()
+    public void SkipPost_SetsSessionFlag()
     {
         var userId = Guid.NewGuid();
         var ctrl = BuildSut(userId);

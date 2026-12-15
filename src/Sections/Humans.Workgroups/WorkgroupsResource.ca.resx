@@ -155,7 +155,6 @@
   <data name="Workgroups_MeetingDeleted" xml:space="preserve"><value>Reunió eliminada.</value></data>
   <data name="Workgroups_LogEntrySaved" xml:space="preserve"><value>Entrada de l'historial desada.</value></data>
   <data name="Workgroups_LogEntryDeleted" xml:space="preserve"><value>Entrada de l'historial eliminada.</value></data>
-  <data name="Workgroups_SurveyLinked" xml:space="preserve"><value>Enquesta vinculada.</value></data>
   <data name="Workgroups_MarkedDone" xml:space="preserve"><value>Grup marcat com a finalitzat.</value></data>
   <data name="Workgroups_DocumentSaved" xml:space="preserve"><value>Document desat.</value></data>
   <data name="Workgroups_DocumentPublished" xml:space="preserve"><value>Document publicat.</value></data>
@@ -217,7 +216,6 @@
   <data name="Workgroups_NextMeeting" xml:space="preserve"><value>Pròxima reunió</value></data>
   <data name="Workgroups_PublicMeeting" xml:space="preserve"><value>Calendari comunitari</value></data>
   <data name="Workgroups_Roster" xml:space="preserve"><value>Membres</value></data>
-  <data name="Workgroups_Board" xml:space="preserve"><value>Junta</value></data>
   <data name="Workgroups_Field_ReplacementCoordinator" xml:space="preserve"><value>Coordinador de substitució (ets l'últim)</value></data>
   <data name="Workgroups_SaveCoordinators" xml:space="preserve"><value>Desa els coordinadors</value></data>
   <data name="Workgroups_RequestStatus" xml:space="preserve"><value>Demana una actualització d'estat</value></data>
@@ -228,9 +226,8 @@
   <data name="Workgroups_NewDocument" xml:space="preserve"><value>Nou document</value></data>
   <data name="Workgroups_NoDocuments" xml:space="preserve"><value>Encara no hi ha documents.</value></data>
   <data name="Workgroups_Surveys" xml:space="preserve"><value>Enquestes</value></data>
-  <data name="Workgroups_SurveyIdPlaceholder" xml:space="preserve"><value>Id de l'enquesta</value></data>
-  <data name="Workgroups_LinkSurvey" xml:space="preserve"><value>Vincula l'enquesta</value></data>
   <data name="Workgroups_MySurveys" xml:space="preserve"><value>Les meves enquestes</value></data>
+  <data name="Workgroups_NewSurvey" xml:space="preserve"><value>Nova enquesta</value></data>
   <data name="Workgroups_History" xml:space="preserve"><value>Historial</value></data>
   <data name="Workgroups_NewMeeting" xml:space="preserve"><value>Nova reunió</value></data>
   <data name="Workgroups_NewLogEntry" xml:space="preserve"><value>Nova entrada de l'historial</value></data>
@@ -292,9 +289,6 @@
   <data name="Workgroups_ViewRegister" xml:space="preserve"><value>Veure el registre</value></data>
   <data name="Workgroups_MyWorkgroups" xml:space="preserve"><value>Els meus grups de treball</value></data>
   <data name="Workgroups_MyWorkgroupsEmpty" xml:space="preserve"><value>Encara no t'has unit a cap grup de treball.</value></data>
-  <data name="Workgroups_Error_SurveyNotYours" xml:space="preserve">
-    <value>Només pots enllaçar una enquesta creada per tu.</value>
-  </data>
   <data name="Workgroups_Error_TextTooLong" xml:space="preserve"><value>Fes servir com a màxim {0} caràcters.</value></data>
   <data name="Workgroups_Email_WorkgroupNotice_Greeting_Named" xml:space="preserve"><value>&lt;p&gt;Hola {0},&lt;/p&gt;</value></data>
   <data name="Workgroups_Email_WorkgroupNotice_Greeting_Generic" xml:space="preserve"><value>&lt;p&gt;Hola,&lt;/p&gt;</value></data>
@@ -349,4 +343,11 @@
   <data name="Workgroups_Todo_MembershipRequests_Action" xml:space="preserve"><value>Revisar les sol·licituds</value></data>
   <data name="Workgroups_Error_DiscordUrlInvalid" xml:space="preserve"><value>Introdueix un URL absolut HTTP o HTTPS per a l’enllaç de Discord.</value></data>
   <data name="Workgroups_Error_LocationUrlInvalid" xml:space="preserve"><value>Introdueix una URL HTTP o HTTPS absoluta per a l'enllaç de la reunió.</value></data>
+  <data name="Enum_MembershipTier_Volunteer" xml:space="preserve"><value>Voluntari</value></data>
+  <data name="Enum_MembershipTier_Colaborador" xml:space="preserve"><value>Colaborador</value></data>
+  <data name="Enum_MembershipTier_Asociado" xml:space="preserve"><value>Asociado</value></data>
+  <data name="Workgroups_Meter_Registration" xml:space="preserve"><value>Decidir la inscripció: {0}</value></data>
+  <data name="Workgroups_Meter_Documents" xml:space="preserve"><value>Decidir sobre documents: {0}</value></data>
+  <data name="Workgroups_Meter_Board" xml:space="preserve"><value>Junta</value></data>
+  <data name="Workgroups_Meter_Coordinator" xml:space="preserve"><value>Coordinació del grup de treball</value></data>
 </root>

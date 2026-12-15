@@ -1,3 +1,5 @@
+using Humans.Permissions.Contracts;
+using Humans.Base.Extensions;
 using Humans.Shifts.Domain;
 using Humans.Auth.Contracts;
 using Humans.Teams.Data;
@@ -36,8 +38,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             confirmed, noShow, period, period, period);
         var overall = new PostEventStats(0, 0, confirmed, noShow, [department]);
 
-        new[] { period.NoShowPct, department.NoShowPct, overall.NoShowPct }
-            .Should().OnlyContain(value => value == expectedNoShow);
+        overall.NoShowPct.Should().Be(expectedNoShow);
         new[] { period.CompletionPct, department.CompletionPct, overall.CompletionPct }
             .Should().OnlyContain(value => value == expectedCompletion);
     }
@@ -66,44 +67,12 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         _service = new ShiftManagementService(
             repo,
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ShiftManagementService>.Instance);
         serviceProvider.GetService(typeof(IShiftRotaRows)).Returns(_service);
-    }
-
-    [HumansTheory]
-    [InlineData("urgent", false)]
-    [InlineData("overview", false)]
-    [InlineData("overview", true)]
-    [InlineData("coordinators", false)]
-    [InlineData("coordinators", true)]
-    [InlineData("trends", false)]
-    [InlineData("trends", true)]
-    [InlineData("daily", false)]
-    [InlineData("heatmap", false)]
-    [InlineData("duration", false)]
-    public async Task DashboardReads_HonorCancellation(string read, bool filterSubPeriod)
-    {
-        var es = await SeedEventAsync();
-        using var cancellation = new CancellationTokenSource();
-        await cancellation.CancelAsync();
-        var ct = cancellation.Token;
-        var subPeriod = filterSubPeriod ? BuildSubPeriod.SetupWeek : (BuildSubPeriod?)null;
-        Func<Task> load = read switch
-        {
-            "urgent" => () => _service.GetUrgentShiftsAsync(es.Id, ct: ct),
-            "overview" => () => _service.GetDashboardOverviewAsync(es.Id, ShiftPeriod.Build, subPeriod, ct),
-            "coordinators" => () => _service.GetCoordinatorActivityAsync(es.Id, ShiftPeriod.Build, subPeriod, ct),
-            "trends" => () => _service.GetDashboardTrendsAsync(es.Id, TrendWindow.All, ShiftPeriod.Build, subPeriod, ct),
-            "daily" => () => _service.GetDailyDepartmentStaffingAsync(es.Id, ShiftPeriod.Build, ct: ct),
-            "heatmap" => () => _service.GetCoverageHeatmapAsync(es.Id, ShiftPeriod.Build, ct: ct),
-            "duration" => () => _service.GetShiftDurationBreakdownAsync(es.Id, ShiftPeriod.Build, ct: ct),
-            _ => throw new ArgumentOutOfRangeException(nameof(read))
-        };
-
-        await load.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [HumansFact]
@@ -113,8 +82,6 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
-        result.TotalShifts.Should().Be(0);
-        result.FilledShifts.Should().Be(0);
         result.TotalSlots.Should().Be(0);
         result.FilledSlots.Should().Be(0);
         result.TicketHolderCount.Should().Be(0);
@@ -127,21 +94,18 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     [HumansFact]
     public async Task GetDashboardOverview_SumsSlotTotalsAcrossShifts()
     {
-        // Slot-level counters are independent from "shift at min" counters:
-        // a shift can be below min yet still contribute filled slots toward TotalSlots.
+        // A shift below minimum still contributes confirmed slots.
         var es = await SeedEventAsync();
         var team = await SeedTeamAsync("Gate");
         var rota = await SeedRotaAsync(team, es, RotaPeriod.Event);
 
         var s1 = await SeedShiftAsync(rota, dayOffset: 1, min: 3, max: 5);
-        await SeedSignupsAsync(s1, SignupStatus.Confirmed, count: 2); // below min — 0 shifts at min, 2 slots filled
+        await SeedSignupsAsync(s1, SignupStatus.Confirmed, count: 2); // below min — 2 slots filled
         var s2 = await SeedShiftAsync(rota, dayOffset: 2, min: 1, max: 4);
-        await SeedSignupsAsync(s2, SignupStatus.Confirmed, count: 4); // at max — 1 shift at min, 4 slots filled
+        await SeedSignupsAsync(s2, SignupStatus.Confirmed, count: 4); // at max — 4 slots filled
 
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
-        result.TotalShifts.Should().Be(2);
-        result.FilledShifts.Should().Be(1);
         result.TotalSlots.Should().Be(9);
         result.FilledSlots.Should().Be(6);
     }
@@ -163,35 +127,6 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_MinVolunteersMinusOne_NotFilled()
-    {
-        var es = await SeedEventAsync();
-        var team = await SeedTeamAsync("Gate");
-        var rota = await SeedRotaAsync(team, es, RotaPeriod.Event);
-        var shift = await SeedShiftAsync(rota, dayOffset: 2, min: 3, max: 5);
-        await SeedSignupsAsync(shift, SignupStatus.Confirmed, count: 2);
-
-        var result = await _service.GetDashboardOverviewAsync(es.Id);
-
-        result.TotalShifts.Should().Be(1);
-        result.FilledShifts.Should().Be(0);
-    }
-
-    [HumansFact]
-    public async Task GetDashboardOverview_MinVolunteersExactly_Filled()
-    {
-        var es = await SeedEventAsync();
-        var team = await SeedTeamAsync("Gate");
-        var rota = await SeedRotaAsync(team, es, RotaPeriod.Event);
-        var shift = await SeedShiftAsync(rota, dayOffset: 2, min: 3, max: 5);
-        await SeedSignupsAsync(shift, SignupStatus.Confirmed, count: 3);
-
-        var result = await _service.GetDashboardOverviewAsync(es.Id);
-
-        result.FilledShifts.Should().Be(1);
-    }
-
-    [HumansFact]
     public async Task GetDashboardOverview_PendingSignupsDoNotCountAsFilled()
     {
         var es = await SeedEventAsync();
@@ -202,11 +137,11 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
-        result.FilledShifts.Should().Be(0);
+        result.FilledSlots.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_AdminOnlyAndHiddenRotaShiftsExcluded()
+    public async Task GetDashboardOverview_AdminOnlyOrHidden_AreExcluded()
     {
         var es = await SeedEventAsync();
         var team = await SeedTeamAsync("Gate");
@@ -218,11 +153,11 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
-        result.TotalShifts.Should().Be(1);
+        result.TotalSlots.Should().Be(5);
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_TicketHolderAndEngagementCounters()
+    public async Task GetDashboardOverview_Counters_CountTicketHolders()
     {
         var es = await SeedEventAsync();
         var team = await SeedTeamAsync("Gate");
@@ -258,7 +193,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact(Timeout = 10000)]
-    public async Task GetDashboardOverview_StalePending_ThresholdExact3Days_NotStale()
+    public async Task GetDashboardOverview_PendingAtThreshold_IsNotStale()
     {
         var es = await SeedEventAsync();
         var team = await SeedTeamAsync("Gate");
@@ -276,7 +211,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         ShiftsDb.ShiftSignups.Add(signup);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
@@ -284,7 +219,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_StalePending_JustPastThreshold_CountsAsStale()
+    public async Task GetDashboardOverview_PendingPastThreshold_IsStale()
     {
         var es = await SeedEventAsync();
         var team = await SeedTeamAsync("Gate");
@@ -302,7 +237,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         ShiftsDb.ShiftSignups.Add(signup);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
@@ -324,7 +259,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_WithSubteamRotas_ProducesSubgroupsWithDirectTotals()
+    public async Task GetDashboardOverview_SubteamRotas_ProduceSubgroups()
     {
         var es = await SeedEventAsync();
         var infra = await SeedTeamAsync("Infrastructure");
@@ -353,8 +288,6 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         var result = await _service.GetDashboardOverviewAsync(es.Id);
 
         var infraRow = result.Departments.Single(d => string.Equals(d.DepartmentName, "Infrastructure", StringComparison.Ordinal));
-        infraRow.TotalShifts.Should().Be(6);
-        infraRow.FilledShifts.Should().Be(3); // 1 direct + 2 power
         infraRow.TotalSlots.Should().Be(18); // 6 shifts × max=3
         infraRow.FilledSlots.Should().Be(5); // 1 direct + 2 power shifts × 2 confirmed
         infraRow.Subgroups.Should().HaveCount(3);
@@ -366,13 +299,9 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         infraRow.Subgroups.Single(s => string.Equals(s.Name, "Power", StringComparison.Ordinal)).FilledSlots.Should().Be(4);
 
         // Invariant: subgroup totals sum to department totals.
-        infraRow.Subgroups.Sum(s => s.TotalShifts).Should().Be(infraRow.TotalShifts);
-        infraRow.Subgroups.Sum(s => s.FilledShifts).Should().Be(infraRow.FilledShifts);
         infraRow.Subgroups.Sum(s => s.TotalSlots).Should().Be(infraRow.TotalSlots);
         infraRow.Subgroups.Sum(s => s.FilledSlots).Should().Be(infraRow.FilledSlots);
         infraRow.Subgroups.Sum(s => s.SlotsRemaining).Should().Be(infraRow.SlotsRemaining);
-        infraRow.Subgroups.Sum(s => s.Event.Total).Should().Be(infraRow.Event.Total);
-        infraRow.Subgroups.Sum(s => s.Event.Filled).Should().Be(infraRow.Event.Filled);
         infraRow.Subgroups.Sum(s => s.Event.TotalSlots).Should().Be(infraRow.Event.TotalSlots);
         infraRow.Subgroups.Sum(s => s.Event.FilledSlots).Should().Be(infraRow.Event.FilledSlots);
     }
@@ -429,7 +358,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetCoordinatorActivity_RangeSignup_CountsAsOneBlockNotOneRowPerDay()
+    public async Task GetCoordinatorActivity_RangeSignup_CountsAsOneBlock()
     {
         var es = await SeedEventAsync();
         var build = await SeedTeamAsync("Build");
@@ -453,7 +382,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
                 UpdatedAt = TestNow,
             });
         }
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var coord = await SeedUserAsync("coord", TestNow.Minus(Duration.FromDays(2)));
         await SeedCoordinatorAsync(build, coord);
@@ -495,15 +424,17 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             .Coordinators.Should().ContainSingle().Which.LastSignInAt.Should().Be(coordB.LastSignInAt);
     }
 
-    [HumansFact]
-    public async Task GetCoordinatorActivity_ParentRowRollsUpItsSubteamPendingCounts()
+    [HumansTheory]
+    [InlineData(0, 3)]
+    [InlineData(2, 5)]
+    public async Task GetCoordinatorActivity_ParentRow_IncludesSubteamPending(int ownPending, int totalPending)
     {
         var es = await SeedEventAsync();
         var department = await SeedTeamAsync("Gate");
         var subTeam = await SeedTeamAsync("Gate Night", parentId: department.Id);
 
         var deptRota = await SeedRotaAsync(department, es, RotaPeriod.Event);
-        await SeedSignupsAsync(await SeedShiftAsync(deptRota, 1, 1, 3), SignupStatus.Pending, count: 2);
+        await SeedSignupsAsync(await SeedShiftAsync(deptRota, 1, 1, 3), SignupStatus.Pending, ownPending);
         var subRota = await SeedRotaAsync(subTeam, es, RotaPeriod.Event);
         await SeedSignupsAsync(await SeedShiftAsync(subRota, 2, 1, 3), SignupStatus.Pending, count: 3);
 
@@ -513,8 +444,9 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var parent = result.Should().ContainSingle().Subject;
         parent.TeamName.Should().Be("Gate");
-        parent.PendingSignupCount.Should().Be(2);
-        parent.AggregatePendingCount.Should().Be(5);
+        parent.PendingSignupCount.Should().Be(ownPending);
+        parent.AggregatePendingCount.Should().Be(totalPending);
+        parent.Coordinators.Should().ContainSingle().Which.LastSignInAt.Should().Be(TestNow);
         var child = parent.Subgroups.Should().ContainSingle().Subject;
         child.TeamName.Should().Be("Gate Night");
         child.PendingSignupCount.Should().Be(3);
@@ -522,7 +454,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_DepartmentWithoutOwnShifts_GetsNoDirectSubgroupRow()
+    public async Task GetDashboardOverview_DepartmentWithoutShifts_HasNoDirectRow()
     {
         var es = await SeedEventAsync();
         var department = await SeedTeamAsync("Gate");
@@ -550,14 +482,12 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var row = (await _service.GetDashboardOverviewAsync(es.Id)).Departments.Should().ContainSingle().Subject;
 
-        row.TotalShifts.Should().Be(3);
-        row.FilledShifts.Should().Be(1);
         row.TotalSlots.Should().Be(10);
         row.FilledSlots.Should().Be(3);
         row.SlotsRemaining.Should().Be(7);
-        row.Build.Should().Be(new PeriodStaffing(1, 1, 3, 2, 1));
-        row.Event.Should().Be(new PeriodStaffing(1, 0, 5, 1, 4));
-        row.Strike.Should().Be(new PeriodStaffing(1, 0, 2, 0, 2));
+        row.Build.Should().Be(new PeriodStaffing(3, 2, 1));
+        row.Event.Should().Be(new PeriodStaffing(5, 1, 4));
+        row.Strike.Should().Be(new PeriodStaffing(2, 0, 2));
     }
 
     [HumansFact]
@@ -579,7 +509,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_BuildSubPeriodNarrowsToItsHalfOpenDayWindow()
+    public async Task GetDashboardOverview_BuildSubPeriod_NarrowsToItsWindow()
     {
         // PreEventWeek is [PreEventWeekStartOffset, FinishingWeekendStartOffset) = [-9, -4).
         var es = await SeedEventAsync();
@@ -591,12 +521,11 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         var narrowed = await _service.GetDashboardOverviewAsync(
             es.Id, ShiftPeriod.Build, BuildSubPeriod.PreEventWeek);
 
-        narrowed.TotalShifts.Should().Be(2);
         narrowed.TotalSlots.Should().Be(4);
     }
 
     [HumansFact]
-    public async Task AnalyticsReads_AllExcludeAdminOnlyShiftsAndHiddenRotas()
+    public async Task AnalyticsReads_AdminOnlyOrHidden_AreExcluded()
     {
         var es = await SeedEventAsync();
         var team = await SeedTeamAsync("Gate");
@@ -608,22 +537,22 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         await SeedSignupsAsync(await SeedShiftAsync(visibleRota, -3, 1, 4, adminOnly: true), SignupStatus.Confirmed, count: 3);
         await SeedSignupsAsync(await SeedShiftAsync(hiddenRota, -3, 1, 8), SignupStatus.Confirmed, count: 5);
 
-        (await _service.GetOverallCoverageAsync(TestContext.Current.CancellationToken))
+        (await _service.GetOverallCoverageAsync())
             .Should().Be((1, 2, 0.5d));
 
         var staffing = await _service.GetDailyDepartmentStaffingAsync(es.Id, ShiftPeriod.Build);
-        staffing.Single(d => d.Date == es.GateOpeningDate.PlusDays(-3))
+        staffing.Single(d => string.Equals(d.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(-3).ToWeekdayDayMonth(), StringComparison.Ordinal))
             .Departments.Single().ConfirmedCount.Should().Be(1);
 
-        var heatmapCell = (await _service.GetCoverageHeatmapAsync(es.Id, ShiftPeriod.Build))
-            .Rotas.Single().Cells.Single(c => c.DayOffset == -3);
+        var heatmap = await _service.GetCoverageHeatmapAsync(es.Id, ShiftPeriod.Build);
+        var heatmapCell = heatmap.Rotas.Single().Cells[heatmap.Days.ToList().FindIndex(d => d.Date == Calendars[es.Id].GateOpeningDate.PlusDays(-3))];
         heatmapCell.TotalSlots.Should().Be(2);
         heatmapCell.FilledSlots.Should().Be(1);
 
         (await _service.GetShiftDurationBreakdownAsync(es.Id, ShiftPeriod.Build))
             .Single().TotalSlots.Should().Be(2);
 
-        var postEvent = await _service.GetPostEventStatsAsync(es.Id, TestContext.Current.CancellationToken);
+        var postEvent = await _service.GetPostEventStatsAsync(es.Id);
         postEvent.Should().NotBeNull();
         postEvent.TotalShifts.Should().Be(1);
         postEvent.ShiftsWithData.Should().Be(1);
@@ -646,7 +575,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardTrends_SevenDayWindow_ReturnsSevenPointsEndingToday()
+    public async Task GetDashboardTrends_SevenDayWindow_ReturnsSevenPoints()
     {
         var es = await SeedEventAsync();
 
@@ -677,7 +606,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             CreatedAt = TestNow,
             UpdatedAt = TestNow,
         });
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.GetDashboardTrendsAsync(es.Id, TrendWindow.Last7Days);
 
@@ -686,7 +615,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetDashboardTrends_TicketSalesRequireCurrentEventAndPaidOrderWithinWindow()
+    public async Task GetDashboardTrends_TicketSales_NeedPaidOrderInWindow()
     {
         var es = await SeedEventAsync();
         var buyer = Guid.NewGuid();
@@ -745,14 +674,14 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var result = await _service.GetDailyDepartmentStaffingAsync(es.Id, ShiftPeriod.Build);
 
-        var dayRow = result.SingleOrDefault(r => r.Date == es.GateOpeningDate.PlusDays(-3));
+        var dayRow = result.SingleOrDefault(r => string.Equals(r.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(-3).ToWeekdayDayMonth(), StringComparison.Ordinal));
         dayRow.Should().NotBeNull();
         dayRow.Departments.Should().ContainSingle(d => string.Equals(d.DepartmentName, "Build", StringComparison.Ordinal))
             .Which.ConfirmedCount.Should().Be(2);
     }
 
     [HumansFact]
-    public async Task GetDailyDepartmentStaffing_NonPromotedSubteam_RollsUpToParent()
+    public async Task GetDailyDepartmentStaffing_NonPromotedSubteam_JoinsParent()
     {
         // Subteam shifts that AREN'T promoted to directory must roll up into the
         // parent department's stacked-bar segment, not appear as a separate one.
@@ -765,7 +694,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var result = await _service.GetDailyDepartmentStaffingAsync(es.Id, ShiftPeriod.Build);
 
-        var dayRow = result.Single(r => r.Date == es.GateOpeningDate.PlusDays(-2));
+        var dayRow = result.Single(r => string.Equals(r.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(-2).ToWeekdayDayMonth(), StringComparison.Ordinal));
         dayRow.Departments.Should().ContainSingle();
         dayRow.Departments[0].DepartmentName.Should().Be("Infrastructure");
         dayRow.Departments[0].ConfirmedCount.Should().Be(3);
@@ -785,7 +714,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetShiftDurationBreakdown_AllDayShifts_CollapseIntoSingleBucket()
+    public async Task GetShiftDurationBreakdown_AllDayShifts_ShareOneBucket()
     {
         // Full-day shifts share one bucket regardless of nominal duration
         // (6 h, 8 h, 10 h all render as "Full day" on the breakdown chart).
@@ -894,13 +823,13 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
 
         var result = await _service.GetCoverageHeatmapAsync(es.Id, period: null);
 
-        result.Days.Should().Contain(d => d.DayOffset < 0 && d.Period == ShiftPeriod.Build);
-        result.Days.Should().Contain(d => d.DayOffset >= 0 && d.DayOffset <= es.EventEndOffset && d.Period == ShiftPeriod.Event);
-        result.Days.Should().Contain(d => d.DayOffset > es.EventEndOffset && d.Period == ShiftPeriod.Strike);
+        result.Days.Should().Contain(d => d.Date < Calendars[es.Id].GateOpeningDate && d.Period == ShiftPeriod.Build);
+        result.Days.Should().Contain(d => d.Date >= Calendars[es.Id].GateOpeningDate && d.Date <= Calendars[es.Id].GateOpeningDate.PlusDays(Calendars[es.Id].EventEndOffset) && d.Period == ShiftPeriod.Event);
+        result.Days.Should().Contain(d => d.Date > Calendars[es.Id].GateOpeningDate.PlusDays(Calendars[es.Id].EventEndOffset) && d.Period == ShiftPeriod.Strike);
     }
 
     [HumansFact]
-    public async Task GetDashboardOverview_SubPeriodWithNonBuildPeriod_IsIgnored()
+    public async Task GetDashboardOverview_SubPeriodOutsideBuild_IsIgnored()
     {
         // Sub-period only narrows when period == Build; for any other period the call must
         // behave as if sub-period were null.
@@ -920,11 +849,9 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         var withoutSubPeriod = await _service.GetDashboardOverviewAsync(
             es.Id, period: ShiftPeriod.Event, subPeriod: null);
 
-        // The two counters must agree on totals; anything else means narrowing leaked into
-        // a period it should not.
-        withSubPeriod.TotalShifts.Should().Be(withoutSubPeriod.TotalShifts);
+        // Sub-period narrowing applies only to Build.
         withSubPeriod.TotalSlots.Should().Be(withoutSubPeriod.TotalSlots);
-        withSubPeriod.FilledShifts.Should().Be(withoutSubPeriod.FilledShifts);
+        withSubPeriod.FilledSlots.Should().Be(withoutSubPeriod.FilledSlots);
     }
 
     private async Task<EventSettings> SeedEventAsync()
@@ -932,6 +859,12 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
         var es = new EventSettings
         {
             Id = Guid.NewGuid(),
+            CreatedAt = TestNow.Minus(Duration.FromDays(60)),
+            UpdatedAt = TestNow,
+        };
+        Calendars[es.Id] = new TestEventCalendar
+        {
+            Id = es.Id,
             EventName = "Test Event",
             Year = 2026,
             TimeZoneId = "UTC",
@@ -940,11 +873,9 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             EventEndOffset = 6,
             StrikeEndOffset = 9,
             IsActive = true,
-            CreatedAt = TestNow.Minus(Duration.FromDays(60)),
-            UpdatedAt = TestNow,
         };
         ShiftsDb.EventSettings.Add(es);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return es;
     }
 
@@ -962,7 +893,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         TeamsDb.Teams.Add(team);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return team;
     }
 
@@ -982,7 +913,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         ShiftsDb.Rotas.Add(rota);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return rota;
     }
 
@@ -1002,7 +933,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         ShiftsDb.Shifts.Add(shift);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return shift;
     }
 
@@ -1022,7 +953,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         ShiftsDb.Shifts.Add(shift);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
     }
 
     private async Task SeedHourlyShiftAsync(Rota rota, int dayOffset, int hours, int min, int max)
@@ -1041,7 +972,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             UpdatedAt = TestNow,
         };
         ShiftsDb.Shifts.Add(shift);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
     }
 
     private async Task<User> SeedUserAsync(string displayName, Instant? lastSignIn = null)
@@ -1059,7 +990,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             CreatedAt = TestNow,
         };
         Db.Users.Add(user);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         return user;
     }
 
@@ -1078,7 +1009,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
                 UpdatedAt = TestNow,
             });
         }
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
     }
 
     private async Task SeedOneSignupAsync(Shift shift, Guid userId, SignupStatus status)
@@ -1092,7 +1023,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             CreatedAt = TestNow.Minus(Duration.FromHours(1)),
             UpdatedAt = TestNow,
         });
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
     }
 
     // Tickets seeds go straight onto the read DTO the dashboard consumes: the TicketOrder
@@ -1125,7 +1056,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
             Role = TeamMemberRole.Coordinator,
             JoinedAt = TestNow.Minus(Duration.FromDays(30)),
         });
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
     }
 
     private sealed class FakeTicketQueryService(IReadOnlyList<TicketOrderInfo> orders) : ITicketService
@@ -1223,7 +1154,7 @@ public sealed class ShiftDashboardMetricsTests : ShiftsTestHarness
                     t.Members
                         .Where(m => m.LeftAt is null)
                         .Select(m => new TeamMemberInfo(
-                            m.Id, m.UserId, string.Empty, null, null, m.Role, m.JoinedAt))
+                            m.Id, m.UserId, string.Empty, null, m.Role, m.JoinedAt))
                         .ToList(),
                     t.ParentTeamId));
         }

@@ -26,7 +26,7 @@ namespace Humans.Google.Tests;
 public sealed class GoogleIdentityViewTests
 {
     [HumansFact]
-    public async Task SyncAndRenames_RenderLocalIdentity_AndKeepExternalNames()
+    public async Task SyncAndRenames_Render_KeepExternalNames()
     {
         using var culture = new CultureScope("en");
         var known = Guid.NewGuid();
@@ -75,7 +75,7 @@ public sealed class GoogleIdentityViewTests
         renameHtml.Should().NotContain("Current <b>&");
     }
 
-    private static async Task<string> RenderAsync(string page, object model, IUserService users)
+    internal static async Task<string> RenderAsync(string page, object model, IUserService users)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -102,7 +102,7 @@ public sealed class GoogleIdentityViewTests
         using var scope = app.Services.CreateScope();
         var services = scope.ServiceProvider;
         var result = services.GetRequiredService<IRazorViewEngine>()
-            .GetView(null, $"/Views/Google/{page}.cshtml", isMainPage: false);
+            .GetView(null, page.StartsWith('/') ? page : $"/Views/Google/{page}.cshtml", isMainPage: false);
         result.Success.Should().BeTrue();
         var http = new DefaultHttpContext { RequestServices = services };
         var route = new RouteData();

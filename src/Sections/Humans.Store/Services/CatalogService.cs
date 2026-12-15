@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Holded.Contracts;
 using Humans.Store.Data;
@@ -15,19 +15,21 @@ internal sealed class CatalogService(
     IAuditLogService audit,
     IClock clock,
     IHoldedService holded,
+    StoreEvents events,
+    StoreCaller storeCaller,
     ILogger<CatalogService> logger) : IApplicationService
 {
-    public async Task<IReadOnlyList<ProductDto>> GetActiveCatalogAsync(int year, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ProductDto>> GetActiveCatalogAsync(StoreEventKey key, CancellationToken ct = default)
     {
-        var products = await repo.GetActiveProductsForYearAsync(year, ct);
+        var products = await repo.GetActiveProductsForEventAsync(key, ct);
         return products
             .Select(MapProduct)
             .ToList();
     }
 
-    public async Task<IReadOnlyList<ProductDto>> GetAllProductsForYearAsync(int year, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ProductDto>> GetAllProductsForEventAsync(StoreEventKey key, CancellationToken ct = default)
     {
-        var products = await repo.GetAllProductsForYearAsync(year, ct);
+        var products = await repo.GetAllProductsForEventAsync(key, ct);
         return products
             .Select(MapProduct)
             .ToList();
@@ -39,8 +41,9 @@ internal sealed class CatalogService(
         return p is null ? null : MapProduct(p);
     }
 
-    public async Task<CatalogSaveResult> CreateProductAsync(ProductDto draft, Guid actorUserId, CancellationToken ct = default)
+    public async Task<CatalogSaveResult> CreateProductAsync(ProductDto draft, CancellationToken ct = default)
     {
+        var actorUserId = await storeCaller.RequireStoreAdminAsync(ct);
         var refusal = GetProductDraftRefusal(draft) ?? await GetAccountRefusalAsync(draft, current: null, ct);
         if (refusal is not null)
         {
@@ -58,14 +61,15 @@ internal sealed class CatalogService(
         ApplyProductFields(product, draft);
         await repo.AddProductAsync(product, ct);
         await audit.LogAsync(
-            StoreAuditActions.StoreProductCreated, AuditEntityTypes.Product, product.Id,
+            StoreAuditActions.StoreProductCreated, StoreAuditSubjectTypes.Product, product.Id,
             $"Created store product '{product.Name}' for year {product.Year}",
             actorUserId);
         return CatalogSaveResult.Success(created: true);
     }
 
-    public async Task<AdminMutationResult> UpdateProductAsync(ProductDto draft, Guid actorUserId, CancellationToken ct = default)
+    public async Task<AdminMutationResult> UpdateProductAsync(ProductDto draft, CancellationToken ct = default)
     {
+        var actorUserId = await storeCaller.RequireStoreAdminAsync(ct);
         var draftRefusal = GetProductDraftRefusal(draft);
         if (draftRefusal is not null)
             return RefuseCatalogMutation(draft.Id, actorUserId, draftRefusal);
@@ -84,31 +88,33 @@ internal sealed class CatalogService(
 
         await repo.UpdateProductAsync(product, ct);
         await audit.LogAsync(
-            StoreAuditActions.StoreProductUpdated, AuditEntityTypes.Product, product.Id,
+            StoreAuditActions.StoreProductUpdated, StoreAuditSubjectTypes.Product, product.Id,
             $"Updated store product '{product.Name}'",
             actorUserId);
 
         // A dedicated, queryable price-change event for the order page's audit view.
         if (oldPrice != draft.UnitPriceEur)
             await audit.LogAsync(
-                StoreAuditActions.StoreProductPriceChanged, AuditEntityTypes.Product, product.Id,
-                $"Price for {product.Name} changed from {oldPrice:0.00} to {draft.UnitPriceEur:0.00}",
+                StoreAuditActions.StoreProductPriceChanged, StoreAuditSubjectTypes.Product, product.Id,
+                string.Create(CultureInfo.InvariantCulture, $"Price for {product.Name} changed from {oldPrice:0.00} to {draft.UnitPriceEur:0.00}"),
                 actorUserId);
         return AdminMutationResult.Success;
     }
 
     public async Task<CatalogSaveResult> SaveProductWithResultAsync(
         ProductSaveRequest request,
-        Guid actorUserId,
         CancellationToken ct = default)
     {
+        await storeCaller.RequireStoreAdminAsync(ct);
         var parseResult = LocalDatePattern.Iso.Parse(request.OrderableUntil ?? string.Empty);
         if (!parseResult.Success)
             return CatalogSaveResult.Failure(nameof(request.OrderableUntil), "Invalid date - use YYYY-MM-DD.");
+        if (await events.ForEventAsync(request.EventSettingsId, ct) is not { } selected)
+            return CatalogSaveResult.Failure(nameof(request.EventSettingsId), "Choose an event.");
 
         var dto = new ProductDto(
             request.Id ?? Guid.Empty,
-            request.Year,
+            selected.Event.Year,
             request.Name ?? string.Empty,
             request.Description ?? string.Empty,
             request.UnitPriceEur,
@@ -118,14 +124,15 @@ internal sealed class CatalogService(
             request.IsActive,
             request.HoldedRevenueAccountNum,
             request.HoldedExpenseAccountNum,
-            request.HoldedTransferAccountNum);
+            request.HoldedTransferAccountNum)
+        { EventSettingsId = selected.Event.Id };
 
         try
         {
             if (request.Id is null)
-                return await CreateProductAsync(dto, actorUserId, ct);
+                return await CreateProductAsync(dto, ct);
 
-            var result = await UpdateProductAsync(dto, actorUserId, ct);
+            var result = await UpdateProductAsync(dto, ct);
             return result.Succeeded
                 ? CatalogSaveResult.Success(created: false)
                 : CatalogSaveResult.Failure(null, result.Refusal!);
@@ -137,8 +144,9 @@ internal sealed class CatalogService(
         }
     }
 
-    public async Task<AdminMutationResult> DeactivateProductAsync(Guid productId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<AdminMutationResult> DeactivateProductAsync(Guid productId, CancellationToken ct = default)
     {
+        var actorUserId = await storeCaller.RequireStoreAdminAsync(ct);
         var product = await repo.GetProductByIdAsync(productId, ct);
         if (product is null)
             return RefuseCatalogMutation(productId, actorUserId, $"Product {productId} not found");
@@ -148,7 +156,7 @@ internal sealed class CatalogService(
         await repo.UpdateProductAsync(product, ct);
 
         await audit.LogAsync(
-            StoreAuditActions.StoreProductDeactivated, AuditEntityTypes.Product, productId,
+            StoreAuditActions.StoreProductDeactivated, StoreAuditSubjectTypes.Product, productId,
             $"Deactivated store product '{product.Name}'",
             actorUserId);
         return AdminMutationResult.Success;
@@ -164,6 +172,7 @@ internal sealed class CatalogService(
     private static void ApplyProductFields(Product product, ProductDto draft)
     {
         product.Year = draft.Year;
+        product.EventSettingsId = draft.EventSettingsId;
         product.Name = draft.Name.Trim();
         product.Description = draft.Description;
         product.UnitPriceEur = draft.UnitPriceEur;
@@ -215,8 +224,9 @@ internal sealed class CatalogService(
     }
 
     public async Task<AdminMutationResult> SaveSettingsAsync(
-        StoreSettingsDto settings, Guid actorUserId, CancellationToken ct = default)
+        StoreSettingsDto settings, CancellationToken ct = default)
     {
+        var actorUserId = await storeCaller.RequireStoreAdminAsync(ct);
         var threshold = settings.SimplifiedInvoiceThresholdEur;
         var gateway = string.IsNullOrWhiteSpace(settings.StripeGatewayTreasuryId) ? null : settings.StripeGatewayTreasuryId.Trim();
         var refusal = threshold < 0m || threshold > 9_999_999_999.99m || decimal.Round(threshold, 2) != threshold
@@ -236,25 +246,26 @@ internal sealed class CatalogService(
             SimplifiedInvoiceThresholdEur = threshold,
         }, ct);
         await audit.LogAsync(
-            StoreAuditActions.StoreSettingsUpdated, AuditEntityTypes.Settings, Guid.Empty,
+            StoreAuditActions.StoreSettingsUpdated, StoreAuditSubjectTypes.Settings, Guid.Empty,
             string.Create(CultureInfo.InvariantCulture,
                 $"Store settings: Stripe gateway treasury {gateway ?? "none"}, simplified invoice threshold EUR {threshold:0.00}"),
             actorUserId);
         return AdminMutationResult.Success;
     }
 
-    /// <summary>Sets the three accounts on many products of one year in one save. Any row naming an account the
+    /// <summary>Sets the three accounts on many products of one event in one save. Any row naming an account the
     /// choices don't hold refuses the whole save; unchanged rows are not written.</summary>
     public async Task<AdminMutationResult> SaveAccountsAsync(
-        int year, IReadOnlyList<ProductAccounts> rows, Guid actorUserId, CancellationToken ct = default)
+        StoreEventKey key, IReadOnlyList<ProductAccounts> rows, CancellationToken ct = default)
     {
-        var products = (await repo.GetAllProductsForYearAsync(year, ct)).ToDictionary(p => p.Id);
+        var actorUserId = await storeCaller.RequireStoreAdminAsync(ct);
+        var products = (await repo.GetAllProductsForEventAsync(key, ct)).ToDictionary(p => p.Id);
         var choices = await GetAccountChoicesAsync(ct);
         var refusals = new List<string>();
         foreach (var row in rows)
         {
             if (!products.TryGetValue(row.ProductId, out var product))
-                refusals.Add($"Product {row.ProductId} is not in the {year} catalog.");
+                refusals.Add($"Product {row.ProductId} is not in this event's catalog.");
             else if (choices.Refusal(
                          Changed(row.Income, product.HoldedRevenueAccountNum),
                          Changed(row.Cost, product.HoldedExpenseAccountNum),
@@ -264,8 +275,8 @@ internal sealed class CatalogService(
         if (refusals.Count > 0)
         {
             logger.LogWarning("Store catalog account save rejected for actor {ActorId}: {Reasons}",
-                actorUserId, string.Join(" ", refusals));
-            return AdminMutationResult.Refused(string.Join(" ", refusals));
+                actorUserId, string.Join(' ', refusals));
+            return AdminMutationResult.Refused(string.Join(' ', refusals));
         }
 
         var now = clock.GetCurrentInstant();
@@ -281,7 +292,7 @@ internal sealed class CatalogService(
             product.UpdatedAt = now;
             await repo.UpdateProductAsync(product, ct);
             await audit.LogAsync(
-                StoreAuditActions.StoreProductUpdated, AuditEntityTypes.Product, product.Id,
+                StoreAuditActions.StoreProductUpdated, StoreAuditSubjectTypes.Product, product.Id,
                 $"Set accounts on store product '{product.Name}': income {Show(row.Income)}, cost {Show(row.Cost)}, "
                     + $"dept transfers {Show(row.TeamUsage)}",
                 actorUserId);
@@ -316,5 +327,6 @@ internal sealed class CatalogService(
     internal static ProductDto MapProduct(Product p) =>
         new(p.Id, p.Year, p.Name, p.Description, p.UnitPriceEur, p.VatRatePercent,
             p.DepositAmountEur, p.OrderableUntil, p.IsActive, p.HoldedRevenueAccountNum,
-            p.HoldedExpenseAccountNum, p.HoldedTransferAccountNum);
+            p.HoldedExpenseAccountNum, p.HoldedTransferAccountNum)
+        { EventSettingsId = p.EventSettingsId };
 }

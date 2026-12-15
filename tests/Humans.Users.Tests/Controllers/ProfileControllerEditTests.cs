@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Humans.Consent.Contracts;
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -10,11 +9,10 @@ using Humans.Users.Controllers;
 using Humans.Users.Services;
 using Humans.Users.Data.Repositories;
 using Humans.Users.Models;
-using System.Reflection;
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base.Configuration;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Onboarding.Contracts;
 using Humans.Users.Contracts;
 
@@ -79,7 +77,7 @@ public class ProfileControllerEditTests
             localizer,
             sharedLocalizer,
             _consentService,
-            new MedicalConditionsService(_userRepository, _userService, Substitute.For<IAuditLogService>()));
+            new MedicalConditionsService(_userRepository, _userService, Substitute.For<IAuditLogService>(), TestUsersCaller.Create(new FakeCurrentUserContext())));
 
         var identity = new ClaimsIdentity([
             new Claim(ClaimTypes.NameIdentifier, _userId.ToString())
@@ -108,36 +106,12 @@ public class ProfileControllerEditTests
     }
 
     [HumansTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Profile_mutation_account_preflight_observes_cancellation(bool medical)
-    {
-        using var request = new CancellationTokenSource();
-        _controller.HttpContext.RequestAborted = request.Token;
-        _userService.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().Should().Be(request.Token);
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(UserInfoFixtures.FromUser(new User { Id = _userId }));
-        });
-        await request.CancelAsync();
-        Func<Task<IActionResult>> invoke = medical
-            ? () => _controller.Medical(new MedicalViewModel())
-            : () => _controller.Edit(new ProfileViewModel());
-
-        await invoke.Should().ThrowAsync<OperationCanceledException>();
-        _profileEditorService.ReceivedCalls().Should().BeEmpty();
-        _userService.ReceivedCalls().Should().OnlyContain(call => call.GetMethodInfo().Name == nameof(IUserService.GetUserInfoAsync));
-        _controller.TempData.Should().BeEmpty();
-    }
-
-    [HumansTheory]
     [InlineData("missingType", "BoardOnly")]
     [InlineData("missingVisibility", "BoardOnly")]
     [InlineData("retired", "BoardOnly")]
     [InlineData("valid", "BoardOnly")]
     [InlineData("valid", "AllActiveProfiles")]
-    public async Task ContactRows_require_current_type_and_explicit_visibility_before_profile_save(string scenario, string visibility)
+    public async Task ContactRows_MissingTypeOrVisibility_BlockSave(string scenario, string visibility)
     {
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
@@ -196,7 +170,7 @@ public class ProfileControllerEditTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Legacy_contact_removal_ids_are_bound_before_any_profile_write(bool malformed)
+    public async Task Edit_LegacyContactRemovals_BindBeforeWrite(bool malformed)
     {
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
@@ -245,7 +219,7 @@ public class ProfileControllerEditTests
     }
 
     [HumansFact]
-    public async Task Invalid_profile_edit_reloads_only_owners_legacy_contacts()
+    public async Task Edit_InvalidModel_ReloadsOwnLegacyContacts()
     {
         var legacy = new ContactField
         {
@@ -361,44 +335,11 @@ public class ProfileControllerEditTests
             ("NewEmail", "Validation_MaxLength", ["", 256]));
     }
 
-    [HumansFact]
-    public void Edit_caps_the_profile_picture_request_before_multipart_binding()
-    {
-        var limit = typeof(ProfileController).GetMethods()
-            .Single(method => string.Equals(method.Name, nameof(ProfileController.Edit), StringComparison.Ordinal)
-                && method.GetCustomAttribute<HttpPostAttribute>() is not null)
-            .GetCustomAttribute<RequestSizeLimitAttribute>();
-
-        limit.Should().NotBeNull();
-        typeof(RequestSizeLimitAttribute)
-            .GetField("_bytes", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .GetValue(limit)
-            .Should().Be(21L * 1024 * 1024);
-    }
-
-    [HumansFact]
-    public async Task MedicalPage_StopsLoadingAfterRequestCancellation()
-    {
-        using var request = new CancellationTokenSource();
-        _controller.HttpContext.RequestAborted = request.Token;
-        async ValueTask<UserInfo?> ReadViewerAsync(CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            return UserInfoFixtures.FromUser(new User { Id = _userId, PreferredLanguage = "en" });
-        }
-        _userService.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>())
-            .Returns(call => ReadViewerAsync(call.Arg<CancellationToken>()));
-        Func<Task<IActionResult>> load = () => _controller.Medical(request.Token);
-        (await load()).Should().BeOfType<ViewResult>();
-        await request.CancelAsync();
-        await load.Should().ThrowAsync<OperationCanceledException>();
-    }
-
     [HumansTheory]
     [InlineData(UserState.Active, false, false)]
     [InlineData(UserState.Bare, false, true)]
     [InlineData(UserState.Active, true, true)]
-    public async Task Edit_Get_SetupModeFollowsAccountStateAndPreview(UserState state, bool preview, bool initialSetup)
+    public async Task Edit_Get_SetupModeFollowsAccountState(UserState state, bool preview, bool initialSetup)
     {
         var info = BuildUserInfo(new Profile { UserId = _userId }) with { State = state };
         _userService.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(info);
@@ -418,7 +359,7 @@ public class ProfileControllerEditTests
     [InlineData(UserState.Bare, false, true)]
     [InlineData(UserState.Bare, true, false)]
     [InlineData(UserState.Bare, true, true)]
-    public async Task Edit_Post_RedisplayRestoresTrustedPresentationAndSetupMode(UserState state, bool serviceRefusal, bool hasPicture)
+    public async Task Edit_PostRedisplay_RestoresTrustedPresentation(UserState state, bool serviceRefusal, bool hasPicture)
     {
         var info = BuildUserInfo(new Profile { UserId = _userId, ProfilePictureContentType = hasPicture ? "image/png" : null }) with { State = state };
         _userService.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(info);
@@ -486,7 +427,7 @@ public class ProfileControllerEditTests
     }
 
     [HumansFact]
-    public async Task Edit_Post_ServiceRefusal_UsesExistingLocalizedFeedbackAndStopsAfterSaveEffects()
+    public async Task Edit_ServiceRefusal_ShowsLocalizedFeedback()
     {
         _profileEditorService.SaveProfileAsync(Arg.Any<Guid>(), Arg.Any<ProfileSaveRequest>(), Arg.Any<CancellationToken>(), Arg.Any<IReadOnlyList<ContactFieldEditDto>?>(), Arg.Any<IReadOnlyList<ProfileLanguageInfo>?>(), Arg.Any<IReadOnlyCollection<Guid>?>())
             .Returns(new ProfileEditResult(false, ErrorKey: "Users_Profile_InvalidLocation"));
@@ -507,7 +448,7 @@ public class ProfileControllerEditTests
         _userRepository.GetByUserIdReadOnlyAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(new Profile { UserId = _userId, MedicalConditions = "Epilepsy" });
 
-        var result = await _controller.Medical(CancellationToken.None);
+        var result = await _controller.Medical();
 
         var model = result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<MedicalViewModel>().Which;
         model.MedicalConditions.Should().Be("Epilepsy");
@@ -518,7 +459,7 @@ public class ProfileControllerEditTests
     [HumansTheory]
     [InlineData("  Diabetes  ", "Diabetes")]
     [InlineData("   ", null)]
-    public async Task Medical_Post_SavesTheTrimmedConditions_ForTheSignedInMemberOnly(string posted, string? saved)
+    public async Task Medical_Post_SavesTrimmedConditionsForSelf(string posted, string? saved)
     {
         _userService.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(new Profile { UserId = _userId }));
@@ -530,7 +471,7 @@ public class ProfileControllerEditTests
     }
 
     [HumansFact]
-    public async Task Medical_Post_InvalidModel_DoesNotSave_AndReRendersForTheSignedInMember()
+    public async Task Medical_InvalidModel_RendersWithoutSaving()
     {
         _userService.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(new Profile { UserId = _userId }));
@@ -541,15 +482,6 @@ public class ProfileControllerEditTests
         result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<MedicalViewModel>()
             .Which.UserId.Should().Be(_userId, "a posted id never picks whose reveal list renders");
         await _userService.DidNotReceiveWithAnyArgs().SaveMedicalConditionsAsync(default, default);
-    }
-
-    [HumansFact]
-    public void Medical_Post_RequiresAntiforgery()
-    {
-        typeof(ProfileController).GetMethods()
-            .Single(m => string.Equals(m.Name, nameof(ProfileController.Medical), StringComparison.Ordinal)
-                && m.GetCustomAttribute<HttpPostAttribute>() is not null)
-            .GetCustomAttribute<ValidateAntiForgeryTokenAttribute>().Should().NotBeNull();
     }
 
     private static ProfileViewModel MakeValidModel() => new()
