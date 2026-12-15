@@ -435,13 +435,32 @@ public class AgentServiceTests
         var (svc, client) = await BuildServiceAsync(s => s.Enabled = true);
         client.CountTokensResult = 4096;
 
-        var conversationId = await StartConversationAsync(svc, client, userId);
+        var conversationId = await StartConversationAsync(svc, client, userId, reportUsage: false);
 
         var preview = await svc.GetPromptPreviewForAdminAsync(
             conversationId);
 
         preview.Should().NotBeNull();
         preview.SystemPromptTokens.Should().Be(4096);
+    }
+
+    [HumansFact]
+    public async Task PromptPreview_TurnReportedUsage_ShowsItWithoutCounting()
+    {
+        var userId = Guid.NewGuid();
+        var (svc, client) = await BuildServiceAsync(s => s.Enabled = true);
+        client.CountTokensFailure = new InvalidOperationException("must not be called");
+
+        var conversationId = await StartConversationAsync(svc, client, userId,
+            new LLMUsage(InputTokens: 100, OutputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 50, "end_turn"));
+
+        var preview = await svc.GetPromptPreviewForAdminAsync(conversationId);
+
+        var sent = preview!.Recorded!;
+        sent.InputTokens.Should().Be(150, "cache writes are input");
+        sent.CachedTokens.Should().Be(30);
+        sent.OutputTokens.Should().Be(20);
+        preview.SystemPromptTokens.Should().BeNull();
     }
 
     [HumansTheory]
@@ -453,7 +472,7 @@ public class AgentServiceTests
         var logger = new CapturingLogger<AgentService>();
         var (svc, client) = await BuildServiceAsync(s => s.Enabled = true, logger: logger);
 
-        var conversationId = await StartConversationAsync(svc, client, userId);
+        var conversationId = await StartConversationAsync(svc, client, userId, reportUsage: false);
 
         Exception failure = unexpected ? new InvalidOperationException("Token count failed") : new HttpRequestException("Token count failed");
         client.CountTokensFailure = failure;
@@ -533,6 +552,9 @@ public class AgentServiceTests
         assistantMessage.PromptTokens.Should().Be(145);
         assistantMessage.OutputTokens.Should().Be(50);
         assistantMessage.CachedTokens.Should().Be(12);
+        (await svc.GetPromptPreviewForAdminAsync(finalizer.ConversationId))!.Recorded
+            .Should().BeEquivalentTo(new { InputTokens = 103, CachedTokens = 5, OutputTokens = 20 },
+                "the first request's own usage, not the turn's running total");
 
         rateLimitStore.Get(userId, new LocalDate(2026, 4, 21), hour: 12).TokensToday.Should().Be(195,
             "the daily token cap must count fresh input, cache writes and output from every request in the turn");
@@ -1139,12 +1161,14 @@ public class AgentServiceTests
             "the capped turn records an unanswered outcome");
     }
 
+    /// <summary>With <paramref name="reportUsage"/> off the provider reports none, so the turn keeps no request size,
+    /// like turns from before it was recorded.</summary>
     private static async Task<Guid> StartConversationAsync(
-        IAgentService svc, LLMsServiceFake client, Guid userId)
+        IAgentService svc, LLMsServiceFake client, Guid userId, LLMUsage? usage = null, bool reportUsage = true)
     {
-        client.EnqueueTurn(
-            new LLMStreamEvent("hi", null, null),
-            new LLMStreamEvent(null, null, new LLMUsage(0, 0, 0, 0, "end_turn")));
+        client.EnqueueTurn(reportUsage
+            ? [new LLMStreamEvent("hi", null, null), new LLMStreamEvent(null, null, usage ?? new LLMUsage(0, 0, 0, 0, "end_turn"))]
+            : [new LLMStreamEvent("hi", null, null)]);
 
         var conversationId = Guid.Empty;
         await foreach (var t in svc.AskAsync(

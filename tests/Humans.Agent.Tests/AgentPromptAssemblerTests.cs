@@ -210,8 +210,7 @@ public class AgentPromptAssemblerTests
 
         var prompt = new AgentPromptAssembler(settings: settings).BuildSystemPrompt("corpus");
 
-        prompt.Should().Contain("# BurnHalla 2027 Links")
-            .And.Contain("https://burn.example.org/")
+        prompt.Should().Contain("Website: https://burn.example.org/")
             .And.Contain("Tickets are sold at https://tickets.example.org/2027/");
     }
 
@@ -220,7 +219,28 @@ public class AgentPromptAssemblerTests
     {
         var prompt = new AgentPromptAssembler(settings: new ActiveEventSettings("BurnHalla 2027")).BuildSystemPrompt("corpus");
 
-        prompt.Should().NotContain("Links");
+        prompt.Should().NotContain("Website:").And.NotContain("Tickets are sold at");
+    }
+
+    /// <summary>"When is the event?" went unanswered: the dates sit on the active event, not in any doc.</summary>
+    [HumansFact]
+    public void BuildSystemPrompt_ActiveEvent_StatesItsDates()
+    {
+        var prompt = new AgentPromptAssembler(settings: new ActiveEventSettings("BurnHalla 2027")).BuildSystemPrompt("corpus");
+
+        prompt.Should().Contain("# BurnHalla 2027")
+            .And.Contain("Build starts 2027-06-24")
+            .And.Contain("Gates open 2027-07-01")
+            .And.Contain("The event ends 2027-07-05")
+            .And.Contain("Strike ends 2027-07-07");
+    }
+
+    [HumansFact]
+    public void BuildSystemPrompt_NoActiveEvent_StatesNoDates()
+    {
+        var prompt = new AgentPromptAssembler(settings: new ActiveEventSettings(null)).BuildSystemPrompt("corpus");
+
+        prompt.Should().NotContain("Gates open");
     }
 
     [HumansFact]

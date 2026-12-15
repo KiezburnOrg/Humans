@@ -74,23 +74,33 @@ internal sealed class AgentPromptAssembler(
         var activeEvent = settings?.GetActiveEventSettings();
         var eventName = activeEvent?.EventName is { Length: > 0 } active ? active : StockEventName;
         var header = SystemPromptHeader.Replace("{event}", eventName, StringComparison.Ordinal);
-        return InDeploymentWords(terminology, header) + "\n\n" + EventLinks(activeEvent, eventName) + preloadCorpus;
+        return InDeploymentWords(terminology, header) + "\n\n" + EventFacts(activeEvent, eventName) + preloadCorpus;
     }
 
     /// <summary>
-    /// The active event's own website and ticket shop, which outrank anything the docs say about where to buy a
-    /// ticket. Empty when neither is set.
+    /// The active event's dates, website and ticket shop, which outrank anything the docs say about when the event
+    /// is or where to buy a ticket. Empty with no active event.
     /// </summary>
-    private static string EventLinks(EventSettingsInfo? activeEvent, string eventName)
+    private static string EventFacts(EventSettingsInfo? activeEvent, string eventName)
     {
-        var lines = new List<string>();
-        if (activeEvent?.WebsiteUrl is { } website)
+        if (activeEvent is null)
+            return string.Empty;
+
+        var gate = activeEvent.GateOpeningDate;
+        var lines = new List<string>
+        {
+            $"- Build starts {gate.PlusDays(activeEvent.BuildStartOffset).ToInvariantDate()}",
+            $"- Gates open {gate.ToInvariantDate()}",
+            $"- The event ends {gate.PlusDays(activeEvent.EventEndOffset).ToInvariantDate()}",
+            $"- Strike ends {gate.PlusDays(activeEvent.StrikeEndOffset).ToInvariantDate()}",
+        };
+        if (activeEvent.IsOffSeason)
+            lines.Add("- This event is over; the next one is not set up yet.");
+        if (activeEvent.WebsiteUrl is { } website)
             lines.Add($"- Website: {website}");
-        if (activeEvent?.TicketShopUrl is { } ticketShop)
+        if (activeEvent.TicketShopUrl is { } ticketShop)
             lines.Add($"- Tickets are sold at {ticketShop} — send anyone asking how to buy a ticket there.");
-        return lines.Count == 0
-            ? string.Empty
-            : $"# {eventName} Links\n\n{string.Join('\n', lines)}\n\n";
+        return $"# {eventName}\n\nDates are year-month-day, in {activeEvent.TimeZoneId}.\n\n{string.Join('\n', lines)}\n\n";
     }
 
     public string BuildUserContextTail(AgentUserContext snapshot)
