@@ -9,7 +9,12 @@ internal sealed class AgentPreloadAugmentor(
     IEnumerable<ISectionAccessMatrix> accessMatrices,
     IEnumerable<ISectionHelp> helpContributions) : IAgentPreloadAugmentor
 {
-    public string BuildAccessMatrixMarkdown()
+    /// <summary>Contributions whose section is on: a switched-off section's pages answer 404.</summary>
+    private static IEnumerable<T> SwitchedOn<T>(IEnumerable<T> contributions, IReadOnlySet<string> switchedOff)
+        where T : class =>
+        contributions.Where(c => !switchedOff.IsSwitchedOff(SectionSwitchboard.SwitchNameOf(c.GetType())));
+
+    public string BuildAccessMatrixMarkdown(IReadOnlySet<string> switchedOff)
     {
         var sb = new StringBuilder();
         sb.AppendLine("# Access Matrix");
@@ -17,7 +22,7 @@ internal sealed class AgentPreloadAugmentor(
         sb.AppendLine("Per section: the roles that can use each feature; \"(limited)\" marks partial/restricted access. Roles not listed for a feature do not have access.");
         // Each section contributes its own pages' rows; the flat order is theirs to declare,
         // not DI's — see AccessMatrixData.Order.
-        foreach (var section in accessMatrices.SelectMany(c => c.AccessMatrices).OrderBy(m => m.Order))
+        foreach (var section in SwitchedOn(accessMatrices, switchedOff).SelectMany(c => c.AccessMatrices).OrderBy(m => m.Order))
         {
             sb.AppendLine();
             sb.AppendLine(FormattableString.Invariant($"## {section.SectionName}"));
@@ -37,12 +42,12 @@ internal sealed class AgentPreloadAugmentor(
         return sb.ToString();
     }
 
-    public string BuildGlossariesMarkdown()
+    public string BuildGlossariesMarkdown(IReadOnlySet<string> switchedOff)
     {
         // Glossary keys name help-widget pages, but the model uses a heading as a fetch_section_doc argument, so
         // each block goes under the section key the tool accepts. Pages sharing a key keep their own tables: several
         // define the same term differently, so folding them would duplicate or drop a definition.
-        var glossaries = helpContributions
+        var glossaries = SwitchedOn(helpContributions, switchedOff)
             .SelectMany(c => c.HelpEntries)
             .OrderBy(e => e.Order)
             .Where(e => e.Glossary is not null)
@@ -103,25 +108,38 @@ internal sealed class AgentPreloadAugmentor(
         return sb.ToString();
     }
 
-    public string BuildRouteMapMarkdown() =>
-        """
-        # Route Map
+    private static readonly (string Section, string Line)[] Routes =
+    [
+        ("Users", "- /Profile/Me — your profile"),
+        ("Users", "- /Profile/Me/Emails — manage linked emails"),
+        ("Consent", "- /Consent/MyData — delete account / download data (GDPR)"),
+        ("Teams", "- /Teams — team directory and join requests"),
+        ("Shifts", "- /Shifts — shift dashboard (if you have signup access)"),
+        ("Consent", "- /Legal — required legal documents + consent status"),
+        ("Issues", "- /Issues — report a bug, request a feature, or ask a question"),
+        ("Agent", "- /Agent/Conversations — conversational helper (this tool's own history page)"),
+    ];
 
-        Common user-facing routes:
-        - /Profile/Me — your profile
-        - /Profile/Me/Emails — manage linked emails
-        - /Consent/MyData — delete account / download data (GDPR)
-        - /Teams — team directory and join requests
-        - /Shifts — shift dashboard (if you have signup access)
-        - /Legal — required legal documents + consent status
-        - /Issues — report a bug, request a feature, or ask a question
-        - /Agent/Conversations — conversational helper (this tool's own history page)
-        """;
+    public string BuildRouteMapMarkdown(IReadOnlySet<string> switchedOff) =>
+        "# Route Map\n\nCommon user-facing routes:\n" + string.Join('\n',
+            Routes.Where(r => !switchedOff.IsSwitchedOff(r.Section)).Select(r => r.Line));
 
-    public string BuildFaqMarkdown() =>
+    /// <summary>The section each FAQ heading answers for; a heading not listed is never dropped.</summary>
+    private static readonly Dictionary<string, string> FaqSections = new(StringComparer.Ordinal)
+    {
+        ["Tickets"] = "Tickets",
+        ["Shifts"] = "Shifts",
+        ["Travel"] = "Rideshare",
+    };
+
+    public string BuildFaqMarkdown(IReadOnlySet<string> switchedOff) =>
         "# Frequently Asked Questions" + Environment.NewLine + Environment.NewLine +
         "Distilled from real user questions. Prefer these answers; they are verified against the live app." +
-        Environment.NewLine + Environment.NewLine + SectionHelpContent.Faq;
+        Environment.NewLine + Environment.NewLine + string.Join("\n\n",
+            SectionHelpContent.Faq.Split("\n\n## ")
+                .Select((block, i) => i == 0 ? block : "## " + block)
+                .Where(block => !FaqSections.TryGetValue(block.Split('\n')[0]["## ".Length..].Trim(), out var section)
+                    || !switchedOff.IsSwitchedOff(section)));
 
     /// <summary>Read off the "## &lt;title&gt; Glossary" heading; falls back to the glossary key.</summary>
     private static string PageTitle(string body, string glossaryKey)

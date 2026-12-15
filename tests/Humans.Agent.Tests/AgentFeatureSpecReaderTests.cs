@@ -78,7 +78,7 @@ public class AgentFeatureSpecReaderTests
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AgentFeatureSpecReader>.Instance);
 
-        var stems = await reader.KnownStemsAsync(CancellationToken.None);
+        var stems = await reader.KnownStemsAsync(new HashSet<string>(StringComparer.Ordinal), CancellationToken.None);
 
         stems.Should().NotContain(["authorization", "data-access", "health"]);
         // The invariants doc is named for its section; Shifts.md is not a feature spec.
@@ -109,8 +109,8 @@ public class AgentFeatureSpecReaderTests
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AgentFeatureSpecReader>.Instance);
 
-        await reader.KnownStemsAsync(CancellationToken.None);
-        var stems = await reader.KnownStemsAsync(CancellationToken.None);
+        await reader.KnownStemsAsync(new HashSet<string>(StringComparer.Ordinal), CancellationToken.None);
+        var stems = await reader.KnownStemsAsync(new HashSet<string>(StringComparer.Ordinal), CancellationToken.None);
 
         source.ListCount.Should().Be(2);
         // Still served from the partial listing rather than withheld.
@@ -127,8 +127,8 @@ public class AgentFeatureSpecReaderTests
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AgentFeatureSpecReader>.Instance);
 
-        await reader.KnownStemsAsync(CancellationToken.None);
-        await reader.KnownStemsAsync(CancellationToken.None);
+        await reader.KnownStemsAsync(new HashSet<string>(StringComparer.Ordinal), CancellationToken.None);
+        await reader.KnownStemsAsync(new HashSet<string>(StringComparer.Ordinal), CancellationToken.None);
 
         source.ListCount.Should().Be(1);
     }

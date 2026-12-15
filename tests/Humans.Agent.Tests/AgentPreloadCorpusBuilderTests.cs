@@ -199,10 +199,10 @@ public class AgentPreloadCorpusBuilderTests
     /// </summary>
     private sealed class StubAugmentor : IAgentPreloadAugmentor
     {
-        public string BuildAccessMatrixMarkdown() => string.Empty;
-        public string BuildGlossariesMarkdown() => string.Empty;
-        public string BuildRouteMapMarkdown() => string.Empty;
-        public string BuildFaqMarkdown() => string.Empty;
+        public string BuildAccessMatrixMarkdown(IReadOnlySet<string> switchedOff) => string.Empty;
+        public string BuildGlossariesMarkdown(IReadOnlySet<string> switchedOff) => string.Empty;
+        public string BuildRouteMapMarkdown(IReadOnlySet<string> switchedOff) => string.Empty;
+        public string BuildFaqMarkdown(IReadOnlySet<string> switchedOff) => string.Empty;
     }
 
     private sealed class StubSource : IGuideContentSource
