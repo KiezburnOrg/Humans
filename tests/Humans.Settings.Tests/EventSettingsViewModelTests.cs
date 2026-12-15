@@ -120,6 +120,20 @@ public sealed class EventSettingsViewModelTests
         next.MapSignInUrl.Should().Be("https://api.placement.example.org/auth/ensure");
     }
 
+    /// <summary>Each year's sale has its own shop; the event's website stays.</summary>
+    [HumansFact]
+    public void NextEvent_ClearsTicketShopKeepsWebsite()
+    {
+        var next = EventSettingsFormMapper.NextEvent(SavedRow() with
+        {
+            WebsiteUrl = "https://burn.example.org/",
+            TicketShopUrl = "https://tickets.example.org/burn-2026/",
+        });
+
+        next.TicketShopUrl.Should().BeNull();
+        next.WebsiteUrl.Should().Be("https://burn.example.org/");
+    }
+
     [HumansFact]
     public void Parse_DerivesYearFromTheGateOpeningDate()
     {

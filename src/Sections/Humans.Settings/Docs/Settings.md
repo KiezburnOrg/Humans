@@ -111,6 +111,8 @@ with `DateFormattingExtensions.Iso8601InstantPattern`, using the shared seconds-
 | SwitchedOffSections | JSON `List<string>`, nullable | Section names switched off while this event is active; null is none. Read by everything else through `ISectionSwitches` ([section-activation](../../../../docs/features/global/section-activation.md#per-event-switches)). |
 | MapEmbedUrl | string(1000), nullable | Absolute https address of the event's external map (its placement site); null is none. Used only while the event is active |
 | MapSignInUrl | string(1000), nullable | Absolute https address on the map's own server that signs the visitor in; null skips the step. Used only while the event is active |
+| WebsiteUrl | string(1000), nullable | Absolute https address of the event's own website; the in-app helper points people there while the event is active. Carries over to the next event's form |
+| TicketShopUrl | string(1000), nullable | Absolute https address where the event's tickets are sold; the in-app helper sends buyers there while the event is active. Cleared on the next event's form |
 | CreatedAt / UpdatedAt | Instant | Stamped by the repository upsert |
 
 **Indexes / constraints:** PKs only — every row rule below is service-enforced

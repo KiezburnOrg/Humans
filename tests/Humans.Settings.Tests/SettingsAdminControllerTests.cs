@@ -77,6 +77,8 @@ public sealed class SettingsAdminControllerTests
     [Xunit.InlineData("IsOffSeason", false)]
     [Xunit.InlineData("MapEmbedUrl", false)]
     [Xunit.InlineData("MapSignInUrl", false)]
+    [Xunit.InlineData("WebsiteUrl", false)]
+    [Xunit.InlineData("TicketShopUrl", false)]
     [Xunit.InlineData("", false)]
     [Xunit.InlineData("", true)]
     public async Task EventForm_MissingValues_IsRefused(string omitted, bool blankOptional)
@@ -103,7 +105,9 @@ public sealed class SettingsAdminControllerTests
             ["IsActive"] = blankOptional ? "false" : "true",
             ["IsOffSeason"] = blankOptional ? "false" : "true",
             ["MapEmbedUrl"] = blankOptional ? "" : "https://placement.example.org/burn-2026",
-            ["MapSignInUrl"] = blankOptional ? "" : "https://api.placement.example.org/auth/ensure"
+            ["MapSignInUrl"] = blankOptional ? "" : "https://api.placement.example.org/auth/ensure",
+            ["WebsiteUrl"] = blankOptional ? "" : "https://burn.example.org/",
+            ["TicketShopUrl"] = blankOptional ? "" : "https://tickets.example.org/burn-2026/"
         };
         if (omitted.Length > 0) fields.Remove(omitted);
         var metadata = services.GetRequiredService<IModelMetadataProvider>().GetMetadataForType(typeof(EventSettingsViewModel));
@@ -147,6 +151,8 @@ public sealed class SettingsAdminControllerTests
             saved.IsOffSeason.Should().Be(!blankOptional);
             saved.MapEmbedUrl.Should().Be(blankOptional ? null : "https://placement.example.org/burn-2026");
             saved.MapSignInUrl.Should().Be(blankOptional ? null : "https://api.placement.example.org/auth/ensure");
+            saved.WebsiteUrl.Should().Be(blankOptional ? null : "https://burn.example.org/");
+            saved.TicketShopUrl.Should().Be(blankOptional ? null : "https://tickets.example.org/burn-2026/");
         }
     }
 

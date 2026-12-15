@@ -54,6 +54,12 @@ internal sealed class EventSettingsViewModel
     [BindRequired]
     public string? MapSignInUrl { get; set; }
 
+    [BindRequired]
+    public string? WebsiteUrl { get; set; }
+
+    [BindRequired]
+    public string? TicketShopUrl { get; set; }
+
     /// <summary>Maps to Active/Inactive only; this form never withdraws a cycle.</summary>
     [BindRequired]
     public bool IsActive { get; set; }
@@ -89,12 +95,15 @@ internal static class EventSettingsFormMapper
         SwitchedOffSections = [.. src.SwitchedOffSections ?? []],
         MapEmbedUrl = src.MapEmbedUrl,
         MapSignInUrl = src.MapSignInUrl,
+        WebsiteUrl = src.WebsiteUrl,
+        TicketShopUrl = src.TicketShopUrl,
     };
 
     /// <summary>
     /// A blank form for a new event, shaped like <paramref name="previous"/> one year on: offsets and early-entry
-    /// capacity carry over, the gate date and the name's year move forward, and the instant-valued close and the
-    /// map address (each event has its own placement site) are cleared. The map's sign-in address carries over.
+    /// capacity carry over, the gate date and the name's year move forward, and the instant-valued close, the
+    /// map address (each event has its own placement site) and the ticket shop (each sale is its own) are cleared.
+    /// The map's sign-in address and the website carry over.
     /// </summary>
     internal static EventSettingsViewModel NextEvent(EventSettingsInfo? previous)
     {
@@ -113,6 +122,7 @@ internal static class EventSettingsFormMapper
         next.IsActive = false;
         next.IsOffSeason = false;
         next.MapEmbedUrl = null;
+        next.TicketShopUrl = null;
         return next;
     }
 
@@ -179,7 +189,9 @@ internal static class EventSettingsFormMapper
                 // The service trims these and refuses anything but https.
                 MapEmbedUrl: model.MapEmbedUrl,
                 MapSignInUrl: model.MapSignInUrl,
-                StrikeStartTime: strikeStartTime),
+                StrikeStartTime: strikeStartTime,
+                WebsiteUrl: model.WebsiteUrl,
+                TicketShopUrl: model.TicketShopUrl),
             []);
     }
 
