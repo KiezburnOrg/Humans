@@ -6,6 +6,8 @@ const vm = require('node:vm');
 const { installHumans } = require('../../browser-support/humans-js.cjs');
 
 const source = readFileSync(resolve(__dirname, '../../../src/Sections/Humans.Rideshare/wwwroot/js/rideshare/board.js'), 'utf8');
+// Kiez Burn fork: board.js reads its marker colours from the palette; no palette means the defaults.
+const getComputedStyle = () => ({ getPropertyValue: () => '' });
 
 for (const mode of ['success', 'missing-library', 'map-failure', 'map-never-loads', 'fetch-failure', 'http-failure', 'http-empty', 'invalid-json', 'invalid-collection', 'null-collection']) {
     test(`list opens both interest forms when ${mode}`, async () => {
@@ -47,6 +49,7 @@ for (const mode of ['success', 'missing-library', 'map-failure', 'map-never-load
             },
             console: { error() {} },
             showToast: (message, type) => toasts.push([message, type]),
+            getComputedStyle,
         };
         if (mode === 'missing-library') delete context.maplibregl;
         installHumans(context);
@@ -78,7 +81,7 @@ for (const mode of ['success', 'missing-library', 'map-failure', 'map-never-load
 
 for (const [name, expected] of [['😀 Driver', '😀'], ['e\u0301 Rider', 'E\u0301'], ['👩‍👩‍👧‍👦 Family', '👩‍👩‍👧‍👦'], ['', '?']]) {
     test(`popup avatar preserves the first grapheme of ${JSON.stringify(name)}`, () => {
-        const context = { document: { querySelectorAll: () => [], getElementById: () => null } };
+        const context = { document: { querySelectorAll: () => [], getElementById: () => null }, getComputedStyle };
         installHumans(context); vm.createContext(context); vm.runInContext(source, context);
         const html = context.personHtml(name, null, 'Driver');
         assert.ok(html.includes(`>${expected}</span>`), html);
@@ -86,7 +89,7 @@ for (const [name, expected] of [['😀 Driver', '😀'], ['e\u0301 Rider', 'E\u0
 }
 
 test('popups render escaped server-localized dates instead of machine dates', () => {
-    const context = { document: { querySelectorAll: () => [], getElementById: () => null } };
+    const context = { document: { querySelectorAll: () => [], getElementById: () => null }, getComputedStyle };
     installHumans(context); vm.createContext(context); vm.runInContext(source, context);
     const offer = context.tripPopupHtml({
         departureDate: '2026-07-03', departureDateLabel: 'ven. 3 juil. <local>',
