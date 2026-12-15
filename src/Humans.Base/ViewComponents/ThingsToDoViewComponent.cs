@@ -8,7 +8,7 @@ namespace Humans.Base.ViewComponents;
 /// <summary>
 /// Renders the merged things-to-do list for the signed-in member. Every entry comes from a
 /// section contribution, so Shell holds no per-section state — only the ordering, the URL
-/// resolution and the hide-when-all-done rule.
+/// resolution and the hide-when-empty rule.
 /// </summary>
 public class ThingsToDoViewComponent(
     IEnumerable<ISectionThingsToDo> contributors,
@@ -23,13 +23,13 @@ public class ThingsToDoViewComponent(
         {
             try
             {
-                var contributed = await contributor.EntriesAsync(services, UserClaimsPrincipal, HttpContext.RequestAborted);
+                var contributed = await contributor.EntriesAsync(services);
                 // Listed whole before any is kept, so a contributor that fails part-way adds none. Drops an entry
                 // leading into a switched-off part of a section that is still on.
                 entries.AddRange(contributed.ToList()
                     .Where(e => !SectionRoutes.IsSwitchedOff(HttpContext, e.Controller, e.Action)));
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !HttpContext.RequestAborted.IsCancellationRequested)
+            catch (Exception ex)
             {
                 logger.LogError(ex, "Failed to load ThingsToDo entries from {Contributor}", contributor.GetType().Name);
             }
@@ -43,7 +43,7 @@ public class ThingsToDoViewComponent(
                 .Select(ToItem)],
         };
 
-        if (!model.HasAnyItems || model.AllDone)
+        if (model.Items.Count == 0)
         {
             return Content(string.Empty);
         }
@@ -56,9 +56,8 @@ public class ThingsToDoViewComponent(
         Key = entry.Key,
         Title = entry.Text,
         Description = entry.Description ?? string.Empty,
-        IsDone = entry.IsDone,
-        ActionUrl = entry.IsDone ? null : ResolveUrl(entry),
-        ActionText = entry.IsDone ? null : entry.ActionText,
+        ActionUrl = ResolveUrl(entry),
+        ActionText = entry.ActionText,
         IconClass = entry.IconCssClass,
         PercentComplete = entry.PercentComplete,
     };

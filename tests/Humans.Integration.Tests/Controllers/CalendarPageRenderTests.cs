@@ -1,9 +1,11 @@
 using System.Net;
+using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Teams.Contracts;
 using Humans.Calendar.Services;
 using Humans.Calendar.Services.Dtos;
 using Humans.Integration.Tests.Infrastructure;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
 using NodaTime.Text;
@@ -26,14 +28,19 @@ public class CalendarPageRenderTests(HumansTestDatabase database) : IntegrationT
     /// Through <see cref="ICalendarService"/>, not <c>CalendarDbContext</c>: the Singleton cache warmed at startup and
     /// would hide a direct write from the window scans these pages run.
     /// </summary>
-    private async Task<(Guid EventId, Guid TeamId)> SeedRecurringEventAsync(Guid userId, CancellationToken ct)
+    private async Task<(Guid EventId, Guid TeamId)> SeedRecurringEventAsync(Guid userId)
     {
         await using var scope = Factory.Services.CreateAsyncScope();
+        // Calendar reads the caller itself; the event is created as the signed-in persona, as the page would.
+        scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>().HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test")),
+        };
         var teams = scope.ServiceProvider.GetRequiredService<ITeamService>();
         var calendar = scope.ServiceProvider.GetRequiredService<ICalendarService>();
 
         // Dev login adds the persona's team through the team service, so the cached read already sees it.
-        var team = (await teams.GetTeamsAsync(ct)).Values
+        var team = (await teams.GetTeamsAsync(CancellationToken.None)).Values
             .First(t => t is { IsActive: true, IsHidden: false });
 
         var created = await calendar.CreateEventWithResultAsync(
@@ -48,8 +55,7 @@ public class CalendarPageRenderTests(HumansTestDatabase database) : IntegrationT
                 IsAllDay: false,
                 RecurrenceRule: "FREQ=WEEKLY;COUNT=6",
                 RecurrenceTimezone: "Europe/Madrid"),
-            createdByUserId: userId,
-            ct: ct);
+            ct: CancellationToken.None);
 
         created.Succeeded.Should().BeTrue(created.ErrorMessage);
         return (created.Event!.Id, team.Id);
@@ -71,32 +77,30 @@ public class CalendarPageRenderTests(HumansTestDatabase database) : IntegrationT
         Uri.EscapeDataString(InstantPattern.ExtendedIso.Format(instant));
 
     [HumansFact(Timeout = 120000)]
-    public async Task Every_calendar_page_renders_without_raw_resource_keys_or_unbound_tag_helpers()
+    public async Task CalendarPages_Render_NoRawKeys()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
-        var (eventId, teamId) = await SeedRecurringEventAsync(userId, ct);
+        var (eventId, teamId) = await SeedRecurringEventAsync(userId);
 
         foreach (var url in PagesFor(eventId, teamId))
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render");
 
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
 
             html.Should().NotContain("Calendar_", $"GET {url} rendered a raw resource key");
         }
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_month_view_renders_the_sections_own_copy_and_the_seeded_series()
+    public async Task MonthView_Renders_SeededSeries()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
-        await SeedRecurringEventAsync(userId, ct);
+        await SeedRecurringEventAsync(userId);
 
-        var html = await (await Client.GetAsync("/Calendar?year=2026&month=5", ct))
-            .Content.ReadAsStringAsync(ct);
+        var html = await (await Client.GetAsync("/Calendar?year=2026&month=5"))
+            .Content.ReadAsStringAsync();
 
         html.Should().Contain("Today",
             because: "Calendar_Today resolves through IStringLocalizer<CalendarResource>");
@@ -106,15 +110,14 @@ public class CalendarPageRenderTests(HumansTestDatabase database) : IntegrationT
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_event_page_renders_the_shared_keys_that_stayed_in_SharedResource()
+    public async Task EventPage_Renders_SharedResourceKeys()
     {
         // Shared keys the section reads through SharedLocalizer; a mis-bind renders the raw key on a green build.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
-        var (eventId, _) = await SeedRecurringEventAsync(userId, ct);
+        var (eventId, _) = await SeedRecurringEventAsync(userId);
 
-        var html = await (await Client.GetAsync($"/Calendar/Event/{eventId}", ct))
-            .Content.ReadAsStringAsync(ct);
+        var html = await (await Client.GetAsync($"/Calendar/Event/{eventId}"))
+            .Content.ReadAsStringAsync();
 
         html.Should().NotContain("Common_");
         html.Should().NotContain("Profile_Location");
@@ -122,29 +125,28 @@ public class CalendarPageRenderTests(HumansTestDatabase database) : IntegrationT
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Calendar_pages_render_in_spanish_from_the_sections_satellite_assemblies()
+    public async Task CalendarPages_Spanish_UseSatelliteAssemblies()
     {
         // HtmlEncoder escapes non-ASCII, so the checks stay on ASCII runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
-        var (eventId, _) = await SeedRecurringEventAsync(userId, ct);
+        var (eventId, _) = await SeedRecurringEventAsync(userId);
 
         // Accept-Language doesn't reach a signed-in user: the PreferredLanguage provider short-circuits the chain. Switch
         // the way the UI does.
-        var switcherPage = await (await Client.GetAsync($"/Calendar/Event/{eventId}", ct))
-            .Content.ReadAsStringAsync(ct);
+        var switcherPage = await (await Client.GetAsync($"/Calendar/Event/{eventId}"))
+            .Content.ReadAsStringAsync();
         var token = ExtractAntiForgeryToken(switcherPage);
         token.Should().NotBeNullOrEmpty();
         await Client.PostAsync("/Language/SetLanguage", new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("__RequestVerificationToken", token),
                 new KeyValuePair<string, string>("culture", "es"),
-            ]), ct);
+            ]));
 
-        var response = await Client.GetAsync("/Calendar/Event/Create", ct);
+        var response = await Client.GetAsync("/Calendar/Event/Create");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         html.Should().Contain("Nuevo evento");      // Calendar_NewEvent
         html.Should().Contain("Equipo propietario");// Calendar_OwningTeam
@@ -153,32 +155,27 @@ public class CalendarPageRenderTests(HumansTestDatabase database) : IntegrationT
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Shell_renders_the_sections_user_calendar_component()
+    public async Task WidgetGallery_WithoutFeed_RendersSampleCalendar()
     {
-        // An @using doesn't import the tag helper: Shell needs its own @addTagHelper *, Humans.Calendar and the
-        // component must stay public, or the element ships inert. The card header renders only if the component ran,
-        // even for an empty feed.
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
+        await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/Debug/WidgetGallery", ct);
+        var response = await Client.GetAsync("/Development/Components");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
-        html.Should().Contain("Calendar Feed", "the component renders its own card header");
+        var html = await response.Content.ReadAsStringAsync();
+        html.Should().Contain("Calendar Feed").And.Contain("Sample build shift");
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Users_admin_detail_resolves_the_component_view_across_the_rcl_boundary()
+    public async Task UsersAdminDetail_Renders_ResolvesComponentAcrossRcl()
     {
         // Invoked by name, but Default.cshtml lives in the Calendar RCL, so the view lookup is the cross-assembly half.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync($"/Users/Admin/{userId}", ct);
+        var response = await Client.GetAsync($"/Users/Admin/{userId}");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().Contain("Calendar Feed", "the component renders its own card header");
         html.Should().Contain("feed not provisioned",
             "the persona has never minted a feed token, and that line comes from the moved view");

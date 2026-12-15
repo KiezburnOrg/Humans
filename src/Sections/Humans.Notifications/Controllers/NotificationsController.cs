@@ -1,4 +1,3 @@
-using Humans.Notifications.Data;
 using Humans.Notifications.Services;
 using Humans.Base.Attributes;
 using Humans.Base.Controllers;
@@ -16,155 +15,65 @@ namespace Humans.Notifications.Controllers;
 [AllowBeforeActiveMembership]
 internal sealed class NotificationsController(
     INotificationInboxService inboxService,
-    IUserService userService,
-    NotificationMeterProvider meterProvider,
-    ILogger<NotificationsController> logger) : HumansControllerBase(userService)
+    IUserService userService) : HumansControllerBase(userService)
 {
     [HttpGet("")]
-    public async Task<IActionResult> Index(
-        string? search, string filter = "all", string tab = "unread")
+    public async Task<IActionResult> Index(string? search, string? tab = "unread")
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
-
-        var result = await inboxService.GetInboxAsync(user.Id, search, filter, tab, HttpContext.RequestAborted);
-
-        var meters = await meterProvider.GetMetersForUserAsync(User, HttpContext.RequestAborted, user.Id);
-
-        return View(new NotificationInboxViewModel
-        {
-            NeedsAttention = result.NeedsAttention
-                .OrderByDescending(r => r.CreatedAt).ToList(),
-            Informational = result.Informational
-                .OrderByDescending(r => r.CreatedAt).ToList(),
-            Resolved = result.Resolved
-                .OrderByDescending(r => r.CreatedAt).ToList(),
-            Meters = meters.OrderByDescending(m => m.Priority).ToList(),
-            UnreadCount = result.UnreadCount,
-            SearchTerm = search,
-            ActiveFilter = filter,
-            ActiveTab = result.EffectiveTab,
-        });
+        if (GetCurrentUserId() is null) return Unauthorized();
+        return View(await BuildModelAsync(tab, search));
     }
 
     [HttpGet("Popup")]
     public async Task<IActionResult> GetPopup()
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
-
-        var result = await inboxService.GetPopupAsync(user.Id, HttpContext.RequestAborted);
-
-        var meters = await meterProvider.GetMetersForUserAsync(User, HttpContext.RequestAborted, user.Id);
-
-        return PartialView("_NotificationPopup", new NotificationPopupViewModel
-        {
-            Actionable = result.Actionable
-                .OrderByDescending(r => r.CreatedAt).ToList(),
-            Informational = result.Informational
-                .OrderByDescending(r => r.CreatedAt).ToList(),
-            Meters = meters.OrderByDescending(m => m.Priority).ToList(),
-        });
+        if (GetCurrentUserId() is null) return Unauthorized();
+        return PartialView("_NotificationPopup", await BuildModelAsync("unread", null));
     }
 
-    [HttpPost("Resolve/{id}")]
-    [ValidateAntiForgeryToken]
-    public Task<IActionResult> Resolve(Guid id) =>
-        DecideAsync(id, inboxService.ResolveAsync);
-
-    [HttpPost("Dismiss/{id}")]
-    [ValidateAntiForgeryToken]
-    public Task<IActionResult> Dismiss(Guid id) =>
-        DecideAsync(id, inboxService.DismissAsync);
-
-    private async Task<IActionResult> DecideAsync(
-        Guid id, Func<Guid, Guid, CancellationToken, Task<NotificationMutationOutcome>> decide)
+    private async Task<NotificationInboxViewModel> BuildModelAsync(string? tab, string? search)
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
-
-        var result = await decide(id, user.Id, CancellationToken.None);
-        if (result.NotFound) return NotFound();
-        if (result.Forbidden) return Forbid();
-        return MutationResponse();
+        var result = await inboxService.GetInboxAsync(HttpContext.RequestAborted);
+        var active = tab is "work" or "history" ? tab : "unread";
+        var term = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        bool Match(string? text) => term is null || text?.Contains(term, StringComparison.OrdinalIgnoreCase) == true;
+        var rows = active is "history" ? result.History : result.Unread;
+        return new NotificationInboxViewModel(
+            rows.Where(r => Match(r.Title) || Match(r.Body)).OrderByDescending(r => r.Priority)
+                .ThenByDescending(r => r.CreatedAt).ToList(),
+            result.Meters.Where(m => Match(m.Title) || Match(m.Audience)).OrderByDescending(m => m.Priority).ToList(),
+            result.Unread.Count, result.Meters.Sum(m => m.Count), result.Incomplete, active, term);
     }
 
-    [HttpPost("MarkRead/{id}")]
+    [HttpPost("MarkRead/{id:guid}")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> MarkRead(Guid id)
-    {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
-
-        var result = await inboxService.MarkReadAsync(id, user.Id);
-
-        if (result.NotFound) return NotFound();
-
-        return MutationResponse();
-    }
+    public Task<IActionResult> MarkRead(Guid id) => MarkSelectionAsync([id]);
 
     [HttpPost("MarkAllRead")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> MarkAllRead()
+    public Task<IActionResult> MarkAllRead([FromForm] List<Guid> selectedIds) => MarkSelectionAsync(selectedIds);
+
+    private async Task<IActionResult> MarkSelectionAsync(List<Guid> ids)
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
+        if (GetCurrentUserId() is null) return Unauthorized();
+        if (!ModelState.IsValid || ids.Count == 0 || ids.Contains(Guid.Empty)) return BadRequest(ModelState);
+        if (!await inboxService.MarkReadAsync(ids, HttpContext.RequestAborted)) return NotFound();
 
-        await inboxService.MarkAllReadAsync(user.Id);
-
-        return MutationResponse();
+        return Request.Headers.XRequestedWith == "XMLHttpRequest" ? Ok() : RedirectToAction(nameof(Index));
     }
 
-    [HttpPost("BulkResolve")]
+    [HttpPost("ClickThrough/{id:guid}")]
     [ValidateAntiForgeryToken]
-    public Task<IActionResult> BulkResolve(List<Guid> selectedIds) =>
-        MutateSelectionAsync(selectedIds, "bulk-resolve", inboxService.BulkResolveAsync);
-
-    [HttpPost("BulkDismiss")]
-    [ValidateAntiForgeryToken]
-    public Task<IActionResult> BulkDismiss(List<Guid> selectedIds) =>
-        MutateSelectionAsync(selectedIds, "bulk-dismiss", inboxService.BulkDismissAsync);
-
-    private async Task<IActionResult> MutateSelectionAsync(
-        List<Guid> selectedIds, string operation, Func<List<Guid>, Guid, CancellationToken, Task> mutate)
-    {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
-
-        if (!ModelState.IsValid)
-        {
-            logger.LogWarning("Rejected malformed notification {Operation} selection for user {UserId}", operation, user.Id);
-            return BadRequest(ModelState);
-        }
-
-        if (selectedIds.Count == 0)
-            return RedirectToAction(nameof(Index));
-
-        await mutate(selectedIds, user.Id, CancellationToken.None);
-        return MutationResponse();
-    }
-
-    private IActionResult MutationResponse() =>
-        Request.Headers.XRequestedWith == "XMLHttpRequest" ? Ok() : RedirectToAction(nameof(Index));
-
-    [HttpGet("ClickThrough/{id}")]
     public async Task<IActionResult> ClickThrough(Guid id, [FromServices] SectionRoutes sectionRoutes)
     {
-        var user = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (user is null) return Unauthorized();
-
-        var url = await inboxService.ClickThroughAsync(id, user.Id);
-
-        if (url is null) return NotFound();
+        if (GetCurrentUserId() is null) return Unauthorized();
+        var url = await inboxService.ClickThroughAsync(id, HttpContext.RequestAborted);
+        if (url is null || !Url.IsLocalUrl(url)) return NotFound();
 
         // A notification sent before its section was switched off points at a page that now answers 404.
-        if (!Url.IsLocalUrl(url))
-            return RedirectToAction(nameof(Index));
-
         var section = sectionRoutes.SectionOfUrl(url, Request.PathBase);
-        if (section is not null && HttpContext.SwitchedOffSections().Contains(section))
-            return RedirectToAction(nameof(Index));
-
-        return LocalRedirect(url);
+        return section is not null && HttpContext.SwitchedOffSections().Contains(section)
+            ? RedirectToAction(nameof(Index))
+            : LocalRedirect(url);
     }
 }

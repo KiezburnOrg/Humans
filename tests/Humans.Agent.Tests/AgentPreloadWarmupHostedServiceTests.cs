@@ -1,7 +1,5 @@
 using AwesomeAssertions;
-using Humans.Base.Interfaces;
 using Humans.Agent.Services.Preload;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -13,7 +11,7 @@ namespace Humans.Agent.Tests;
 public class AgentPreloadWarmupHostedServiceTests
 {
     [HumansFact]
-    public async Task WarmAsync_stops_pending_reads_when_the_host_is_stopping()
+    public async Task WarmAsync_HostStopping_StopsPendingReads()
     {
         using var shutdown = new CancellationTokenSource();
         var lifetime = Substitute.For<Microsoft.Extensions.Hosting.IHostApplicationLifetime>();
@@ -30,11 +28,8 @@ public class AgentPreloadWarmupHostedServiceTests
                 token.ThrowIfCancellationRequested();
                 return "corpus";
             });
-        var source = new ListCountingSource();
-        using var cache = new MemoryCache(new MemoryCacheOptions());
         var services = new ServiceCollection();
         services.AddSingleton(corpus);
-        services.AddSingleton(new CommunityFaqReader(source, cache, NullLogger<CommunityFaqReader>.Instance));
         await using var sp = services.BuildServiceProvider();
         var svc = new AgentPreloadWarmupHostedService(
             lifetime, sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentPreloadWarmupHostedService>.Instance);
@@ -47,44 +42,17 @@ public class AgentPreloadWarmupHostedServiceTests
 
         readToken.Should().Be(shutdown.Token);
         await corpus.Received(1).BuildAsync(Arg.Any<CancellationToken>());
-        source.ListCalls.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task WarmCaches_PrimesContentCaches()
-    {
-        var corpus = Substitute.For<IAgentPreloadCorpusBuilder>();
-        corpus.BuildAsync(Arg.Any<CancellationToken>())
-            .Returns("corpus");
-
-        var source = new ListCountingSource();
-        var community = new CommunityFaqReader(source, new MemoryCache(new MemoryCacheOptions()),
-            NullLogger<CommunityFaqReader>.Instance);
-
-        var services = new ServiceCollection();
-        services.AddSingleton(corpus);
-        services.AddSingleton(community);
-        await using var sp = services.BuildServiceProvider();
-
-        await AgentPreloadWarmupHostedService.WarmCachesAsync(sp, TestContext.Current.CancellationToken);
-
-        await corpus.Received(1).BuildAsync(Arg.Any<CancellationToken>());
-        source.ListCalls.Should().Be(1);
-    }
-
-    [HumansFact]
-    public async Task WarmAsync_swallows_exceptions()
+    public async Task WarmAsync_ReadThrows_IsSwallowed()
     {
         var corpus = Substitute.For<IAgentPreloadCorpusBuilder>();
         corpus.BuildAsync(Arg.Any<CancellationToken>())
             .Returns<string>(_ => throw new InvalidOperationException("github down"));
 
-        var community = new CommunityFaqReader(new ListCountingSource(),
-            new MemoryCache(new MemoryCacheOptions()), NullLogger<CommunityFaqReader>.Instance);
-
         var services = new ServiceCollection();
         services.AddSingleton(corpus);
-        services.AddSingleton(community);
         await using var sp = services.BuildServiceProvider();
         var scopes = sp.GetRequiredService<IServiceScopeFactory>();
 
@@ -97,23 +65,4 @@ public class AgentPreloadWarmupHostedServiceTests
         await svc.WarmAsync();
     }
 
-    private sealed class ListCountingSource : IGuideContentSource
-    {
-        public int ListCalls { get; private set; }
-
-        public Task<string> GetMarkdownAsync(string fileStem, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task<string> GetMarkdownAsync(string folderPath, string fileStem, CancellationToken cancellationToken = default) =>
-            Task.FromResult($"# {fileStem}\n\n## Overview\nx.");
-
-        public Task<IReadOnlyList<string>> ListMarkdownStemsAsync(string folderPath, CancellationToken cancellationToken = default)
-        {
-            ListCalls++;
-            return Task.FromResult<IReadOnlyList<string>>([]);
-        }
-
-        public Task<(IReadOnlyList<string> Paths, bool IsComplete)> ListMarkdownPathsAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<(IReadOnlyList<string>, bool)>(([], true));
-    }
 }

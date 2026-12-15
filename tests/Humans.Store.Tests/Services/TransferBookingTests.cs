@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Budget.Contracts;
 using Humans.Finance.Contracts;
 using Humans.Holded.Contracts;
@@ -17,6 +17,8 @@ namespace Humans.Store.Tests.Services;
 /// change since the last entry, keyed so a rerun never books a month twice.</summary>
 public class TransferBookingTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
+
     private static readonly Guid Team = Guid.NewGuid();
     private static readonly Guid Ice = Guid.NewGuid();
     private static readonly Guid DeptCategory = Guid.NewGuid();
@@ -36,7 +38,7 @@ public class TransferBookingTests
             "Ice Crew / Ice");
 
     [HumansFact]
-    public void Each_month_books_the_change_since_the_last_entry_and_resumes_after_what_is_booked()
+    public void Book_EachMonth_BooksChangeSinceLastEntry()
     {
         var lines = new[] { Line(40m, 5), Line(20m, 7) };
         var rows = StoreTransferBooking.Plan(2026, lines, Catalog, [Booked(5, 50m)], Departments, new YearMonth(2026, 8), FixedOrgTimeZone.Madrid.Zone);
@@ -56,7 +58,7 @@ public class TransferBookingTests
     }
 
     [HumansFact]
-    public void A_team_whose_last_line_is_removed_gets_the_booked_amount_reversed()
+    public void Book_LastLineRemoved_ReversesBookedAmount()
     {
         var rows = StoreTransferBooking.Plan(2026, [], Catalog, [Booked(5, 40m)], Departments, new YearMonth(2026, 6), FixedOrgTimeZone.Madrid.Zone);
 
@@ -67,7 +69,7 @@ public class TransferBookingTests
     }
 
     [HumansFact]
-    public void A_changed_transfer_account_reverses_the_old_one_and_books_the_new_one_in_full()
+    public void Book_ChangedTransferAccount_ReversesOldOne()
     {
         const int oldAccount = 62990001;
         var rows = StoreTransferBooking.Plan(
@@ -78,7 +80,7 @@ public class TransferBookingTests
     }
 
     [HumansFact]
-    public void A_product_without_a_transfer_account_or_a_team_without_a_department_account_is_not_ready()
+    public void Preview_MissingAccount_IsNotReady()
     {
         var rows = StoreTransferBooking.Plan(
             2026, [Line(40m, 5, transfer: null)], new Dictionary<Guid, int?>(), [], Departments,
@@ -98,9 +100,8 @@ public class TransferBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_posts_ready_months_once_and_skips_what_the_ledger_already_names()
+    public async Task Book_ReadyMonths_PostedOnce()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var orders = Substitute.For<IStoreAccountingRead>();
         orders.GetOrderLinesAsync(2026, Arg.Any<CancellationToken>()).Returns([Line(40m, 5), Line(20m, 6)]);
 
@@ -132,9 +133,10 @@ public class TransferBookingTests
 
         var sut = new StoreTransferBooking(FixedOrgTimeZone.Madrid, orders, repo, budget, finance, holded, write,
             Substitute.For<IAuditLogService>(), new FakeClock(Instant.FromUtc(2026, 9, 2, 8, 0)),
+            TestStoreCaller.Create(Caller),
             NullLogger<StoreTransferBooking>.Instance);
 
-        var (lines, refused) = await sut.BookAsync(2026, Guid.NewGuid(), ct);
+        var (lines, refused) = await sut.As(Caller, Guid.NewGuid()).BookAsync(2026);
 
         refused.Should().BeNull();
         lines.Should().ContainSingle().Which.Outcome.Should().Be(TransferOutcome.Posted);
@@ -148,9 +150,8 @@ public class TransferBookingTests
     [Xunit.InlineData("unicode-year")]
     [Xunit.InlineData("invalid-team")]
     [Xunit.InlineData("missing-key")]
-    public async Task Malformed_transfer_keys_block_preview_and_booking_without_losing_known_bookings(string corruption)
+    public async Task Book_MalformedTransferKeys_AreBlocked(string corruption)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var orders = Substitute.For<IStoreAccountingRead>();
         orders.GetOrderLinesAsync(2026, Arg.Any<CancellationToken>()).Returns([Line(40m, 5), Line(20m, 6)]);
         var budget = Substitute.For<IBudgetService>();
@@ -184,12 +185,12 @@ public class TransferBookingTests
             .ReturnsForAnyArgs(new HoldedJournalEntryOutcome(true));
         var audit = Substitute.For<IAuditLogService>();
         var sut = new StoreTransferBooking(FixedOrgTimeZone.Madrid, orders, repo, budget, finance, holded, write,
-            audit, new FakeClock(Instant.FromUtc(2026, 9, 2, 8, 0)), NullLogger<StoreTransferBooking>.Instance);
+            audit, new FakeClock(Instant.FromUtc(2026, 9, 2, 8, 0)), TestStoreCaller.Create(Caller), NullLogger<StoreTransferBooking>.Instance);
 
-        var preview = await sut.GetPlanAsync(2026, ct);
+        var preview = await sut.GetPlanAsync(2026);
         preview.Rows.Should().BeEmpty();
         preview.Unavailable.Should().Contain("invalid transfer key");
-        var (lines, refused) = await sut.BookAsync(2026, Guid.NewGuid(), ct);
+        var (lines, refused) = await sut.As(Caller, Guid.NewGuid()).BookAsync(2026);
         lines.Should().BeEmpty();
         refused.Should().Contain(TransferAccount.ToString(System.Globalization.CultureInfo.InvariantCulture));
         refused.Should().Contain("8");
@@ -198,7 +199,7 @@ public class TransferBookingTests
 
         holded.GetLedgerLinesAsync(TransferAccount, Arg.Any<CancellationToken>()).Returns(
             [validLine, new HoldedLedgerLineInfo(9, 2, TransferAccount, Instant.MinValue, null, "Unrelated journal entry", 0m, 999m)]);
-        var (recovered, recoveryRefusal) = await sut.BookAsync(2026, Guid.NewGuid(), ct);
+        var (recovered, recoveryRefusal) = await sut.As(Caller, Guid.NewGuid()).BookAsync(2026);
         recoveryRefusal.Should().BeNull();
         recovered.Should().ContainSingle().Which.Row.Amount.Should().Be(20m);
         await write.Received(1).PostJournalEntryAsync(new LocalDate(2026, 6, 30), DeptAccount, TransferAccount, 20m,

@@ -1,10 +1,14 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 
 namespace Humans.Teams;
 
 /// <summary>The audit actions Teams writes. Names are stored on audit rows: never rename one.</summary>
 internal sealed class TeamsAuditActions : AuditActionContributor
 {
+    public static readonly AuditActionDefinition TeamCreated = new("TeamCreated", AuditKept.Forever);
+
+    public static readonly AuditActionDefinition TeamUpdated = new("TeamUpdated", AuditKept.Forever);
+
     public static readonly AuditActionDefinition TeamMemberAdded = new("TeamMemberAdded", AuditKept.Forever, Verb: "added");
 
     public static readonly AuditActionDefinition TeamMemberRemoved = new("TeamMemberRemoved", AuditKept.Forever, Verb: "removed");
@@ -12,6 +16,8 @@ internal sealed class TeamsAuditActions : AuditActionContributor
     public static readonly AuditActionDefinition TeamJoinedDirectly = new("TeamJoinedDirectly", AuditKept.Forever, Verb: "joined");
 
     public static readonly AuditActionDefinition TeamLeft = new("TeamLeft", AuditKept.Forever, Verb: "left");
+
+    public static readonly AuditActionDefinition TeamMembersErased = new("TeamMembersErased", AuditKept.Forever);
 
     public static readonly AuditActionDefinition TeamJoinRequestApproved = new("TeamJoinRequestApproved", AuditKept.Forever, Verb: "approved join request for");
 

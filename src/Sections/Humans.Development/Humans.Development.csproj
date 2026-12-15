@@ -55,9 +55,13 @@
     <ProjectReference Include="..\Humans.Camps.Contracts\Humans.Camps.Contracts.csproj" />
     <ProjectReference Include="..\Humans.CityPlanning.Contracts\Humans.CityPlanning.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Consent\Humans.Consent.csproj" />
-    <ProjectReference Include="..\Humans.Shifts\Humans.Shifts.csproj" />
+    <!-- Roles: IRoleSeeding, the dev personas' coordinator roles. -->
+    <ProjectReference Include="..\Humans.Roles\Humans.Roles.csproj" />
     <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Users.Contracts\Humans.Users.Contracts.csproj" />
+    <!-- Component samples use the same categories and badges as the live widgets. -->
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
+    <ProjectReference Include="..\Humans.Tickets.Contracts\Humans.Tickets.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -66,10 +70,9 @@
       the build with NU1010 under Central Package Management. UserManager<User>,
       SignInManager<User> and IWebHostEnvironment all arrive through the framework reference
       Sdk.Razor already adds (step 1). NodaTime: the seeders stamp Instant/Duration/LocalTime
-      on every fixture they create. EF Core for the demo ledger, its one table; Hangfire for the background demo run.
+      on every fixture they create. EF Core for the demo ledger, its one table.
     -->
     <PackageReference Include="NodaTime" />
-    <PackageReference Include="Hangfire.Core" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL.NodaTime" />
@@ -78,6 +81,8 @@
   <ItemGroup>
     <!-- The section owns its documentation; keep it visible in Solution Explorer. -->
     <None Include="**\*.md" />
+    <!-- /Development/ScreenRules reads the rules' words from the file itself; the Dockerfile copies it in. -->
+    <EmbeddedResource Include="..\..\..\docs\design\screen-rules.md" LogicalName="screen-rules.md" Link="Docs\screen-rules.md" />
   </ItemGroup>
 
   <ItemGroup>

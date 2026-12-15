@@ -1,4 +1,3 @@
-using Humans.Testing;
 using AwesomeAssertions;
 using Humans.Base;
 using Humans.Base.Extensions;
@@ -92,7 +91,7 @@ public class OnboardingWidgetControllerNamesTests
     }
 
     [HumansFact]
-    public async Task Names_Get_ReturnsBlankViewModel_IgnoringOauthClaims()
+    public async Task NamesGet_ReturnsBlankViewModel()
     {
         // OAuth-supplied names are unverified: the prefill reads the saved profile (none here), never claims.
         var userId = Guid.NewGuid();
@@ -109,7 +108,7 @@ public class OnboardingWidgetControllerNamesTests
         };
         ctrl.ControllerContext = new ControllerContext { HttpContext = http };
 
-        var result = await ctrl.Names(TestContext.Current.CancellationToken);
+        var result = await ctrl.Names();
 
         var view = Assert.IsType<ViewResult>(result);
         var vm = Assert.IsType<NamesViewModel>(view.Model);
@@ -128,7 +127,7 @@ public class OnboardingWidgetControllerNamesTests
             .Returns(MakeUserInfo(userId, burner: "Saved", first: "Jean", last: "Dupont"));
         var ctrl = BuildSut(userId);
 
-        var result = await ctrl.Names(TestContext.Current.CancellationToken);
+        var result = await ctrl.Names();
 
         var view = Assert.IsType<ViewResult>(result);
         var vm = Assert.IsType<NamesViewModel>(view.Model);
@@ -138,7 +137,7 @@ public class OnboardingWidgetControllerNamesTests
     }
 
     [HumansFact]
-    public async Task Names_Post_SavesProfile_AndRedirectsToShifts()
+    public async Task NamesPost_ValidModel_RedirectsToShifts()
     {
         var userId = Guid.NewGuid();
         _profileEditor.SaveProfileAsync(
@@ -150,7 +149,7 @@ public class OnboardingWidgetControllerNamesTests
         var ctrl = BuildSut(userId);
         var vm = new NamesViewModel { BurnerName = "Burner1", FirstName = "First", LastName = "Last" };
 
-        var result = await ctrl.Names(vm, TestContext.Current.CancellationToken);
+        var result = await ctrl.Names(vm);
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Shifts), redirect.ActionName);
@@ -173,7 +172,7 @@ public class OnboardingWidgetControllerNamesTests
         var ctrl = BuildSut(userId);
 
         var result = await ctrl.Names(new NamesViewModel
-        { BurnerName = "Burner", FirstName = "First", LastName = "Last" }, TestContext.Current.CancellationToken);
+        { BurnerName = "Burner", FirstName = "First", LastName = "Last" });
 
         var view = Assert.IsType<ViewResult>(result);
         Assert.Equal("Burner", Assert.IsType<NamesViewModel>(view.Model).BurnerName);
@@ -194,14 +193,14 @@ public class OnboardingWidgetControllerNamesTests
         var ctrl = BuildSut(userId);
         var vm = new NamesViewModel { BurnerName = "Burner1", FirstName = "First", LastName = "Last" };
 
-        await ctrl.Names(vm, TestContext.Current.CancellationToken);
+        await ctrl.Names(vm);
 
         await _onboardingService.Received(1)
             .ProfileSavedAsync(userId, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Names_Post_RedirectsToIndex_AndDoesNotSave_WhenUserAlreadyNamed()
+    public async Task NamesPost_AlreadyNamed_DoesNotSave()
     {
         // Already named: skip the save, so the full-field overwrite can't clobber the rest of the profile.
         var userId = Guid.NewGuid();
@@ -210,7 +209,7 @@ public class OnboardingWidgetControllerNamesTests
             .Returns(MakeUserInfo(userId, burner: "Existing", first: "Already", last: "Named"));
         var vm = new NamesViewModel { BurnerName = "Burner1", FirstName = "First", LastName = "Last" };
 
-        var result = await ctrl.Names(vm, TestContext.Current.CancellationToken);
+        var result = await ctrl.Names(vm);
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Index), redirect.ActionName);
@@ -220,7 +219,7 @@ public class OnboardingWidgetControllerNamesTests
     }
 
     [HumansFact]
-    public async Task Names_Post_SavesProfile_EvenWhenConsentsVacuouslyComplete()
+    public async Task NamesPost_NoConsentsRequired_SavesProfile()
     {
         // Regression for the OnboardingWidget/Names redirect loop: when the
         // Volunteers team has no required+effective legal docs the dispatcher's
@@ -235,7 +234,7 @@ public class OnboardingWidgetControllerNamesTests
         var ctrl = BuildSut(userId, currentStep: OnboardingWidgetStep.Complete);
         var vm = new NamesViewModel { BurnerName = "Burner1", FirstName = "First", LastName = "Last" };
 
-        var result = await ctrl.Names(vm, TestContext.Current.CancellationToken);
+        var result = await ctrl.Names(vm);
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Shifts), redirect.ActionName);
@@ -273,7 +272,7 @@ public class OnboardingWidgetControllerNamesTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Names_Post_PreservesExistingProfileFields_WhenFixingDriftedName(bool mergedAlias)
+    public async Task NamesPost_DriftedName_KeepsOtherProfileFields(bool mergedAlias)
     {
         // A data-drifted profile (City/Bio on file but a blank required name) reaches
         // this POST via NameRequiredFilter. SaveProfileAsync is a full-field overwrite,
@@ -285,7 +284,7 @@ public class OnboardingWidgetControllerNamesTests
         var ctrl = BuildSut(inputId);
         var vm = new NamesViewModel { BurnerName = "Drifted", FirstName = "Has", LastName = "NowSet" };
 
-        var result = await ctrl.Names(vm, TestContext.Current.CancellationToken);
+        var result = await ctrl.Names(vm);
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Shifts), redirect.ActionName);
@@ -300,12 +299,12 @@ public class OnboardingWidgetControllerNamesTests
     }
 
     [HumansFact]
-    public async Task Names_Post_InvalidModel_ReturnsView()
+    public async Task NamesPost_InvalidModel_ReturnsView()
     {
         var ctrl = BuildSut(Guid.NewGuid());
         ctrl.ModelState.AddModelError(nameof(NamesViewModel.BurnerName), "required");
 
-        var result = await ctrl.Names(new NamesViewModel(), TestContext.Current.CancellationToken);
+        var result = await ctrl.Names(new NamesViewModel());
 
         var view = Assert.IsType<ViewResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Names), view.ViewName ?? nameof(OnboardingWidgetController.Names));

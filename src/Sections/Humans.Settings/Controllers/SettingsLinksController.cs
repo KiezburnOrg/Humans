@@ -20,22 +20,19 @@ internal sealed class SettingsLinksController(
 {
     [HttpPost("Wiki")]
     [ValidateAntiForgeryToken]
-    public Task<IActionResult> Wiki(string? wikiUrl, CancellationToken ct = default) =>
-        SaveAsync((actor, c) => settingsService.SaveWikiUrlAsync(wikiUrl, actor, c), "Wiki link saved.", ct);
+    public Task<IActionResult> Wiki(string? wikiUrl) =>
+        SaveAsync(() => settingsService.SaveWikiUrlAsync(wikiUrl), "Wiki link saved.");
 
     [HttpPost("PrivacyPolicy")]
     [ValidateAntiForgeryToken]
-    public Task<IActionResult> PrivacyPolicy(string? privacyPolicyUrl, CancellationToken ct = default) =>
-        SaveAsync((actor, c) => settingsService.SavePrivacyPolicyUrlAsync(privacyPolicyUrl, actor, c),
-            "Privacy policy link saved.", ct);
+    public Task<IActionResult> PrivacyPolicy(string? privacyPolicyUrl) =>
+        SaveAsync(() => settingsService.SavePrivacyPolicyUrlAsync(privacyPolicyUrl), "Privacy policy link saved.");
 
-    private async Task<IActionResult> SaveAsync(
-        Func<Guid, CancellationToken, Task<EventSettingsSaveResult>> save, string saved, CancellationToken ct)
+    private async Task<IActionResult> SaveAsync(Func<Task<EventSettingsSaveResult>> save, string saved)
     {
-        var actor = await GetCurrentUserInfoAsync(ct);
-        if (actor is null) return Challenge();
+        if (GetCurrentUserId() is null) return Challenge();
 
-        var result = await save(actor.Id, ct);
+        var result = await save();
         if (result.Succeeded)
             SetSuccess(saved);
         else

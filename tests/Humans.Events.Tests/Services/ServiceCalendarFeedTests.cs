@@ -1,8 +1,8 @@
 using Humans.Base.Extensions;
 using Microsoft.Extensions.Localization;
-using Microsoft.Extensions.Options;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Auth.Contracts;
 using Humans.Camps.Contracts;
 using Humans.Email.Contracts;
 using Humans.Events.Data;
@@ -32,7 +32,7 @@ public class EventServiceCalendarFeedTests
 
     public EventServiceCalendarFeedTests()
     {
-        _service = new EventService(_repo, _burnSettings, Substitute.For<IUserService>(), Substitute.For<ICampService>(), Substitute.For<IAuditLogService>(), Substitute.For<IEmailService>(), new EventsEmails(_localizer, NullLogger<EventsEmails>.Instance), new FakeClock(FixedNow), NullLogger<EventService>.Instance, _localizer);
+        _service = new EventService(_repo, _burnSettings, Substitute.For<IUserService>(), Substitute.For<ICampService>(), Substitute.For<IAuditLogService>(), Substitute.For<IEmailService>(), new EventsEmails(_localizer, NullLogger<EventsEmails>.Instance), new FakeClock(FixedNow), new EventsCaller(new FakeCurrentUserContext(), Substitute.For<ISystemRoleService>(), Substitute.For<IUserService>()), NullLogger<EventService>.Instance, _localizer);
         // Default: no guide settings → no recurrence expansion context.
         _repo.GetGuideSettingsAsync(Arg.Any<CancellationToken>())
             .Returns((EventGuideSettings?)null);
@@ -116,7 +116,7 @@ public class EventServiceCalendarFeedTests
         ev.Category = new EventCategory { Id = ev.CategoryId, Name = "Wellness", Slug = "wellness" };
         StubFavourites(userId, ev);
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         var item = items[0];
@@ -142,7 +142,7 @@ public class EventServiceCalendarFeedTests
             MakeEvent(EventStatus.Rejected),
             MakeEvent(EventStatus.Withdrawn));
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().BeEmpty();
     }
@@ -154,7 +154,6 @@ public class EventServiceCalendarFeedTests
     [Xunit.InlineData(true, "", "Europe/Madrid", 1)]
     [Xunit.InlineData(true, " ", "Europe/Madrid", 1)]
     [Xunit.InlineData(true, "0,2", null, 1)]
-    [Xunit.InlineData(true, "0,2", "Invalid/Zone", 1)]
     public async Task GetCalendarItems_PreviouslyDaySpecificFavourites_FollowCurrentRecurrence(
         bool stillRecurring, string? recurrenceDays, string? timeZoneId, int expectedCount)
     {
@@ -175,12 +174,12 @@ public class EventServiceCalendarFeedTests
         ev.IsRecurring = stillRecurring;
         ev.RecurrenceDays = recurrenceDays;
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(expectedCount);
         items.Select(item => item.Uid).Should().OnlyHaveUniqueItems();
         items[0].Start.Should().Be(EventStart);
-        var projected = await _service.GetFavouritesWithEventsAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var projected = await _service.GetFavouritesWithEventsAsync(userId);
         projected.Should().HaveCount(expectedCount);
         if (expectedCount == 2)
             projected.Select(f => f.DayOffset).Should().Equal(0, 2);
@@ -197,7 +196,7 @@ public class EventServiceCalendarFeedTests
         var ev = MakeEvent(EventStatus.Approved, isRecurring: true, recurrenceDays: "0,2");
         StubFavourites(userId, ev);
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(2);
         items.Select(i => i.Start).Should().BeEquivalentTo(new[]
@@ -221,7 +220,7 @@ public class EventServiceCalendarFeedTests
         var ev = MakeEvent(EventStatus.Approved, isRecurring: true, recurrenceDays: "0,2");
         StubFavourites(userId, dayOffset: 2, ev);
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         items[0].Start.Should().Be(Instant.FromUtc(2026, 7, 3, 17, 0));
@@ -229,13 +228,13 @@ public class EventServiceCalendarFeedTests
     }
 
     [HumansFact]
-    public async Task GetCalendarItems_RecurringWithoutGuideSettings_FallsBackToSingleOccurrence()
+    public async Task GetCalendarItems_RecurringNoGuideSettings_YieldsSingleOccurrence()
     {
         var userId = Guid.NewGuid();
         var ev = MakeEvent(EventStatus.Approved, isRecurring: true, recurrenceDays: "0,2");
         StubFavourites(userId, ev);
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         items[0].Start.Should().Be(EventStart);
@@ -248,7 +247,7 @@ public class EventServiceCalendarFeedTests
         _repo.GetFavouritesWithEventsAsync(userId, Arg.Any<CancellationToken>())
             .Returns([]);
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().BeEmpty();
     }

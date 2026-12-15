@@ -1,6 +1,6 @@
 using System.Security.Claims;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Users.Models;
 using Humans.Users.Controllers;
 using Microsoft.AspNetCore.Http;
@@ -26,7 +26,7 @@ public class UsersAdminAccountMergesControllerTests
 
     public UsersAdminAccountMergesControllerTests()
     {
-        _mergeService.MergeAsync(default, default, default).ReturnsForAnyArgs(new AccountMergeResult());
+        _mergeService.AdminMergeAsync(default, default).ReturnsForAnyArgs(new AccountMergeResult());
         var adminUser = new User { Id = _adminUserId, PreferredLanguage = "en" };
         _userService.GetUserInfoAsync(_adminUserId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(UserInfoFixtures.FromUser(adminUser)));
@@ -70,19 +70,18 @@ public class UsersAdminAccountMergesControllerTests
     {
         var id = Guid.NewGuid();
         var other = Guid.NewGuid();
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var failure = new InvalidOperationException("Private dependency failure");
-        _mergeService.MergeAsync(id, other, _adminUserId, null, null, ct).Returns(Task.FromException<AccountMergeResult>(failure));
+        _mergeService.AdminMergeAsync(id, other, null, Arg.Any<CancellationToken>()).Returns(Task.FromException<AccountMergeResult>(failure));
         var controller = BuildController();
 
-        Func<Task> act = () => controller.Merge(id, other, null, ct);
+        Func<Task> act = () => controller.Merge(id, other, null);
 
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
         controller.TempData.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Index_PutsThePickedPairFirstAndReadsRecentMergesFromTheAuditLog()
+    public async Task Index_PickedPair_ListsItFirst()
     {
         var pickedA = Guid.NewGuid();
         var pickedB = Guid.NewGuid();
@@ -92,7 +91,7 @@ public class UsersAdminAccountMergesControllerTests
             new[] { pickedA, pickedB }.Select(id => UserInfoFixtures.FromUser(new User { Id = id })).ToList());
         _duplicateService.DetectDuplicatesAsync(Arg.Any<CancellationToken>()).Returns([]);
         var at = NodaTime.Instant.FromUtc(2026, 11, 20, 12, 0);
-        AuditEvent Entry(AuditActionDefinition action, Guid actor, NodaTime.Instant when) => new(
+        AuditEntry Entry(AuditActionDefinition action, Guid actor, NodaTime.Instant when) => new(
             Guid.NewGuid(), when, action, actor, null, nameof(User), mergedAway,
             null, null, null, null, null, kept, nameof(User), "details");
         _auditViewer.GetFilteredAsync(
@@ -102,7 +101,7 @@ public class UsersAdminAccountMergesControllerTests
                 Entry(UsersAuditActions.AccountMergeFailed, _adminUserId, at + NodaTime.Duration.FromMinutes(1)),
             ]);
 
-        var result = await BuildController().Index(pickedA, pickedB, Xunit.TestContext.Current.CancellationToken);
+        var result = await BuildController().Index(pickedA, pickedB);
 
         var model = result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<AccountMergeQueueViewModel>().Subject;
         var row = model.Rows.Should().ContainSingle().Subject;
@@ -115,28 +114,28 @@ public class UsersAdminAccountMergesControllerTests
     }
 
     [HumansFact]
-    public async Task Merge_CallsMergeAsyncWithSurvivorArchivedAndAdmin_RedirectsToIndex()
+    public async Task Merge_Valid_PassesSurvivorArchivedNotes()
     {
         var survivor = Guid.NewGuid();
         var archived = Guid.NewGuid();
 
-        var result = await BuildController().Merge(survivor, archived, "note", Xunit.TestContext.Current.CancellationToken);
+        var result = await BuildController().Merge(survivor, archived, "note");
 
-        await _mergeService.Received(1).MergeAsync(
-            survivor, archived, _adminUserId, "note", null, Arg.Any<CancellationToken>());
+        await _mergeService.Received(1).AdminMergeAsync(
+            survivor, archived, "note", Arg.Any<CancellationToken>());
         result.Should().BeOfType<RedirectToActionResult>()
             .Which.ActionName.Should().Be(nameof(UsersAdminAccountMergesController.Index));
     }
 
     [HumansFact]
-    public async Task Merge_WhenRefused_SetsErrorAndRedirectsToIndex()
+    public async Task Merge_Refused_SetsError()
     {
         var survivor = Guid.NewGuid();
         var archived = Guid.NewGuid();
-        _mergeService.MergeAsync(survivor, archived, _adminUserId, Arg.Any<string?>(), null, Arg.Any<CancellationToken>())
+        _mergeService.AdminMergeAsync(survivor, archived, Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(new AccountMergeResult("boom"));
 
-        var result = await BuildController().Merge(survivor, archived, notes: null, Xunit.TestContext.Current.CancellationToken);
+        var result = await BuildController().Merge(survivor, archived, notes: null);
 
         result.Should().BeOfType<RedirectToActionResult>()
             .Which.ActionName.Should().Be(nameof(UsersAdminAccountMergesController.Index));

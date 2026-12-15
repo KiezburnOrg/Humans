@@ -35,8 +35,7 @@ public class HoldedClientTreasuryTests
 
         var client = Make(handler);
         await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         capturedPath.Should().Be("/api/v2/treasury/accounts/tr-1/bank-movements");
         capturedQuery.Should().Contain("start_date=2026-08-01");
@@ -46,7 +45,7 @@ public class HoldedClientTreasuryTests
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_ParsesFields_AndLowercasesStatus()
+    public async Task ListBankMovementsAsync_Status_IsLowercased()
     {
         var json = $$"""
         {"items":[{{Line("m1", "-120.00", "PENDING", booking: "2026-08-18T00:00:00+00:00", description: "12345678 - NCA - Alice", origin: "bank")}}],
@@ -55,8 +54,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         movements.Should().HaveCount(1);
         var m = movements[0];
@@ -68,7 +66,7 @@ public class HoldedClientTreasuryTests
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_ReadsBookingDate_TheFeedHasNoDateKey()
+    public async Task ListBankMovementsAsync_Line_ReadsBookingDate()
     {
         // The real record behind every "undated" Sabadell line: the
         // v2 feed has no `date` key at all, only booking_date and value_date, ISO 8601 with an offset.
@@ -84,8 +82,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)), logger);
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 10, 1), new LocalDate(2026, 10, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 10, 1), new LocalDate(2026, 10, 31));
 
         movements.Select(m => m.Date).Should().Equal(new LocalDate(2026, 10, 16), new LocalDate(2026, 10, 20));
         logger.Entries.Should().NotContain(e => e.Level == LogLevel.Warning);
@@ -102,14 +99,13 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 10, 1), new LocalDate(2026, 10, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 10, 1), new LocalDate(2026, 10, 31));
 
         movements.Single().BookedAt.Should().Be(Instant.FromUtc(2026, 10, 20, 16, 13, 31));
     }
 
     [HumansFact]
-    public async Task CreateTreasuryPaymentAsync_PostsTypeContactBankAccountAndAStringAmount()
+    public async Task CreateTreasuryPaymentAsync_Amount_IsPostedAsString()
     {
         string? body = null;
         var client = Make(new StubHandler(req =>
@@ -120,7 +116,7 @@ public class HoldedClientTreasuryTests
         }));
 
         var id = await client.CreateTreasuryPaymentAsync(HoldedTreasuryPaymentKind.Collection, "contact-1", "tr-1", 10.5m,
-            new LocalDate(2026, 6, 3), "Store order x", Xunit.TestContext.Current.CancellationToken);
+            new LocalDate(2026, 6, 3), "Store order x");
 
         id.Should().Be("pay-9");
         body.Should().Contain("\"type\":\"collection\"").And.Contain("\"contact_id\":\"contact-1\"")
@@ -129,7 +125,7 @@ public class HoldedClientTreasuryTests
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_FallsBackToValueDate_WhenBookingDateIsAbsentOrBlank()
+    public async Task ListBankMovementsAsync_NoBookingDate_UsesValueDate()
     {
         var json = $$"""
         {"items":[
@@ -140,14 +136,13 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 10, 1), new LocalDate(2026, 10, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 10, 1), new LocalDate(2026, 10, 31));
 
         movements.Select(m => m.Date).Should().Equal(new LocalDate(2026, 10, 13), new LocalDate(2026, 10, 14));
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_TakesTheDatePartAsGiven_NotShiftedToMadrid()
+    public async Task ListBankMovementsAsync_DatePart_IsNotShifted()
     {
         // A Sabadell line is midnight UTC; shifting it to Europe/Madrid would not move the day, but a
         // late-evening gateway line would land on the next day, and Holded books it on the UTC date.
@@ -158,8 +153,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 7, 1), new LocalDate(2026, 7, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 7, 1), new LocalDate(2026, 7, 31));
 
         movements.Single().Date.Should().Be(new LocalDate(2026, 7, 20));
     }
@@ -176,8 +170,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         movements.Should().ContainSingle();
         movements[0].Id.Should().Be("m2");
@@ -197,14 +190,13 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         movements.Select(m => m.Id).Should().Equal("m1", "m2");
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_NonCandidateLineWithUnreadableDate_IsSkipped_AndLogged()
+    public async Task ListBankMovementsAsync_NonCandidateBadDate_IsSkipped()
     {
         // A line with neither booking_date nor value_date, or an unparsable one, cannot be windowed.
         // Incoming or already-touched lines can never be a SEPA candidate, so they are skipped.
@@ -219,8 +211,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)), logger);
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         movements.Select(m => m.Id).Should().Equal("m3");
         logger.Entries.Should().Contain(e =>
@@ -228,7 +219,7 @@ public class HoldedClientTreasuryTests
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_PendingOutgoingLineWithUnreadableDate_IsPermanent()
+    public async Task ListBankMovementsAsync_PendingOutgoingBadDate_IsPermanent()
     {
         // Dropping the undated line would leave m2 with no visible rival, so the sweep could book the
         // transfer against the wrong one of two same-amount lines. The page fails instead.
@@ -241,15 +232,14 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var act = async () => await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         (await act.Should().ThrowAsync<HoldedPermanentException>())
             .Which.BankMovementId.Should().Be("m1");
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_PendingOutgoingLineWithUnreadableDate_IsSkipped_WhenTheCallerNamesIt()
+    public async Task ListBankMovementsAsync_NamedBadDateLine_IsSkipped()
     {
         // Once Finance has given up on a genuinely undated line, it asks for
         // that one id to be skipped. Another undated pending line still fails.
@@ -266,14 +256,14 @@ public class HoldedClientTreasuryTests
         var to = new LocalDate(2026, 8, 31);
 
         var blocked = async () => await client.ListBankMovementsAsync(
-            "tr-1", from, to, Xunit.TestContext.Current.CancellationToken,
-            new HashSet<string>(StringComparer.Ordinal) { "m1" });
+            "tr-1", from, to,
+            skipUnreadableDateIds: new HashSet<string>(StringComparer.Ordinal) { "m1" });
         (await blocked.Should().ThrowAsync<HoldedPermanentException>())
             .Which.BankMovementId.Should().Be("m3");
 
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", from, to, Xunit.TestContext.Current.CancellationToken,
-            new HashSet<string>(StringComparer.Ordinal) { "m1", "m3" });
+            "tr-1", from, to,
+            skipUnreadableDateIds: new HashSet<string>(StringComparer.Ordinal) { "m1", "m3" });
 
         movements.Select(m => m.Id).Should().Equal("m2");
         logger.Entries.Should().Contain(e =>
@@ -281,7 +271,7 @@ public class HoldedClientTreasuryTests
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_LineWithNoStatus_IsPermanent_NotAssumedPending()
+    public async Task ListBankMovementsAsync_LineWithoutStatus_IsPermanent()
     {
         // "pending" is the one status the SEPA sweep reads as bookable, so a manufactured one could
         // book a transfer against a line Holded has already settled. Absent means unreadable.
@@ -292,15 +282,14 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var act = async () => await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         (await act.Should().ThrowAsync<HoldedPermanentException>())
             .WithMessage("*status*");
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_LineWithBlankId_IsPermanent_NotBookedAgainst()
+    public async Task ListBankMovementsAsync_BlankLineId_IsPermanent()
     {
         // A blank id would still pass a null check, persist as HoldedBankMovementId, and send the
         // sweep's reconcile call to an invalid URL — same bug class as an absent status.
@@ -311,8 +300,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var act = async () => await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         (await act.Should().ThrowAsync<HoldedPermanentException>())
             .WithMessage("*id*");
@@ -321,7 +309,7 @@ public class HoldedClientTreasuryTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task ListBankMovementsAsync_RejectsNullRowsRatherThanReturningAnIncompleteFeed(bool mixed)
+    public async Task ListBankMovementsAsync_NullRow_IsRejected(bool mixed)
     {
         var rows = mixed
             ? $$"""{{Line("m1", "-10.00", "pending", booking: "2026-08-18T00:00:00+00:00")}},null"""
@@ -330,14 +318,13 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var read = async () => await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         await read.Should().ThrowAsync<HoldedApiException>();
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_MalformedSuccessBody_IsAHoldedException_NotRawJson()
+    public async Task ListBankMovementsAsync_MalformedBody_IsHoldedException()
     {
         // The paged walk parses the envelope before any caller's try block. Unnormalized, the
         // JsonException escapes the client and /Finance/Sepa fails the request instead of showing
@@ -345,22 +332,20 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, """{"items":[{"id":""")));
 
         var act = async () => await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         await act.Should().ThrowAsync<HoldedApiException>();
     }
 
     [HumansFact]
-    public async Task ListBankMovementsAsync_EnvelopeFieldOfTheWrongType_IsAHoldedException()
+    public async Task ListBankMovementsAsync_WrongTypeEnvelopeField_IsHoldedException()
     {
         // Same gap, reached through has_more rather than the parser itself.
         var json = """{"items":[],"cursor":null,"has_more":"yes"}""";
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.OK, json)));
 
         var act = async () => await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         await act.Should().ThrowAsync<HoldedApiException>();
     }
@@ -389,8 +374,7 @@ public class HoldedClientTreasuryTests
 
         var client = Make(handler);
         var movements = await client.ListBankMovementsAsync(
-            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31),
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", new LocalDate(2026, 8, 1), new LocalDate(2026, 8, 31));
 
         movements.Should().HaveCount(2);
         callCount.Should().Be(2);
@@ -417,8 +401,7 @@ public class HoldedClientTreasuryTests
             [
                 new HoldedReconcileDocumentRef("pay-1", HoldedReconcileDocumentType.Payment),
                 new HoldedReconcileDocumentRef("pay-2", HoldedReconcileDocumentType.Payment),
-            ],
-            Xunit.TestContext.Current.CancellationToken);
+            ]);
 
         capturedPath.Should().Be("/api/v2/treasury/accounts/tr-1/bank-movements/m1/reconcile");
         capturedMethod.Should().Be("POST");
@@ -432,8 +415,7 @@ public class HoldedClientTreasuryTests
         var client = Make(new StubHandler(_ => Respond(HttpStatusCode.BadRequest, "{}")));
 
         var act = async () => await client.ReconcileBankMovementAsync(
-            "tr-1", "m1", [new HoldedReconcileDocumentRef("pay-1", HoldedReconcileDocumentType.Payment)],
-            Xunit.TestContext.Current.CancellationToken);
+            "tr-1", "m1", [new HoldedReconcileDocumentRef("pay-1", HoldedReconcileDocumentType.Payment)]);
 
         await act.Should().ThrowAsync<HoldedPermanentException>();
     }

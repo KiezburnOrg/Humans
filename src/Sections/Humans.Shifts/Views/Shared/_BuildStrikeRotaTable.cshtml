@@ -53,8 +53,8 @@ else
         @foreach (var tagId in Model.FilterTagIds) { <input type="hidden" name="tags" value="@tagId" /> }
         @if (!string.IsNullOrEmpty(Model.Sort)) { <input type="hidden" name="sort" value="@Model.Sort" /> }
         <div class="col-auto">
-            <label class="form-label form-label-sm">@Localizer["Shifts_Start"]</label>
-            <select name="startDayOffset" class="form-select form-select-sm">
+            <label for="rangeStart-@rotaGroup.Rota.Id" class="form-label form-label-sm">@Localizer["Shifts_Start"]</label>
+            <select id="rangeStart-@rotaGroup.Rota.Id" name="startDayOffset" class="form-select form-select-sm">
                 @foreach (var s in availableShifts)
                 {
                     <option value="@s.Shift.DayOffset"
@@ -66,8 +66,8 @@ else
             </select>
         </div>
         <div class="col-auto">
-            <label class="form-label form-label-sm">@Localizer["Shifts_End"]</label>
-            <select name="endDayOffset" class="form-select form-select-sm">
+            <label for="rangeEnd-@rotaGroup.Rota.Id" class="form-label form-label-sm">@Localizer["Shifts_End"]</label>
+            <select id="rangeEnd-@rotaGroup.Rota.Id" name="endDayOffset" class="form-select form-select-sm">
                 @foreach (var s in availableShifts)
                 {
                     <option value="@s.Shift.DayOffset"
@@ -312,20 +312,20 @@ else if (allDayShifts.All(s => s.RemainingSlots <= 0) && allDayShifts.Any(s => s
                     var userSignedUpDays = range.Count(x => Model.UserSignupShiftIds.Contains(x.Shift.Id));
                     var rangeStart = es.GateOpeningDate.PlusDays(range.First().Shift.DayOffset);
                     var rangeEnd = es.GateOpeningDate.PlusDays(range.Last().Shift.DayOffset);
-                    <tr class="@(allRangeFull ? "table-secondary" : "") shift-range-header" role="button" data-range="@rangeKey" style="cursor: pointer;" data-blocks>
+                    <tr class="@(allRangeFull ? "table-secondary" : "") shift-range-header" role="button" data-range="@rangeKey" data-blocks>
                         <td data-block="name">
                             <i class="fa-solid fa-chevron-right fa-xs me-1 range-icon"></i>
                             @rangeStart.ToWeekdayDayMonth()–@rangeEnd.ToWeekdayDayMonth()
                             <small class="text-muted">(@range.Count @Localizer["Shifts_Days"])</small>
                         </td>
-                        <td style="min-width: 120px;" data-block="fill">
+                        <td data-block="fill">
                             @{
                                 var rangeFillPercent = totalMax > 0 ? (int)Math.Round(100.0 * totalConfirmed / totalMax) : 0;
                                 var rangeFillColor = rangeFillPercent >= 80 ? "bg-success" : rangeFillPercent >= 40 ? "bg-warning" : "bg-danger";
                             }
                             <div class="d-flex align-items-center gap-2">
-                                <div class="progress flex-grow-1" style="height: 6px;">
-                                    <div class="progress-bar @rangeFillColor" role="progressbar" style="width: @rangeFillPercent%;" aria-valuenow="@totalConfirmed" aria-valuemin="0" aria-valuemax="@totalMax"></div>
+                                <div class="progress progress-mini">
+                                    <div class="progress-bar @rangeFillColor" aria-hidden="true" style="width: @rangeFillPercent%;"></div>
                                 </div>
                                 <span class="shift-fill-count text-nowrap @(anyUnderstaffed ? "text-danger" : "")">@totalConfirmed/@totalMax</span>
                             </div>
@@ -356,14 +356,14 @@ else if (allDayShifts.All(s => s.RemainingSlots <= 0) && allDayShifts.Any(s => s
                         var understaffed = item.ConfirmedCount < item.Shift.MinVolunteers;
                         <tr class="d-none range-detail-@rangeKey @(isFull ? "table-secondary" : "")" data-blocks>
                             <td class="ps-4" data-block="name">@es.GateOpeningDate.PlusDays(item.Shift.DayOffset).ToWeekdayDayMonth()</td>
-                            <td style="min-width: 120px;" data-block="fill">
+                            <td data-block="fill">
                                 @{
                                     var dayFillPercent = item.Shift.MaxVolunteers > 0 ? (int)Math.Round(100.0 * item.ConfirmedCount / item.Shift.MaxVolunteers) : 0;
                                     var dayFillColor = dayFillPercent >= 80 ? "bg-success" : dayFillPercent >= 40 ? "bg-warning" : "bg-danger";
                                 }
                                 <div class="d-flex align-items-center gap-2">
-                                    <div class="progress flex-grow-1" style="height: 6px;">
-                                        <div class="progress-bar @dayFillColor" role="progressbar" style="width: @dayFillPercent%;" aria-valuenow="@item.ConfirmedCount" aria-valuemin="0" aria-valuemax="@item.Shift.MaxVolunteers"></div>
+                                    <div class="progress progress-mini">
+                                        <div class="progress-bar @dayFillColor" aria-hidden="true" style="width: @dayFillPercent%;"></div>
                                     </div>
                                     <span class="shift-fill-count text-nowrap @(understaffed ? "text-danger" : "")">@item.ConfirmedCount/@item.Shift.MaxVolunteers</span>
                                 </div>
@@ -388,8 +388,7 @@ else if (allDayShifts.All(s => s.RemainingSlots <= 0) && allDayShifts.Any(s => s
                                     <div class="d-flex flex-wrap gap-1">
                                         @foreach (var signup in item.Signups)
                                         {
-                                            <span title="@signup.DisplayName@(signup.Status == SignupStatus.Pending ? $" {Localizer["Shifts_Pending"]}" : "")"
-                                                  style="@(signup.Status == SignupStatus.Pending ? "border: 1px dashed var(--h-muted-text); border-radius: 50%;" : "")"><vc:human user-id="@signup.UserId" layout="Avatar" size="26" css-class="@(signup.Status == SignupStatus.Pending ? "opacity-50" : "")" /></span>
+                                            <span title="@signup.DisplayName@(signup.Status == SignupStatus.Pending ? $" {Localizer["Shifts_Pending"]}" : "")"><vc:human user-id="@signup.UserId" layout="Avatar" size="26" css-class="@(signup.Status == SignupStatus.Pending ? "avatar-pending" : "")" /></span>
                                         }
                                     </div>
                                 </td>
@@ -416,14 +415,14 @@ else if (allDayShifts.All(s => s.RemainingSlots <= 0) && allDayShifts.Any(s => s
                     var understaffed = item.ConfirmedCount < item.Shift.MinVolunteers;
                     <tr class="@(isFull ? "table-secondary" : "")" data-blocks>
                         <td data-block="name">@es.GateOpeningDate.PlusDays(item.Shift.DayOffset).ToWeekdayDayMonth()</td>
-                        <td style="min-width: 120px;" data-block="fill">
+                        <td data-block="fill">
                             @{
                                 var singleFillPercent = item.Shift.MaxVolunteers > 0 ? (int)Math.Round(100.0 * item.ConfirmedCount / item.Shift.MaxVolunteers) : 0;
                                 var singleFillColor = singleFillPercent >= 80 ? "bg-success" : singleFillPercent >= 40 ? "bg-warning" : "bg-danger";
                             }
                             <div class="d-flex align-items-center gap-2">
-                                <div class="progress flex-grow-1" style="height: 6px;">
-                                    <div class="progress-bar @singleFillColor" role="progressbar" style="width: @singleFillPercent%;" aria-valuenow="@item.ConfirmedCount" aria-valuemin="0" aria-valuemax="@item.Shift.MaxVolunteers"></div>
+                                <div class="progress progress-mini">
+                                    <div class="progress-bar @singleFillColor" aria-hidden="true" style="width: @singleFillPercent%;"></div>
                                 </div>
                                 <span class="shift-fill-count text-nowrap @(understaffed ? "text-danger" : "")">@item.ConfirmedCount/@item.Shift.MaxVolunteers</span>
                             </div>
@@ -448,8 +447,7 @@ else if (allDayShifts.All(s => s.RemainingSlots <= 0) && allDayShifts.Any(s => s
                                 <div class="d-flex flex-wrap gap-1">
                                     @foreach (var signup in item.Signups)
                                     {
-                                        <span title="@signup.DisplayName@(signup.Status == SignupStatus.Pending ? $" {Localizer["Shifts_Pending"]}" : "")"
-                                              style="@(signup.Status == SignupStatus.Pending ? "border: 1px dashed var(--h-muted-text); border-radius: 50%;" : "")"><vc:human user-id="@signup.UserId" layout="Avatar" size="26" css-class="@(signup.Status == SignupStatus.Pending ? "opacity-50" : "")" /></span>
+                                        <span title="@signup.DisplayName@(signup.Status == SignupStatus.Pending ? $" {Localizer["Shifts_Pending"]}" : "")"><vc:human user-id="@signup.UserId" layout="Avatar" size="26" css-class="@(signup.Status == SignupStatus.Pending ? "avatar-pending" : "")" /></span>
                                     }
                                 </div>
                             </td>

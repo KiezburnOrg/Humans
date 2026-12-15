@@ -1,3 +1,4 @@
+using Humans.Base.Interfaces;
 using Humans.Base.Enums;
 using Humans.Base.Extensions;
 using Humans.Gdpr.Contracts;
@@ -8,7 +9,7 @@ using NodaTime;
 
 namespace Humans.Google.Services;
 
-/// <summary>Write and read sides of <c>google_sync_log_entries</c>; one class, three interfaces.</summary>
+/// <summary>Write and read sides of <c>google_sync_log_entries</c>, its GDPR paths and its retention cleanup.</summary>
 internal sealed class GoogleSyncLogService(
     IGoogleSyncLogRepository repo,
     ITeamResourceManagement teamResourceService,
@@ -16,7 +17,7 @@ internal sealed class GoogleSyncLogService(
     IServiceProvider serviceProvider,
     IClock clock,
     ILogger<GoogleSyncLogService> logger)
-    : IGoogleSyncLogService, IGoogleSyncLogViewer, IUserDataContributor
+    : IGoogleSyncLogService, IGoogleSyncLogViewer, IUserDataContributor, IRetentionPeriodContributor
 {
     internal const string GoogleSyncLog = "GoogleSyncLog";
     private const int MaxRecentRows = 500;
@@ -44,8 +45,8 @@ internal sealed class GoogleSyncLogService(
             Role = role,
             Source = source,
             Success = success,
-            ErrorMessage = errorMessage is null ? null : StoredGoogleText.Bound(errorMessage, 4000),
-            Description = StoredGoogleText.Bound($"{jobName}: {description}", 4000),
+            ErrorMessage = errorMessage?.Truncate(4000),
+            Description = $"{jobName}: {description}".Truncate(4000),
             JobName = jobName,
             OccurredAt = clock.GetCurrentInstant()
         };
@@ -147,10 +148,8 @@ internal sealed class GoogleSyncLogService(
             // closes a constructor cycle back onto this class.
             var googleAdminService = serviceProvider.GetRequiredService<IGoogleAdminService>();
 
-            // actorUserId = the human being erased: the deletion job acts on their request.
-            // omitEmailFromAudit: the audit log survives erasure, so it must not name them.
-            var result = await googleAdminService.SuspendAccountAsync(
-                workspaceEmail, userId, omitEmailFromAudit: true, ct);
+            // Audited to the human being erased: the deletion job acts on their request.
+            var result = await googleAdminService.SuspendForErasureAsync(workspaceEmail, userId, ct);
             if (!result.Success)
             {
                 logger.LogError(
@@ -169,6 +168,11 @@ internal sealed class GoogleSyncLogService(
         // fanning out would resolve a tombstone forward and purge the living survivor's trail.
         await repo.DeleteByUserIdsAsync([userId], ct);
     }
+
+    public string Label => "Google sync log entries";
+
+    public Task<int> DeleteOlderThanAsync(Instant cutoff, CancellationToken ct = default) =>
+        repo.DeleteBeforeAsync(cutoff, ct);
 
     /// <summary>
     /// Every id the human behind <paramref name="userId"/> has held, from the resolved

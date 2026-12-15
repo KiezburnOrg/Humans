@@ -17,14 +17,13 @@ internal sealed class MemberTermStatusViewComponent(
 {
     public async Task<IViewComponentResult> InvokeAsync()
     {
-        var ct = HttpContext.RequestAborted;
         if (UserClaimsPrincipal.GetUserId() is not { } userId)
         {
             return Content(string.Empty);
         }
 
-        var tier = await membershipTiers.GetMembershipTierAsync(userId, ct);
-        var isVolunteerMember = (await teamService.GetTeamAsync(SystemTeamIds.Volunteers, ct))
+        var tier = await membershipTiers.GetMembershipTierAsync(userId);
+        var isVolunteerMember = (await teamService.GetTeamAsync(SystemTeamIds.Volunteers))
             is { IsActive: true } volunteers && volunteers.Members.Any(m => m.UserId == userId);
 
         if (!isVolunteerMember || tier == MembershipTier.Volunteer)
@@ -32,13 +31,13 @@ internal sealed class MemberTermStatusViewComponent(
             return Content(string.Empty);
         }
 
-        var applications = await applicationService.GetUserApplicationsAsync(userId, ct);
+        var applications = await applicationService.GetUserApplicationsAsync(userId);
         var (expiresAt, expiresSoon, expired, hasPendingApplication) = TermExpiryCalculator.ComputeTermState(
             applications, tier, clock.GetCurrentInstant().InUtc().Date);
 
         return View(new MemberTermStatusViewModel(
             tier,
-            expiresAt?.AtMidnight().InUtc().ToDateTimeUtc(),
+            expiresAt,
             expiresSoon,
             expired,
             hasPendingApplication));
@@ -49,7 +48,7 @@ internal sealed class MemberTermStatusViewComponent(
 
 internal sealed record MemberTermStatusViewModel(
     MembershipTier MembershipTier,
-    DateTime? TermExpiresAt,
+    LocalDate? TermExpiresAt,
     bool TermExpiresSoon,
     bool TermExpired,
     bool HasPendingApplication);

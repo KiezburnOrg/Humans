@@ -1,5 +1,4 @@
 using AwesomeAssertions;
-using Humans.Base;
 using Humans.Base.Configuration;
 using Humans.Base.Data;
 using Humans.Base.Interfaces;
@@ -11,14 +10,9 @@ using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
-using Microsoft.Extensions.Localization;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using NSubstitute;
 using Serilog.Events;
 using Serilog.Parsing;
-using TestContext = Xunit.TestContext;
 
 namespace Humans.Debug.Tests;
 
@@ -28,6 +22,7 @@ namespace Humans.Debug.Tests;
 /// </summary>
 public class DebugControllerTests
 {
+    private readonly ICacheStatsProvider _cache = Substitute.For<ICacheStatsProvider>();
     private readonly IClientStatsTracker _clientStats = Substitute.For<IClientStatsTracker>();
     private readonly IAdminDatabaseDiagnosticsService _diagnostics = Substitute.For<IAdminDatabaseDiagnosticsService>();
     private readonly CapturingLogger<DebugController> _logger = new();
@@ -42,7 +37,7 @@ public class DebugControllerTests
     }
 
     [HumansFact]
-    public void Configuration_masks_sensitive_values_to_a_four_char_prefix()
+    public void Configuration_SensitiveValue_IsMasked()
     {
         _configuration.Register(Entry("Email:Password", isSensitive: true, value: "abcdefgh"));
         _configuration.Register(Entry("Email:Pin", isSensitive: true, value: "abcd"));
@@ -50,9 +45,9 @@ public class DebugControllerTests
         _configuration.Register(Entry("Email:Unset", isSensitive: true, value: null));
 
         var model = BuildSut().Configuration().Should().BeOfType<ViewResult>()
-            .Which.Model.Should().BeOfType<AdminConfigurationViewModel>().Subject;
+            .Which.Model.Should().BeAssignableTo<IReadOnlyList<ConfigurationItemViewModel>>().Subject;
 
-        model.Items.Select(i => (i.Key, i.DisplayValue)).Should().BeEquivalentTo(
+        model.Select(i => (i.Key, i.DisplayValue)).Should().BeEquivalentTo(
         [
             ("Email:Password", "abcd******"),
             ("Email:Pin", "******"),
@@ -62,7 +57,7 @@ public class DebugControllerTests
     }
 
     [HumansFact]
-    public void HttpErrors_clamps_count_into_one_to_one_thousand()
+    public void HttpErrors_CountOutOfRange_IsClamped()
     {
         var sut = BuildSut();
 
@@ -74,7 +69,7 @@ public class DebugControllerTests
     }
 
     [HumansFact]
-    public void Logs_clamps_count_into_one_to_one_thousand()
+    public void Logs_CountOutOfRange_IsClamped()
     {
         for (var i = 0; i < 3; i++)
             _logSink.Emit(new LogEvent(DateTimeOffset.UtcNow.AddSeconds(i), LogEventLevel.Warning, null,
@@ -92,34 +87,20 @@ public class DebugControllerTests
     }
 
     [HumansFact]
-    public async Task ClearHangfireLocks_logs_at_warning_and_returns_to_maintenance()
+    public void CacheStats_AfterReset_ShowsLiveEntries()
     {
-        _diagnostics.ClearHangfireLocksAsync(Arg.Any<CancellationToken>()).Returns(3);
+        _cache.GetSnapshot().Returns(Array.Empty<CacheStatEntry>());
+        _cache.GetActiveEntryCounts().Returns(new Dictionary<string, int>(StringComparer.Ordinal) { ["Guide"] = 2 });
+        _cache.TotalActiveEntries.Returns(2);
 
-        var result = await BuildSut().ClearHangfireLocks(TestContext.Current.CancellationToken);
+        var model = BuildSut().CacheStats().Should().BeOfType<ViewResult>()
+            .Which.Model.Should().BeOfType<CacheStatsViewModel>().Subject;
 
-        result.Should().BeOfType<RedirectToActionResult>()
-            .Which.ActionName.Should().Be(nameof(DebugController.Maintenance));
-        _logger.Entries.Should().ContainSingle()
-            .Which.Level.Should().Be(LogLevel.Warning, because: "the clear must reach production logs");
-    }
-
-    [HumansFact]
-    public void Translations_renders_one_gallery_per_catalogued_resource_set()
-    {
-        _sectionCatalog.Sections.Returns(
-        [
-            new SectionInfo("Shifts", IsActive: true) { ResourceType = typeof(Shifts.ShiftsResource) },
-            new SectionInfo("Debug", IsActive: true),
-        ]);
-        var factory = new ResourceManagerStringLocalizerFactory(
-            Options.Create(new LocalizationOptions()), NullLoggerFactory.Instance);
-
-        var model = BuildSut().Translations(new StringLocalizer<SharedResource>(factory), factory)
-            .Should().BeOfType<ViewResult>()
-            .Which.Model.Should().BeOfType<TranslationsPageViewModel>().Subject;
-
-        model.Sets.Select(s => s.Name).Should().Equal(TranslationsPageModelBuilder.SharedName, "Shifts");
+        var row = model.Entries.Should().ContainSingle().Which;
+        row.KeyType.Should().Be("Guide");
+        row.ActiveEntries.Should().Be(2);
+        row.Hits.Should().Be(0);
+        row.Misses.Should().Be(0);
     }
 
     private DebugController BuildSut()
@@ -131,7 +112,7 @@ public class DebugControllerTests
             _logger,
             _configuration,
             new QueryStatistics(),
-            Substitute.For<ICacheStatsProvider>(),
+            _cache,
             [],
             _diagnostics,
             _sectionCatalog,

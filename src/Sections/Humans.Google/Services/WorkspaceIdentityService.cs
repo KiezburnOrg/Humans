@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Google.Contracts;
 using Humans.Google.Domain;
@@ -14,7 +14,8 @@ internal sealed class WorkspaceIdentityService(
     IWorkspaceIdentityRepository repo,
     IUserService users,
     IAuditLogService audit,
-    IClock clock) : IWorkspaceIdentityManagement, IUserDataContributor, IUserMerge, IUserEmailRemovalListener
+    IClock clock,
+    GoogleCaller caller) : IWorkspaceIdentityManagement, IUserDataContributor, IUserMerge, IUserEmailRemovalListener
 {
     internal const string WorkspaceIdentitySlice = "WorkspaceIdentity";
     internal const string NobodiesTeamSuffix = "@nobodies.team";
@@ -40,6 +41,9 @@ internal sealed class WorkspaceIdentityService(
         }
         return result;
     }
+
+    public async Task<WorkspaceIdentityRefusal?> SetAsync(Guid userId, string email, CancellationToken ct = default) =>
+        await SetAsync(userId, email, await caller.RequireSelfOrUsersAdminAsync(userId, ct), ct);
 
     public async Task<WorkspaceIdentityRefusal?> SetAsync(Guid userId, string email, Guid actorUserId, CancellationToken ct = default)
     {
@@ -69,7 +73,7 @@ internal sealed class WorkspaceIdentityService(
                 ? $"Set Google identity to {target.Email}"
                 : $"Set Google identity to {target.Email} (was {previous})",
             actorUserId,
-            relatedEntityId: target.Id, relatedEntityType: AuditSubjectTypes.UserEmail);
+            targetId: target.Id, targetType: AuditSubjectTypes.UserEmail);
         return null;
     }
 

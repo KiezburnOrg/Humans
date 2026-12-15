@@ -1,4 +1,3 @@
-using Humans.Testing;
 using System.Globalization;
 using Humans.Base.Extensions;
 using Microsoft.AspNetCore.Builder;
@@ -116,7 +115,7 @@ public sealed class ConsentControllerTests
     }
 
     [HumansFact]
-    public async Task Submit_RecordedButOnboardingReportFails_ShowsThankYouNotError()
+    public async Task Submit_OnboardingReportFails_ShowsThankYou()
     {
         var userId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
@@ -135,7 +134,7 @@ public sealed class ConsentControllerTests
     }
 
     [HumansFact]
-    public async Task Submit_WithLocalReturnUrl_ReportsSignatureAndReturnsThere()
+    public async Task Submit_LocalReturnUrl_ReturnsThere()
     {
         // The onboarding widget's signing step posts here and must land back on its dispatcher.
         var userId = Guid.NewGuid();
@@ -159,7 +158,7 @@ public sealed class ConsentControllerTests
     }
 
     [HumansFact]
-    public async Task Submit_AlreadyConsented_WithLocalReturnUrl_ReturnsThereWithInfo()
+    public async Task Submit_AlreadyConsentedLocalReturnUrl_ReturnsThere()
     {
         var userId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
@@ -182,7 +181,7 @@ public sealed class ConsentControllerTests
     }
 
     [HumansFact]
-    public async Task Submit_WithForeignReturnUrl_IgnoresItAndReturnsToConsentIndex()
+    public async Task Submit_ForeignReturnUrl_ReturnsToConsentIndex()
     {
         var userId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
@@ -224,7 +223,7 @@ public sealed class ConsentControllerTests
         profile: profile);
 
     [HumansFact]
-    public async Task Index_RendersPendingRowsFirstUtcDatesAndTenHistoryItems()
+    public async Task Index_PendingRows_RenderFirst()
     {
         var userId = Guid.NewGuid();
         _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())
@@ -239,23 +238,23 @@ public sealed class ConsentControllerTests
                 new("A-pending-team", [Document("0-signed-document", true),
                     Document("Zulu-pending-document", false), Document("Alpha-pending-document", false)])
             ], Enumerable.Range(0, 11).Select(i => new ConsentDashboardHistoryItem(
-                Guid.NewGuid(), $"History{i:D2}", "v1", stamp)).ToList()));
+                Guid.NewGuid(), string.Create(CultureInfo.InvariantCulture, $"History{i:D2}"), "v1", stamp)).ToList()));
 
         var result = Assert.IsType<ViewResult>(await BuildSut(userId).Index());
-        var html = await RenderIndexAsync(Assert.IsType<ConsentIndexViewModel>(result.Model));
+        var html = await RenderIndexAsync(Assert.IsType<ConsentDashboard>(result.Model));
 
         Assert.True(html.IndexOf("A-pending-team", StringComparison.Ordinal) < html.IndexOf("B-pending-team", StringComparison.Ordinal));
         Assert.True(html.IndexOf("B-pending-team", StringComparison.Ordinal) < html.IndexOf("Z-complete-team", StringComparison.Ordinal));
         Assert.True(html.IndexOf("Alpha-pending-document", StringComparison.Ordinal) < html.IndexOf("Zulu-pending-document", StringComparison.Ordinal));
         Assert.True(html.IndexOf("Zulu-pending-document", StringComparison.Ordinal) < html.IndexOf("0-signed-document", StringComparison.Ordinal));
-        Assert.Contains("Jan 31, 2026", html);
-        Assert.Contains("Jan 31, 2026 23:30", html);
-        Assert.DoesNotContain("Feb 1, 2026", html);
-        Assert.Contains("History09", html);
-        Assert.DoesNotContain("History10", html);
+        Assert.Contains("Jan 31, 2026", html, StringComparison.Ordinal);
+        Assert.Contains("Jan 31, 2026 23:30", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Feb 1, 2026", html, StringComparison.Ordinal);
+        Assert.Contains("History09", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("History10", html, StringComparison.Ordinal);
     }
 
-    private static async Task<string> RenderIndexAsync(ConsentIndexViewModel model)
+    private static async Task<string> RenderIndexAsync(ConsentDashboard model)
     {
         using var culture = new CultureScope("en");
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -289,61 +288,8 @@ public sealed class ConsentControllerTests
         return writer.ToString();
     }
 
-    [HumansTheory]
-    [InlineData("IndexViewer")]
-    [InlineData("IndexDashboard")]
-    [InlineData("ReviewViewer")]
-    [InlineData("ReviewDetail")]
-    [InlineData("SubmitViewer")]
-    [InlineData("SubmitDetail")]
-    public async Task ConsentPages_StopLoadingAfterRequestCancellation(string boundary)
-    {
-        using var request = new CancellationTokenSource();
-        var userId = Guid.NewGuid();
-        var ctrl = BuildSut(userId);
-        _http.RequestAborted = request.Token;
-        var abandon = false;
-        var reads = 0;
-        async ValueTask<UserInfo?> ReadUserAsync(CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            reads++;
-            if (abandon && reads == 1 && (string.Equals(boundary, "IndexDashboard", StringComparison.Ordinal)
-                    || string.Equals(boundary, "ReviewDetail", StringComparison.Ordinal)
-                    || string.Equals(boundary, "SubmitDetail", StringComparison.Ordinal)))
-                await request.CancelAsync();
-            return WrapInUserInfo(userId, ActiveProfile());
-        }
-        _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())
-            .Returns(call => ReadUserAsync(call.Arg<CancellationToken>()));
-        _consentService.GetConsentDashboardAsync(userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ConsentDashboard([], []);
-        });
-        _consentService.GetConsentReviewDetailAsync(Arg.Any<Guid>(), userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return (ConsentReviewDetail?)null;
-        });
-        var index = boundary.StartsWith("Index", StringComparison.Ordinal);
-        Func<Task<IActionResult>> load = index ? ctrl.Index
-            : boundary.StartsWith("Submit", StringComparison.Ordinal)
-                ? () => ctrl.Submit(new ConsentSubmitModel { DocumentVersionId = Guid.NewGuid(), ExplicitConsent = false })
-                : () => ctrl.Review(Guid.NewGuid());
-        if (index) Assert.IsType<ViewResult>(await load());
-        else Assert.IsType<NotFoundResult>(await load());
-        reads = 0;
-        abandon = true;
-        if (boundary.EndsWith("Viewer", StringComparison.Ordinal))
-            await request.CancelAsync();
-        await Assert.ThrowsAsync<OperationCanceledException>(load);
-        await _consentService.DidNotReceiveWithAnyArgs().SubmitConsentAsync(default, default, default, default!, default!);
-        await _onboardingService.DidNotReceiveWithAnyArgs().ConsentSignedAsync(default);
-    }
-
     [HumansFact]
-    public async Task Review_Get_StubProfile_RedirectsToProfileEdit()
+    public async Task ReviewGet_StubProfile_RedirectsToProfileEdit()
     {
         var userId = Guid.NewGuid();
         _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())
@@ -360,7 +306,7 @@ public sealed class ConsentControllerTests
     }
 
     [HumansFact]
-    public async Task Submit_Post_ServiceRefusesStubProfile_RedirectsToProfileEdit()
+    public async Task Submit_ServiceRefusesStubProfile_RedirectsToProfileEdit()
     {
         var userId = Guid.NewGuid();
         var versionId = Guid.NewGuid();
@@ -384,7 +330,7 @@ public sealed class ConsentControllerTests
     }
 
     [HumansFact]
-    public async Task Review_Get_ActiveProfile_DoesNotRedirect()
+    public async Task ReviewGet_ActiveProfile_DoesNotRedirect()
     {
         var userId = Guid.NewGuid();
         _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())

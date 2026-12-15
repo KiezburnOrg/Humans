@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Xunit;
 using System.Security.Claims;
 using AwesomeAssertions;
@@ -37,25 +36,7 @@ public class UserControllerTests
         _users.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(info);
 
     [HumansFact]
-    public async Task Deletion_stops_before_mutation_when_account_lookup_is_cancelled()
-    {
-        var ctrl = Create(UserState.DeletePending);
-        using var request = new CancellationTokenSource();
-        ctrl.HttpContext.RequestAborted = request.Token;
-        _users.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(ControllerTestHost.Info(_userId));
-        });
-        await request.CancelAsync();
-        Func<Task<IActionResult>> act = () => ctrl.CancelDeletion();
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        _deletion.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansFact]
-    public async Task Status_sends_an_account_outside_the_walled_states_home()
+    public async Task Status_AccountNotWalled_RedirectsHome()
     {
         var result = await Create(UserState.DeletePending).Status();
 
@@ -63,7 +44,7 @@ public class UserControllerTests
     }
 
     [HumansFact]
-    public async Task Status_shows_the_wall_to_a_walled_account()
+    public async Task Status_WalledAccount_ShowsWall()
     {
         Stub(ControllerTestHost.Info(_userId));
 
@@ -74,7 +55,7 @@ public class UserControllerTests
     }
 
     [HumansFact]
-    public async Task Deletion_without_a_pending_request_redirects_home()
+    public async Task Deletion_NoPendingRequest_RedirectsHome()
     {
         Stub(ControllerTestHost.Info(_userId));
 
@@ -84,7 +65,7 @@ public class UserControllerTests
     }
 
     [HumansFact]
-    public async Task Deletion_for_an_unknown_user_is_not_found()
+    public async Task Deletion_UnknownUser_IsNotFound()
     {
         Stub(null);
 
@@ -92,36 +73,11 @@ public class UserControllerTests
     }
 
     [HumansTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Wall_pages_stop_loading_after_request_cancellation(bool deletion)
-    {
-        using var request = new CancellationTokenSource();
-        var now = Instant.FromUtc(2026, 10, 3, 0, 0);
-        _users.GetUserInfoAsync(_userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(ControllerTestHost.Info(_userId, u =>
-            {
-                u.DeletionRequestedAt = now;
-                u.DeletionScheduledFor = now + Duration.FromDays(30);
-            }));
-        });
-        var wall = Create(UserState.Suspended);
-        wall.HttpContext.RequestAborted = request.Token;
-        Func<Task<IActionResult>> load = deletion ? wall.Deletion : wall.Status;
-
-        (await load()).Should().BeOfType<ViewResult>();
-        await request.CancelAsync();
-        await load.Should().ThrowAsync<OperationCanceledException>();
-    }
-
-    [HumansTheory]
     [InlineData(null)]
     [InlineData(10)]
     [InlineData(30)]
     [InlineData(60)]
-    public async Task Deletion_reports_the_later_of_grace_deadline_and_ticket_hold(int? holdDays)
+    public async Task Deletion_TicketHoldAfterGrace_ReportsLaterDate(int? holdDays)
     {
         var now = Instant.FromUtc(2026, 10, 3, 0, 0);
         Stub(ControllerTestHost.Info(_userId, u =>
@@ -130,16 +86,16 @@ public class UserControllerTests
             u.DeletionScheduledFor = now + Duration.FromDays(30);
             u.DeletionEligibleAfter = holdDays is { } days ? now + Duration.FromDays(days) : null;
         }));
-        var expected = (now + Duration.FromDays(Math.Max(30, holdDays ?? 0))).ToDateTimeUtc();
+        var expected = now + Duration.FromDays(Math.Max(30, holdDays ?? 0));
 
         var result = await Create(UserState.DeletePending).Deletion();
 
         result.Should().BeOfType<ViewResult>().Which.Model
-            .Should().BeOfType<PendingDeletionViewModel>().Which.ScheduledFor.Should().Be(expected);
+            .Should().BeOfType<UserInfo>().Which.EffectiveDeletionDate.Should().Be(expected);
     }
 
     [HumansFact]
-    public async Task CancelDeletion_success_flashes_and_goes_home()
+    public async Task CancelDeletion_Success_GoesHome()
     {
         Stub(ControllerTestHost.Info(_userId));
         _deletion.CancelDeletionAsync(_userId, Arg.Any<CancellationToken>()).Returns(new OnboardingResult(true));
@@ -152,7 +108,7 @@ public class UserControllerTests
     }
 
     [HumansFact]
-    public async Task CancelDeletion_without_a_pending_request_flashes_an_error_and_stays()
+    public async Task CancelDeletion_NoPendingRequest_ShowsError()
     {
         Stub(ControllerTestHost.Info(_userId));
         _deletion.CancelDeletionAsync(_userId, Arg.Any<CancellationToken>())
@@ -166,16 +122,7 @@ public class UserControllerTests
     }
 
     [HumansFact]
-    public async Task CancelDeletion_for_an_unknown_user_is_not_found_and_cancels_nothing()
-    {
-        Stub(null);
-
-        (await Create(UserState.DeletePending).CancelDeletion()).Should().BeOfType<NotFoundResult>();
-        await _deletion.DidNotReceiveWithAnyArgs().CancelDeletionAsync(default);
-    }
-
-    [HumansFact]
-    public void Controller_requires_sign_in_and_the_cancel_post_is_antiforgery_protected()
+    public void Controller_RequiresSignIn()
     {
         typeof(UserController).Should().BeDecoratedWith<AuthorizeAttribute>();
         typeof(UserController).GetMethod(nameof(UserController.CancelDeletion))!

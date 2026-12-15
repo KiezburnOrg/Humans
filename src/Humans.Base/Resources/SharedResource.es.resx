@@ -62,6 +62,7 @@
   <data name="Common_Filter" xml:space="preserve"><value>Filtrar</value></data>
   <data name="Common_FilterColumn" xml:space="preserve"><value>Filtrar {0}</value></data>
   <data name="Common_All" xml:space="preserve"><value>Todos</value></data>
+  <data name="Common_Details" xml:space="preserve"><value>Detalles</value></data>
   <data name="SectionHelp_Title" xml:space="preserve"><value>Ayuda de la sección</value></data>
   <data name="SectionHelp_Guide" xml:space="preserve"><value>Guía</value></data>
   <data name="SectionHelp_Glossary" xml:space="preserve"><value>Glosario</value></data>
@@ -192,7 +193,10 @@
     <value>No proporcionado</value>
   </data>
   <data name="Common_Error" xml:space="preserve">
-    <value>Algo salió mal. Por favor, inténtalo de nuevo más tarde.</value>
+    <value>Ha habido un error. Inténtalo de nuevo más tarde.</value>
+  </data>
+  <data name="Common_ActInPlaceUnknown" xml:space="preserve">
+    <value>No pudimos confirmar si funcionó, así que se ha recargado la página. Comprueba el estado actual.</value>
   </data>
   <data name="Common_Unknown" xml:space="preserve">
     <value>Desconocido</value>
@@ -442,11 +446,12 @@
   </data>
   <data name="Login_SetupFailed" xml:space="preserve"><value>No hemos podido terminar de configurar tu cuenta. Inténtalo de nuevo.</value></data>
   <data name="Login_SignInFailed" xml:space="preserve">
-    <value>Error de inicio de sesión. Por favor, inténtalo de nuevo.</value>
+    <value>No se pudo iniciar sesión. Inténtalo de nuevo.</value>
   </data>
   <data name="Login_Cancelled" xml:space="preserve"><value>El inicio de sesión se canceló en el proveedor de inicio de sesión.</value></data>
-  <data name="Login_CookieMissing" xml:space="preserve"><value>Error de inicio de sesión: tu navegador no devolvió su cookie de inicio de sesión al volver del proveedor de inicio de sesión. Por favor, inténtalo de nuevo.</value></data>
+  <data name="Login_CookieMissing" xml:space="preserve"><value>Tu navegador no devolvió la cookie de inicio de sesión. Vuelve a iniciar sesión.</value></data>
   <data name="Login_LockedOut" xml:space="preserve"><value>Esta cuenta está bloqueada. Contacta con un administrador si necesitas ayuda para iniciar sesión.</value></data>
+  <data name="Login_AddressErased" xml:space="preserve"><value>Esta dirección se eliminó de nuestro sistema. Contacta con la Junta si quieres volver.</value></data>
   <data name="AccessDenied_Title" xml:space="preserve">
     <value>Acceso denegado</value>
   </data>
@@ -457,7 +462,7 @@
     <value>Error</value>
   </data>
   <data name="Error_Oops" xml:space="preserve">
-    <value>¡Vaya!</value>
+    <value>La solicitud ha fallado</value>
   </data>
   <data name="Error_SomethingWentWrong" xml:space="preserve">
     <value>Algo salió mal</value>
@@ -466,7 +471,7 @@
     <value>Error {0} · Referencia {1}</value>
   </data>
   <data name="Error_TryAgainLater" xml:space="preserve">
-    <value>Se ha producido un error al procesar su solicitud. Por favor, inténtelo de nuevo más tarde.</value>
+    <value>No hemos podido procesar tu solicitud. Inténtalo de nuevo más tarde.</value>
   </data>
   <data name="Error404_Title" xml:space="preserve">
     <value>Página no encontrada</value>
@@ -667,7 +672,7 @@
     <value>miembro con voto</value>
   </data>
   <data name="Profile_Updated" xml:space="preserve">
-    <value>Perfil actualizado correctamente.</value>
+    <value>Perfil actualizado.</value>
   </data>
   <data name="ApplicationStatus_Submitted" xml:space="preserve">
     <value>Enviada</value>
@@ -680,21 +685,6 @@
   </data>
   <data name="ApplicationStatus_Withdrawn" xml:space="preserve">
     <value>Retirada</value>
-  </data>
-  <data name="Admin_ApplicationStats" xml:space="preserve">
-    <value>Estadísticas de solicitudes</value>
-  </data>
-  <data name="Admin_StatsTotal" xml:space="preserve">
-    <value>Total</value>
-  </data>
-  <data name="Admin_StatsApproved" xml:space="preserve">
-    <value>Aprobadas</value>
-  </data>
-  <data name="Admin_StatsRejected" xml:space="preserve">
-    <value>Rechazadas</value>
-  </data>
-  <data name="Admin_StatsPending" xml:space="preserve">
-    <value>Pendientes</value>
   </data>
   <data name="Teams_Title" xml:space="preserve">
     <value>Equipos</value>
@@ -711,17 +701,11 @@
   <data name="MyTeams_View" xml:space="preserve">
     <value>Ver</value>
   </data>
-  <data name="Admin_ProvideRejectionReason" xml:space="preserve">
-    <value>Por favor, indique un motivo para el rechazo.</value>
-  </data>
   <data name="Admin_MemberSuspended" xml:space="preserve">
     <value>El human ha sido suspendido.</value>
   </data>
   <data name="Admin_MemberUnsuspended" xml:space="preserve">
     <value>Se ha levantado la suspensión del human.</value>
-  </data>
-  <data name="Admin_VolunteerApproved" xml:space="preserve">
-    <value>El human ha sido aprobado.</value>
   </data>
   <data name="Admin_TeamCreated" xml:space="preserve">
     <value>Equipo “{0}” creado correctamente.</value>
@@ -751,75 +735,12 @@
     <value>Rol “{0}” finalizado para {1}.</value>
     <comment>{0} = role name, {1} = user display name</comment>
   </data>
-  <data name="Admin_GoogleSyncSuccess" xml:space="preserve">
-    <value>Recursos de Google sincronizados correctamente.</value>
-  </data>
-  <data name="Admin_GoogleSyncFailed" xml:space="preserve">
-    <value>La sincronización ha fallado. Consulte los registros para más detalles.</value>
-  </data>
-  <data name="Admin_TotalMembers" xml:space="preserve">
-    <value>Humans en total</value>
-  </data>
-  <data name="Admin_ActiveMembers" xml:space="preserve">
-    <value>Humans activos</value>
-  </data>
-  <data name="Admin_PendingVolunteers" xml:space="preserve">
-    <value>Voluntarios pendientes</value>
-  </data>
-  <data name="Admin_PendingApplications" xml:space="preserve">
-    <value>Solicitudes pendientes</value>
-  </data>
-  <data name="Admin_PendingConsents" xml:space="preserve">
-    <value>Acuerdos pendientes</value>
-  </data>
-  <data name="Admin_QuickActions" xml:space="preserve">
-    <value>Acciones rápidas</value>
-  </data>
-  <data name="Admin_ReviewPendingVolunteers" xml:space="preserve">
-    <value>Revisar voluntarios pendientes</value>
-  </data>
-  <data name="Admin_ReviewApplications" xml:space="preserve">
-    <value>Revisar solicitudes</value>
-  </data>
-  <data name="Admin_ManageMembers" xml:space="preserve">
-    <value>Gestionar Humans</value>
-  </data>
-  <data name="Admin_ManageTeams" xml:space="preserve">
-    <value>Gestionar equipos</value>
-  </data>
-  <data name="Admin_ManageRoles" xml:space="preserve">
-    <value>Gestionar roles</value>
-  </data>
-  <data name="Admin_GoogleSyncStatus" xml:space="preserve">
-    <value>Estado de sincronización con Google</value>
-  </data>
-  <data name="Admin_BackgroundJobs" xml:space="preserve">
-    <value>Tareas en segundo plano</value>
-  </data>
-  <data name="Admin_SystemHealth" xml:space="preserve">
-    <value>Estado del sistema</value>
-  </data>
-  <data name="Admin_DatabaseConnection" xml:space="preserve">
-    <value>Conexión a base de datos</value>
-  </data>
-  <data name="Admin_ViewHealthCheck" xml:space="preserve">
-    <value>Ver estado de salud</value>
-  </data>
-  <data name="Admin_RecentActivity" xml:space="preserve">
-    <value>Actividad reciente</value>
-  </data>
-  <data name="Admin_NoRecentActivity" xml:space="preserve">
-    <value>No se ha registrado actividad reciente.</value>
-  </data>
   <data name="Admin_TotalCount" xml:space="preserve">
     <value>{0} en total</value>
     <comment>{0} = count</comment>
   </data>
   <data name="Admin_SearchPlaceholder" xml:space="preserve">
     <value>Buscar por correo o nombre...</value>
-  </data>
-  <data name="Admin_Search" xml:space="preserve">
-    <value>Buscar</value>
   </data>
   <data name="Admin_Clear" xml:space="preserve">
     <value>Limpiar</value>
@@ -835,9 +756,6 @@
   </data>
   <data name="Admin_Never" xml:space="preserve">
     <value>Nunca</value>
-  </data>
-  <data name="Admin_NoProfile" xml:space="preserve">
-    <value>Sin perfil</value>
   </data>
   <data name="AdminHuman_Approved" xml:space="preserve">
     <value>Aprobado</value>
@@ -898,7 +816,7 @@
     <comment>{0} = formatted date</comment>
   </data>
   <data name="Dashboard_TermExpiresSoon" xml:space="preserve">
-    <value>Tu mandato expira el {0}. Por favor, envía una solicitud de renovación para continuar.</value>
+    <value>Tu mandato termina el {0}. Puedes solicitar la renovación.</value>
     <comment>{0} = formatted date</comment>
   </data>
   <data name="Dashboard_TermExpired" xml:space="preserve">
@@ -966,6 +884,8 @@
   <data name="SignInLinkError_AccountNotFound_Message" xml:space="preserve"><value>La cuenta para la que se envió este enlace ya no existe.</value></data>
   <data name="SignInLinkError_SignupFailed_Title" xml:space="preserve"><value>No hemos podido crear tu cuenta</value></data>
   <data name="SignInLinkError_SignupFailed_Message" xml:space="preserve"><value>No se ha guardado nada. Abre el mismo enlace otra vez para volver a intentarlo.</value></data>
+  <data name="SignInLinkError_Erased_Title" xml:space="preserve"><value>Dirección eliminada</value></data>
+  <data name="SignInLinkError_Erased_Message" xml:space="preserve"><value>Esta dirección se eliminó de nuestro sistema. Contacta con la Junta si quieres volver.</value></data>
   <data name="CompleteSignup_Title" xml:space="preserve">
     <value>Completa tu registro</value>
   </data>
@@ -988,7 +908,7 @@
     <value>Lee nuestra política de privacidad</value>
   </data>
   <data name="CompleteSignup_AllFieldsRequired" xml:space="preserve">
-    <value>Por favor, rellena tu nombre burner y tu nombre y apellidos legales.</value>
+    <value>Introduce tu nombre burner y tu nombre y apellidos legales.</value>
   </data>
   <data name="CompleteSignup_Submit" xml:space="preserve">
     <value>Crear cuenta</value>
@@ -1017,17 +937,11 @@
   <data name="Todo_Profile_Title" xml:space="preserve">
     <value>Completa tu perfil</value>
   </data>
-  <data name="Todo_Profile_Done" xml:space="preserve">
-    <value>Tu perfil está completo.</value>
-  </data>
   <data name="Todo_Profile_Action" xml:space="preserve">
     <value>Editar perfil</value>
   </data>
   <data name="Todo_Consents_Title" xml:space="preserve">
     <value>Aceptar acuerdos</value>
-  </data>
-  <data name="Todo_Consents_Done" xml:space="preserve">
-    <value>Todos los acuerdos están al día.</value>
   </data>
   <data name="Todo_Consents_Pending" xml:space="preserve">
     <value>{0} de {1} documentos necesitan tu consentimiento.</value>
@@ -1037,9 +951,6 @@
   </data>
   <data name="Todo_ShiftInfo_Title" xml:space="preserve">
     <value>Configura tus preferencias de turno</value>
-  </data>
-  <data name="Todo_ShiftInfo_Done" xml:space="preserve">
-    <value>Tus preferencias de turno están configuradas.</value>
   </data>
   <data name="Todo_ShiftInfo_Pending" xml:space="preserve">
     <value>Completa tu información de turno para que los coordinadores conozcan tus habilidades y preferencias.</value>
@@ -1073,6 +984,18 @@
   </data>
   <data name="Nav_Guide" xml:space="preserve">
     <value>Ayuda</value>
+  </data>
+  <data name="Nav_HighContrast" xml:space="preserve">
+    <value>Alto contraste</value>
+  </data>
+  <data name="Nav_HighContrast_Device" xml:space="preserve">
+    <value>Según mi dispositivo</value>
+  </data>
+  <data name="Nav_HighContrast_On" xml:space="preserve">
+    <value>Activado</value>
+  </data>
+  <data name="Nav_HighContrast_Off" xml:space="preserve">
+    <value>Desactivado</value>
   </data>
   <data name="Privacy_Lead" xml:space="preserve">
     <value>Humans gestiona la membresía de Nobodies Collective y procesa datos personales conforme al RGPD y la ley española de protección de datos (LOPDGDD).</value>
@@ -1159,7 +1082,7 @@
     <value>Conservados indefinidamente según lo requiere el RGPD</value>
   </data>
   <data name="Privacy_Retention_Deleted" xml:space="preserve">
-    <value>Anonimizados después de un periodo de gracia de 30 días</value>
+    <value>La eliminación de tu cuenta puede empezar como mínimo {0} días después de tu solicitud. Una entrada puede retrasar la fecha, incluso si la recibes después.</value>
   </data>
   <data name="Privacy_YourRightsTitle" xml:space="preserve">
     <value>Tus derechos</value>
@@ -1268,7 +1191,6 @@
   </data>
   <data name="Todo_DietaryMedical_Title" xml:space="preserve"><value>Cuéntanos sobre tu alimentación</value></data>
   <data name="Todo_DietaryMedical_Pending" xml:space="preserve"><value>Lo necesitamos para planificar las comidas de la cantina</value></data>
-  <data name="Todo_DietaryMedical_Done" xml:space="preserve"><value>Gracias — ya tenemos lo necesario</value></data>
   <data name="Todo_DietaryMedical_Action" xml:space="preserve"><value>Rellenar</value></data>
   <data name="Todo_DietaryMedical_NoShift_Pending" xml:space="preserve"><value>Cuéntanos tus necesidades alimentarias para estar listos cuando te apuntes.</value></data>
   <data name="Common_Optional" xml:space="preserve"><value>Opcional</value></data>
@@ -1307,7 +1229,6 @@
   <data name="About_DotNetDesc" xml:space="preserve"><value>ASP.NET Core MVC con vistas Razor, Identity y todo el stack de Microsoft. El armazón que lo mantiene todo unido.</value></data>
   <data name="About_FrontendHeading" xml:space="preserve"><value>Dependencias de frontend / CDN</value></data>
   <data name="About_GoogleDesc" xml:space="preserve"><value>Admin Directory, Drive y Groups — aprovisionando Shared Drives, carpetas y listas de correo para que nadie tenga que hacerlo a mano.</value></data>
-  <data name="About_HangfireDesc" xml:space="preserve"><value>Trabajos en segundo plano para sincronización, conciliación y cualquier cosa que no deba bloquear una petición HTTP. Respaldado por PostgreSQL, panel incluido.</value></data>
   <data name="About_IngredientsHeading" xml:space="preserve"><value>Los ingredientes</value></data>
   <data name="About_IngredientsIntro" xml:space="preserve"><value>Todo taller necesita sus materiales. Esto es de lo que está hecho Humans:</value></data>
   <data name="About_Intro" xml:space="preserve"><value>Humans es el sistema de membresía que mantiene en marcha a Nobodies Collective — incorporación de humans, aprovisionamiento de equipos, seguimiento de la gobernanza y toda la fontanería que permite a una asociación sin ánimo de lucro española operar con la memoria organizativa de algo diez veces su tamaño. Construido con esmero, mantenido con tozudez y desplegado con los dedos cruzados.</value></data>
@@ -1317,11 +1238,9 @@
   <data name="About_License_ISC" xml:space="preserve"><value>permisiva, funcionalmente equivalente a BSD-2-Clause; requiere aviso de copyright.</value></data>
   <data name="About_License_AGPL30" xml:space="preserve"><value>la misma licencia que el propio Humans; el código fuente completo de Humans es público, lo que la cumple.</value></data>
   <data name="About_License_CCBY40" xml:space="preserve"><value>requiere atribución; esta página cumple esa obligación.</value></data>
-  <data name="About_License_LGPL30" xml:space="preserve"><value>la biblioteca debe poder ser reemplazada por el usuario final. Se consume como paquetes NuGet sin modificar (enlazados dinámicamente), cumpliendo las obligaciones de la LGPL.</value></data>
   <data name="About_License_MIT" xml:space="preserve"><value>requiere aviso de copyright; esta página cumple con esa obligación.</value></data>
   <data name="About_License_PostgreSQL" xml:space="preserve"><value>permisiva, similar a MIT; requiere aviso de copyright.</value></data>
   <data name="About_License_SILOFL" xml:space="preserve"><value>libre de usar y redistribuir; las fuentes no pueden venderse por separado.</value></data>
-  <data name="About_License_SourceAvailableAt" xml:space="preserve"><value>Código fuente disponible en</value></data>
   <data name="About_LicenseBody" xml:space="preserve"><value>Humans es software libre, publicado bajo la</value></data>
   <data name="About_LicenseComplianceHeading" xml:space="preserve"><value>Resumen de cumplimiento de licencias</value></data>
   <data name="About_LicenseComplianceSummary" xml:space="preserve"><value>Todas las dependencias de producción usan licencias permisivas, de copyleft débil o compatibles con AGPL. No se han encontrado infracciones.</value></data>
@@ -1333,6 +1252,16 @@
   <data name="About_MadeByTail" xml:space="preserve"><value>con cariño para la comunidad de Nobodies.</value></data>
   <data name="About_MailKitDesc" xml:space="preserve"><value>Correo transaccional para notificaciones e incorporación. La única biblioteca que hace que SMTP resulte casi agradable.</value></data>
   <data name="About_MeetTheStaff" xml:space="preserve"><value>Conoce al equipo</value></data>
+  <data name="About_Logos_Title" xml:space="preserve"><value>La biblioteca de logotipos</value></data>
+  <data name="About_Logos_Empty" xml:space="preserve"><value>Todavía no hay dibujos.</value></data>
+  <data name="About_Logos_EffortUnrecorded" xml:space="preserve"><value>esfuerzo no registrado</value></data>
+  <data name="About_Logos_Effort_low" xml:space="preserve"><value>bajo</value></data>
+  <data name="About_Logos_Effort_medium" xml:space="preserve"><value>medio</value></data>
+  <data name="About_Logos_Effort_high" xml:space="preserve"><value>alto</value></data>
+  <data name="About_Logos_Effort_xhigh" xml:space="preserve"><value>muy alto</value></data>
+  <data name="About_Logos_Effort_max" xml:space="preserve"><value>máximo</value></data>
+  <data name="About_Logos_Link" xml:space="preserve"><value>Ver todas las versiones del logotipo</value></data>
+  <data name="About_Logos_Back" xml:space="preserve"><value>Volver a Acerca de</value></data>
   <data name="About_NeedHelp" xml:space="preserve"><value>¿Necesitas ayuda?</value></data>
   <data name="About_NuGetPackagesHeading" xml:space="preserve"><value>Paquetes NuGet</value></data>
   <data name="About_OpenSourceLicensesHeading" xml:space="preserve"><value>Licencias de código abierto</value></data>
@@ -1443,10 +1372,8 @@
   <data name="Onboarding_BurnerNameLabel" xml:space="preserve"><value>Burner name</value></data>
   <data name="Onboarding_LegalFirstNameLabel" xml:space="preserve"><value>Nombre legal</value></data>
   <data name="Onboarding_LegalLastNameLabel" xml:space="preserve"><value>Apellidos legales</value></data>
-  <data name="Nav_Votes" xml:space="preserve"><value>Votaciones</value></data>
   <data name="Todo_AssemblyVote_Title" xml:space="preserve"><value>Emite tu voto</value></data>
   <data name="Todo_AssemblyVote_Pending" xml:space="preserve"><value>«{0}» está abierta a votación.</value><comment>{0} = vote title</comment></data>
-  <data name="Todo_AssemblyVote_Done" xml:space="preserve"><value>Tu voto en «{0}» está registrado. Puedes cambiarlo hasta que se cierre la votación.</value><comment>{0} = vote title</comment></data>
   <data name="Todo_AssemblyVote_Action" xml:space="preserve"><value>Votar</value></data>
 
   <!-- Settings tab label: a SharedResource key because SettingsTabsViewComponent cannot see a contributing section's own resource set -->
@@ -1485,6 +1412,9 @@
   </data>
   <data name="Settings_TabBarrios" xml:space="preserve">
     <value>Barrios</value>
+  </data>
+  <data name="Settings_TabFreeCamping" xml:space="preserve">
+    <value>Acampada libre</value>
   </data>
   <data name="Settings_TabEventGuide" xml:space="preserve">
     <value>Guía de {term:guide-entry|other}</value>
@@ -1530,4 +1460,53 @@
   <data name="ProfileEdit_TierAsociado" xml:space="preserve"><value>Asociado</value></data>
   <data name="Settings_TabTerminology" xml:space="preserve"><value>Terminología</value></data>
   <data name="Nav_Tasks" xml:space="preserve"><value>Tareas</value></data>
+  <data name="Common_SkipToContent" xml:space="preserve"><value>Saltar al contenido principal</value></data>
+  <data name="Nav_Accessibility" xml:space="preserve"><value>Accesibilidad</value></data>
+  <data name="A11y_Title" xml:space="preserve"><value>Declaración de accesibilidad</value></data>
+  <data name="A11y_Intro" xml:space="preserve"><value>Nobodies Collective quiere que todo el mundo pueda usar Humans, sean cuales sean sus capacidades y el dispositivo que utilice.</value></data>
+  <data name="A11y_StatusHeading" xml:space="preserve"><value>Estado de cumplimiento</value></data>
+  <data name="A11y_Status" xml:space="preserve"><value>Nuestro objetivo es cumplir las Pautas de Accesibilidad para el Contenido Web (WCAG) 2.2 en el nivel AA. Humans las cumple parcialmente: la mayoría de las páginas cumplen la norma, y abajo enumeramos las carencias que conocemos.</value></data>
+  <data name="A11y_MeasuresHeading" xml:space="preserve"><value>Lo que hemos hecho</value></data>
+  <data name="A11y_Measure_Contrast" xml:space="preserve"><value>Los textos y los campos de formulario cumplen los niveles de contraste WCAG AA.</value></data>
+  <data name="A11y_Measure_HighContrast" xml:space="preserve"><value>Un modo de alto contraste en blanco y negro, en el menú de tu cuenta. Puede seguir la configuración de contraste de tu dispositivo.</value></data>
+  <data name="A11y_Measure_Keyboard" xml:space="preserve"><value>Todas las páginas funcionan con teclado, empiezan con un enlace para saltar al contenido principal y muestran un contorno claro alrededor del elemento con el foco.</value></data>
+  <data name="A11y_Measure_Labels" xml:space="preserve"><value>Los campos de formulario, botones e iconos tienen nombres que los lectores de pantalla anuncian, y los mensajes de error están vinculados a sus campos.</value></data>
+  <data name="A11y_Measure_TextSize" xml:space="preserve"><value>Las páginas funcionan con un zoom del 200 %, y la mayor parte del texto también sigue el tamaño de texto de tu navegador.</value></data>
+  <data name="A11y_Measure_Motion" xml:space="preserve"><value>Las animaciones se detienen cuando tu dispositivo pide movimiento reducido.</value></data>
+  <data name="A11y_LimitsHeading" xml:space="preserve"><value>Limitaciones conocidas</value></data>
+  <data name="A11y_Limit_ScreenReader" xml:space="preserve"><value>Revisamos las páginas con una herramienta automática y con teclado, pero todavía no las hemos probado con lectores de pantalla como NVDA o VoiceOver.</value></data>
+  <data name="A11y_Limit_Maps" xml:space="preserve"><value>Los mapas de planificación de la ciudad son visuales y no se pueden usar del todo con teclado ni con lector de pantalla. Escríbenos y te ayudaremos con lo que necesites de ellos.</value></data>
+  <data name="A11y_Limit_MemberContent" xml:space="preserve"><value>El contenido que añaden los miembros, como imágenes y descripciones de eventos, puede no tener siempre alternativas de texto.</value></data>
+  <data name="A11y_Limit_ThirdParty" xml:space="preserve"><value>Algunos pasos ocurren en otros servicios que no controlamos, como el inicio de sesión con Google, los pagos y las tiendas de entradas.</value></data>
+  <data name="A11y_FeedbackHeading" xml:space="preserve"><value>Comentarios</value></data>
+  <data name="A11y_Feedback" xml:space="preserve"><value>Si algo en Humans te pone obstáculos, cuéntanoslo:</value></data>
+  <data name="A11y_MethodHeading" xml:space="preserve"><value>Cómo lo hemos revisado</value></data>
+  <data name="A11y_Method" xml:space="preserve"><value>Humans está hecho con HTML, CSS, JavaScript y WAI-ARIA. Lo hemos evaluado nosotros mismos, pasando el comprobador de accesibilidad axe por todas las páginas y probando con teclado.</value></data>
+  <data name="A11y_Reviewed" xml:space="preserve"><value>Esta declaración se revisó por última vez el {0}.</value></data>
+  <data name="Validation_Format_Unreadable" xml:space="preserve"><value>No se ha podido leer «{0}».</value></data>
+  <data name="Validation_Format_Decimal" xml:space="preserve"><value>Usa un punto para los decimales y ningún separador de miles, por ejemplo 1234.50.</value></data>
+  <data name="Validation_Format_WholeNumber" xml:space="preserve"><value>Usa solo cifras, por ejemplo 12.</value></data>
+  <data name="Validation_Format_Date" xml:space="preserve"><value>Usa año-mes-día, por ejemplo 2026-06-05.</value></data>
+  <data name="Validation_Format_DateTime" xml:space="preserve"><value>Usa año-mes-día y la hora en formato de 24 horas, por ejemplo 2026-06-05T14:30.</value></data>
+  <data name="Validation_Format_Time" xml:space="preserve"><value>Usa la hora en formato de 24 horas, por ejemplo 14:30.</value></data>
+  <data name="About_Staff_Blurb_Board" xml:space="preserve"><value>Personas elegidas para velar por el colectivo. Marcan la estrategia, aprueban las solicitudes de categoría y toman las grandes decisiones para que el resto podamos centrarnos en hacer que las cosas ocurran.</value></data>
+  <data name="About_Staff_Blurb_Admin" xml:space="preserve"><value>Quienes mantienen las luces encendidas. Acceso total al sistema, todas las llaves, toda la responsabilidad. Cuando algo se rompe a las 3 de la madrugada, estos son los humans que lo arreglan.</value></data>
+  <data name="About_Staff_Blurb_CampsAdmin" xml:space="preserve"><value>Señores del universo de los barrios. Revisan las inscripciones, gestionan los ajustes y mantienen el ecosistema de los barrios funcionando temporada tras temporada.</value></data>
+  <data name="About_Staff_Blurb_CantinaAdmin" xml:space="preserve"><value>Planifican las comidas. Consultan el cuadrante semanal, el desglose de dietas y el resumen de alergias para que la cocina cocine para quienes realmente están en el recinto.</value></data>
+  <data name="About_Staff_Blurb_ConsentAdmin" xml:space="preserve"><value>Guardianes de la confianza y la seguridad. Revisan el proceso de consentimiento de cada nuevo human para asegurar que nuestras normas de comunidad se entienden y se respetan desde el primer día.</value></data>
+  <data name="About_Staff_Blurb_EarlyEntryAdmin" xml:space="preserve"><value>Porteros antes de la puerta. Conceden, modifican y revocan los pases de entrada anticipada de todos los equipos que abren antes, para que las cuadrillas de montaje lleguen cuando marca el plan.</value></data>
+  <data name="About_Staff_Blurb_EventsAdmin" xml:space="preserve"><value>Marcan el tono del programa. Revisan las propuestas para la guía de {term:guide-entry|other}, piden cambios y acompañan la programación desde el primer borrador hasta la versión definitiva.</value></data>
+  <data name="About_Staff_Blurb_FinanceAdmin" xml:space="preserve"><value>Guardianes de la caja. Gestionan los presupuestos, siguen los gastos y se aseguran de que cada euro quede justificado con la transparencia que merece una entidad sin ánimo de lucro.</value></data>
+  <data name="About_Staff_Blurb_GrantsAdmin" xml:space="preserve"><value>Responsables de los programas de concesiones. Crean programas, nombran a las personas que gestionan cada uno y emiten, revocan y reenvían concesiones en cualquier programa.</value></data>
+  <data name="About_Staff_Blurb_RideshareAdmin" xml:space="preserve"><value>Capitanes de ruta. Fijan el destino del evento y las ventanas de viaje, vigilan las estadísticas de la temporada y llevan el cuadrante diario de trayectos y pasajeros.</value></data>
+  <data name="About_Staff_Blurb_RolesAdmin" xml:space="preserve"><value>Define el rol de coordinación de cada equipo y quién lo ocupa, y puede gestionar los roles de cualquier equipo. No tiene permisos propios.</value></data>
+  <data name="About_Staff_Blurb_ShiftsAdmin" xml:space="preserve"><value>El comité de bienvenida y guardianes de los turnos. Acompañan a los nuevos humans en su incorporación, gestionan los turnos de todo el sistema y se aseguran de que nadie se pierda por el camino.</value></data>
+  <data name="About_Staff_Blurb_StoreAdmin" xml:space="preserve"><value>Intendentes de la tienda del colectivo. Cuidan el catálogo, siguen los pedidos, concilian los pagos y mantienen la tesorería al día.</value></data>
+  <data name="About_Staff_Blurb_SurveysAdmin" xml:space="preserve"><value>Responsables de las encuestas. Aprueban o rechazan las encuestas enviadas, editan cualquiera, las abren y cierran, envían las invitaciones y leen los resultados de todas.</value></data>
+  <data name="About_Staff_Blurb_TasksAdmin" xml:space="preserve"><value>Gestiona las tareas de todos los equipos y consulta la página de administración de tareas. Los equipos gestionan sus propias tareas sin este rol.</value></data>
+  <data name="About_Staff_Blurb_TeamsAdmin" xml:space="preserve"><value>Arquitectos de la colaboración. Organizan los grupos de trabajo, facilitan recursos y se aseguran de que cada equipo tenga lo que necesita para prosperar.</value></data>
+  <data name="About_Staff_Blurb_TicketsAdmin" xml:space="preserve"><value>Hacen aparecer las entradas desde las API del proveedor, asocian las compras a cada human y se aseguran de que las cuentas cuadren antes de que se abran las puertas.</value></data>
+  <data name="About_Staff_Blurb_UsersAdmin" xml:space="preserve"><value>Guardianes del directorio de humans. Gestionan perfiles, se ocupan de las asignaciones de roles y crean las cuentas de Workspace. Si existes en este sistema, probablemente tuvieron algo que ver.</value></data>
+  <data name="Common_TableEmpty" xml:space="preserve"><value>No hay datos para mostrar.</value></data>
+  <data name="Common_TableNoMatches" xml:space="preserve"><value>No hay resultados coincidentes. Cambia o borra los filtros.</value></data>
 </root>

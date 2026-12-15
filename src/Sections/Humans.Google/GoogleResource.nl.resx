@@ -95,13 +95,13 @@
   <data name="Google_Notification_WorkspaceReadyWithoutCredentialsBody" xml:space="preserve"><value>Je Workspace-e-mailadres {0} is aangemaakt. Neem contact op met een beheerder voor je inloggegevens.</value></data>
   <data name="Google_NobodiesEmailBadge_HasAccount" xml:space="preserve"><value>Heeft een @nobodies.team-e-mailaccount</value></data>
   <data name="Google_Identity_SyncRejectedTitle" xml:space="preserve">
-    <value>Google-synchronisatie gepauzeerd voor dit adres.</value>
+    <value>Google Drive kan niet delen met dit adres.</value>
   </data>
   <data name="Google_Identity_SyncRejectedBody" xml:space="preserve">
-    <value>Google heeft je geselecteerde Google-e-mailadres geweigerd bij een poging om toegang te geven tot Drive of je toe te voegen aan een groep — meestal omdat het adres niet aan een Google-account is gekoppeld. Nieuwe synchronisatiepogingen worden onderdrukt totdat een beheerder dit oplost. Selecteer een ander e-mailadres dat aan een Google-account is gekoppeld en vraag een beheerder om de geweigerde status te wissen.</value>
+    <value>Google Drive heeft je geselecteerde Google-e-mailadres geweigerd, meestal omdat er geen Google-account bij het adres hoort. Drive-mappen worden er pas weer mee gedeeld als je een adres met een Google-account selecteert. Je Google-groepen worden hierdoor niet beïnvloed.</value>
   </data>
   <data name="Google_Identity_Problem" xml:space="preserve">
-    <value>Probleem met Google-synchronisatie</value>
+    <value>Probleem met Google Drive</value>
   </data>
   <data name="Google_Identity_Ok" xml:space="preserve">
     <value>Google OK</value>
@@ -155,8 +155,6 @@
   <data name="Google_TeamResources_ResourceSynced" xml:space="preserve"><value>Rechten van de resource zijn gesynchroniseerd.</value></data>
   <data name="Google_TeamResources_ResourceSyncFailed" xml:space="preserve"><value>Synchroniseren van rechten van de resource is mislukt: {0}</value><comment>{0} = error message</comment></data>
   <data name="Google_TeamResources_ServiceAccount" xml:space="preserve"><value>Serviceaccount: {0}</value><comment>{0} = service account email</comment></data>
-  <data name="Google_Meter_FailedSyncEvents" xml:space="preserve"><value>Mislukte Google-synchronisaties</value></data>
-  <data name="Google_Meter_AudienceAdmin" xml:space="preserve"><value>Beheerders</value></data>
   <data name="Google_Permission_ManageResources_Title" xml:space="preserve"><value>Google-bronnen beheren</value></data>
   <data name="Google_Permission_ManageResources_Blurb" xml:space="preserve"><value>Drive-mappen en Google-groepen van de afdeling koppelen en ontkoppelen.</value></data>
 </root>

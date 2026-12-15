@@ -1,4 +1,7 @@
+using System.Globalization;
 using Humans.Base.Demo;
+using Humans.Base.Enums;
+using Humans.Teams.Contracts;
 using Humans.Users.Contracts;
 using Microsoft.Extensions.Options;
 using NodaTime;
@@ -17,6 +20,7 @@ internal sealed class DemoCastStory(
     IUserWrite userWrite,
     IAccountDeletionService accountDeletion,
     DevPersonaSeeder personaSeeder,
+    ISystemTeamSync systemTeamSync,
     IOptions<DemoCastOptions> options,
     IClock clock) : IDemoStory
 {
@@ -61,7 +65,7 @@ internal sealed class DemoCastStory(
             var number = n;
             await world.EnsureAsync(
                 DemoCast.HumanKey(number),
-                async (id, _) => await userService.GetUserInfoAsync(id) is { IsTombstone: false },
+                async (id, _) => await userService.GetUserInfoAsync(id) is not null,
                 (planned, token) => CreateAsync(planned, number, world, token),
                 ct);
         }
@@ -89,21 +93,23 @@ internal sealed class DemoCastStory(
         var place = Places[n % Places.Length];
         var firstName = place.FirstNames[n / Places.Length % place.FirstNames.Length];
         var lastName = LastNames[n * 7 % LastNames.Length];
-        var burnerName = $"{BurnerFirst[n % BurnerFirst.Length]} {BurnerSecond[n * 3 % BurnerSecond.Length]} {n:D3}";
+        var burnerName = string.Create(CultureInfo.InvariantCulture, $"{BurnerFirst[n % BurnerFirst.Length]} {BurnerSecond[n * 3 % BurnerSecond.Length]} {n:D3}");
         var now = clock.GetCurrentInstant();
 
         if (await userService.GetUserInfoAsync(userId) is null)
         {
+            // Spread the unmarked cohort across recent weeks so Community has real dates to plot.
+            var ageDays = n % 10 == 0 ? n / 3 : n * 3 % 700;
             var errors = await accountProvisioning.CreateAccountAsync(
                 userId, burnerName,
-                createdAt: now.Minus(Duration.FromDays(n * 3 % 700)),
-                lastSignInAt: now.Minus(Duration.FromDays(n % 60)));
+                createdAt: now.Minus(Duration.FromDays(ageDays)),
+                lastSignInAt: now.Minus(Duration.FromDays(Math.Min(ageDays, n % 60))));
             if (errors.Count > 0)
                 throw new InvalidOperationException($"Could not create demo human {n}: {string.Join(", ", errors)}");
         }
 
         // @localhost: not a .local tombstone, and Email never sends to it.
-        var email = $"demo-{world.Generation}-{n:D3}@localhost";
+        var email = string.Create(CultureInfo.InvariantCulture, $"demo-{world.Generation}-{n:D3}@localhost");
         var added = await userEmailService.AddVerifiedEmailAsync(userId, email, ct);
         if (added.ErrorKey is not null)
             throw new InvalidOperationException($"Could not add {email}: {added.ErrorKey}");
@@ -128,7 +134,11 @@ internal sealed class DemoCastStory(
             await userWrite.MarkFakeAsync(userId, world.ActorUserId, FakeReason, ct);
 
         if (DemoCast.IsActiveVolunteer(n))
+        {
             await personaSeeder.EnsureActiveAsync(userId);
+            // A fresh demo has no required documents, so there may be no consent change to trigger a sync.
+            await systemTeamSync.SyncMembershipForUserAsync(userId, SystemTeamType.Volunteers, ct);
+        }
 
         return userId;
     }

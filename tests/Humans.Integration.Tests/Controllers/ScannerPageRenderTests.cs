@@ -22,17 +22,16 @@ public class ScannerPageRenderTests(HumansTestDatabase database) : IntegrationTe
     ];
 
     [HumansFact(Timeout = 120000)]
-    public async Task Every_scanner_page_renders_its_own_copy_with_tag_helpers_applied()
+    public async Task ScannerPages_Render_ApplyTagHelpers()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         foreach (var (url, copy) in Pages)
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render");
 
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
             html.Should().Contain(copy, $"GET {url} must render its own resolved copy");
 
             html.Should().NotContain("Scanner_", $"GET {url} rendered a raw resource key");
@@ -40,44 +39,42 @@ public class ScannerPageRenderTests(HumansTestDatabase database) : IntegrationTe
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_ticket_card_renders_the_stub_component_the_section_can_actually_bind()
+    public async Task TicketCard_Renders_StubComponent()
     {
         // The only section view using <vc:ticket-stub>; a Shell-resident component would be inert here. The not-found
         // branch proves the partial renders; the found branch needs a seeded ticket.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Scanner/Tickets/Card?barcode=no-such-barcode", ct);
+        var response = await Client.GetAsync("/Scanner/Tickets/Card?barcode=no-such-barcode");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().Contain("no-such-barcode");
         html.Should().NotContain("Scanner_", "the not-found copy is a carved key");
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Scanner_pages_render_in_spanish_from_the_sections_satellite_assemblies()
+    public async Task ScannerPages_Spanish_UseSatelliteAssemblies()
     {
         // Only Spanish proves the satellites shipped. HtmlEncoder escapes non-ASCII ("Escáner" becomes "Esc&#xE1;ner"),
         // so the checks stay on ASCII runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         // Accept-Language doesn't reach a signed-in user: the PreferredLanguage provider short-circuits the chain. Switch
         // the way the UI does.
-        var switcherPage = await (await Client.GetAsync("/Scanner", ct)).Content.ReadAsStringAsync(ct);
+        var switcherPage = await (await Client.GetAsync("/Scanner")).Content.ReadAsStringAsync();
         var token = ExtractAntiForgeryToken(switcherPage);
         token.Should().NotBeNullOrEmpty();
         await Client.PostAsync("/Language/SetLanguage", new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("__RequestVerificationToken", token),
                 new KeyValuePair<string, string>("culture", "es"),
-            ]), ct);
+            ]));
 
-        var response = await Client.GetAsync("/Scanner/Barcode", ct);
+        var response = await Client.GetAsync("/Scanner/Barcode");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         html.Should().Contain("digos de barras");            // Scanner_Barcode_Title
         html.Should().Contain("no se usa para el check-in");  // Scanner_Barcode_NotForCheckIn
@@ -85,10 +82,9 @@ public class ScannerPageRenderTests(HumansTestDatabase database) : IntegrationTe
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Scanner_pages_link_the_sections_static_assets_with_cache_busting_hashes()
+    public async Task ScannerPages_StaticAssets_HaveCacheHash()
     {
         // The modules go through IFileVersionProvider because asp-append-version can't reach an ES module import.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         foreach (var (url, asset) in new[]
@@ -97,21 +93,18 @@ public class ScannerPageRenderTests(HumansTestDatabase database) : IntegrationTe
                      ("/Scanner/Tickets", TicketsJsPath),
                  })
         {
-            var html = await (await Client.GetAsync(url, ct)).Content.ReadAsStringAsync(ct);
+            var html = await (await Client.GetAsync(url)).Content.ReadAsStringAsync();
             html.Should().Contain($"{asset}?v=", $"GET {url} must cache-bust {asset}");
         }
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_sections_static_assets_are_served_from_its_own_RCL()
+    public async Task StaticAssets_Served_FromOwnRCL()
     {
-        // A URL resolving doesn't mean the file is served. tickets.js relative-imports barcode.js, so both must share
-        // the served prefix.
-        var ct = Xunit.TestContext.Current.CancellationToken;
 
         foreach (var asset in new[] { BarcodeJsPath, TicketsJsPath })
         {
-            var response = await Client.GetAsync(asset, ct);
+            var response = await Client.GetAsync(asset);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {asset} must be served");
         }
     }

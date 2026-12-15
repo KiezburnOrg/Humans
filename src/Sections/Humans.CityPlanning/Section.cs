@@ -17,7 +17,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.CityPlanning.Controllers;
+using System.Globalization;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
@@ -27,7 +29,7 @@ namespace Humans.CityPlanning;
 /// Camps resolves <c>ICampDeletionListener</c> lazily, since <c>CityPlanningService</c> injects <c>ICampService</c>.
 /// </summary>
 public sealed class Section :
-    ISection,
+    SectionBase,
     ICampPart,
     IIssueQueueOwner,
     ISectionAccessMatrix,
@@ -38,11 +40,14 @@ public sealed class Section :
     ISectionNav,
     ISectionPolicies,
     ISectionSettings,
-    Humans.Settings.Contracts.IReplacedByExternalMap
+    ISectionDataMigrations,
+    IReplacedByExternalMap
 {
+    public override string DisplayName => "City Planning";
+
     IEnumerable<CampPart> ICampPart.Parts() => [new(typeof(CampPlacementPhaseViewComponent))];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, CityPlanningAuditActions>();
         services.Configure<CityPlanningOptions>(configuration.GetSection(CityPlanningOptions.SectionName));
@@ -50,9 +55,11 @@ public sealed class Section :
         services.AddSectionDbContext<CityPlanningDbContext>(sentinelTable: "city_planning_settings");
 
         services.AddSingleton<ICityPlanningRepository, CityPlanningRepository>();
+        services.AddScoped<CityPlanningCaller>();
         services.AddScoped<CityPlanningService>();
         services.AddScoped<ICampDeletionListener>(sp => sp.GetRequiredService<CityPlanningService>());
         services.AddScoped<ICityPlanningService>(sp => sp.GetRequiredService<CityPlanningService>());
+        services.AddScoped<IRetentionPeriodContributor>(sp => sp.GetRequiredService<CityPlanningService>());
 
         services.AddScoped<IAuthorizationHandler, CityPlanningMapAdminHandler>();
     }
@@ -121,9 +128,9 @@ public sealed class Section :
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("City Planning", [
+        AdminGroup([
             // The page also admits city-planning team members; they reach it from the member-side City page.
-            new("Barrio map", "CityPlanning", "Admin", null, null, "fa-solid fa-map", CampsPolicies.Manage)
+            AdminLink<CityPlanningController>("Barrio map", nameof(CityPlanningController.Admin), "fa-solid fa-map", CampsPolicies.Manage)
         ])
     ];
 
@@ -160,4 +167,23 @@ public sealed class Section :
     [
         new SettingsTab("city-planning", "Settings_TabCityPlanning", typeof(CityPlanningSettingsTabViewComponent), PolicyNames.CityPlanningMapAdmin)
     ];
+
+    internal const string EventIdsKey = "city-planning.event-ids";
+
+    IEnumerable<DataMigration> ISectionDataMigrations.Migrations() =>
+    [
+        new(EventIdsKey, "City Planning",
+            "Give every city planning settings row the event of its year",
+            "City planning settings rows without an event id, and the year fallback that reads them",
+            EventIdsStatusAsync, ApplyEventIdsAsync),
+    ];
+
+    private static async Task<DataMigrationStatus> EventIdsStatusAsync(IServiceProvider sp, CancellationToken ct) =>
+        new(["Row", "Year", "Event"],
+            [.. (await sp.GetRequiredService<CityPlanningService>().GetEventIdPlanAsync(ct))
+                .Select(p => (IReadOnlyList<string>)[
+                    p.Id.ToString(), p.Year.ToString(CultureInfo.InvariantCulture), p.Event.EventName])]);
+
+    private static Task<int> ApplyEventIdsAsync(IServiceProvider sp, Guid actorUserId, CancellationToken ct) =>
+        sp.GetRequiredService<CityPlanningService>().StampEventIdsAsync(ct);
 }

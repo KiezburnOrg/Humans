@@ -42,7 +42,7 @@ public sealed class GoogleSyncLogServiceGdprTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task LogAsync_PersistsBoundedDescriptionAndError(bool longError)
+    public async Task LogAsync_LongText_PersistsBounded(bool longError)
     {
         var error = longError ? new string('e', 3999) + "😀" + new string('e', 4000) : "Google unavailable";
         GoogleSyncLogEntry? saved = null;
@@ -51,7 +51,7 @@ public sealed class GoogleSyncLogServiceGdprTests
 
         await _service.LogAsync(GoogleSyncLogAction.AccessRevoked, Guid.NewGuid(), error, "Sync",
             "member@example.com", "reader", GoogleSyncSource.ScheduledSync, success: false,
-            errorMessage: error, ct: TestContext.Current.CancellationToken);
+            errorMessage: error);
 
         saved.Should().NotBeNull();
         saved!.Description.Should().Be(longError ? "Sync: " + new string('e', 3994) : "Sync: " + error);
@@ -83,7 +83,7 @@ public sealed class GoogleSyncLogServiceGdprTests
         var survivor = Guid.NewGuid();
         StubResolvesTo(archived, survivor, archived, sibling);
 
-        await _service.EraseForUserAsync(archived, TestContext.Current.CancellationToken);
+        await _service.EraseForUserAsync(archived, CancellationToken.None);
 
         await _repo.Received(1).DeleteByUserIdsAsync(
             Arg.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 1 && ids.Contains(archived)),
@@ -91,7 +91,7 @@ public sealed class GoogleSyncLogServiceGdprTests
     }
 
     [HumansFact]
-    public async Task EraseForUserAsync_AsksForTheWorkspaceAddressOfTheIdBeingErased()
+    public async Task EraseForUserAsync_Erased_ReadsWorkspaceAddress()
     {
         // The suspend is the irreversible half: the address is looked up by the subject id, and
         // Users answers that raw, so erasing a tombstone cannot reach a living human's mailbox.
@@ -99,7 +99,7 @@ public sealed class GoogleSyncLogServiceGdprTests
         var survivor = Guid.NewGuid();
         StubResolvesTo(archived, survivor, archived);
 
-        await _service.EraseForUserAsync(archived, TestContext.Current.CancellationToken);
+        await _service.EraseForUserAsync(archived, CancellationToken.None);
 
         await _userService.Received(1).GetRawUserInfoAsync(archived, Arg.Any<CancellationToken>());
         _serviceProvider.DidNotReceive().GetService(typeof(IGoogleAdminService));
@@ -108,7 +108,7 @@ public sealed class GoogleSyncLogServiceGdprTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task EraseForUserAsync_SuspendsAllVerifiedManagedMailboxesBeforeDroppingReferences(bool secondFails)
+    public async Task EraseForUserAsync_VerifiedMailboxes_SuspendedFirst(bool secondFails)
     {
         var userId = Guid.NewGuid();
         var user = new User { Id = userId };
@@ -123,7 +123,7 @@ public sealed class GoogleSyncLogServiceGdprTests
         var admin = Substitute.For<IGoogleAdminService>();
         _serviceProvider.GetService(typeof(IGoogleAdminService)).Returns(admin);
         var suspended = new List<string>();
-        admin.SuspendAccountAsync(Arg.Any<string>(), userId, true, Arg.Any<CancellationToken>())
+        admin.SuspendForErasureAsync(Arg.Any<string>(), userId, Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 var address = call.Arg<string>();
@@ -138,7 +138,7 @@ public sealed class GoogleSyncLogServiceGdprTests
                 return Task.FromResult(1);
             });
 
-        var error = await Record.ExceptionAsync(() => _service.EraseForUserAsync(userId, TestContext.Current.CancellationToken));
+        var error = await Record.ExceptionAsync(() => _service.EraseForUserAsync(userId, CancellationToken.None));
 
         suspended.Should().BeEquivalentTo(["first@nobodies.team", "second@nobodies.team"]);
         if (secondFails)
@@ -178,7 +178,7 @@ public sealed class GoogleSyncLogServiceGdprTests
         _teamResources.GetResourceNamesByIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, string> { [resourceId] = "Shared folder" });
 
-        var slices = await _service.ContributeForUserAsync(survivor, TestContext.Current.CancellationToken);
+        var slices = await _service.ContributeForUserAsync(survivor, CancellationToken.None);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(slices.Single().Data,
             new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } }));
         json.RootElement.GetArrayLength().Should().Be(1);

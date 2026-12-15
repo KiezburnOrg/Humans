@@ -1,6 +1,5 @@
 using Humans.Permissions.Contracts;
 using Humans.Roles.Contracts;
-using System.Globalization;
 using Humans.Base.Models.Tables;
 using Humans.Base.Constants;
 using Humans.Base.Hosting;
@@ -16,6 +15,7 @@ using Humans.Teams.Authorization;
 using Humans.Teams.Contracts;
 using Humans.Teams.Data;
 using Humans.Teams.Services;
+using Humans.Teams.Mcp;
 using Humans.Teams.Services.Demo;
 using Humans.Base.Demo;
 using Humans.Teams.ViewComponents;
@@ -27,21 +27,24 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using SlotPriority = Humans.Teams.Contracts.SlotPriority;
+using RolePeriod = Humans.Teams.Contracts.RolePeriod;
 
 namespace Humans.Teams;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     IIssueQueueOwner,
     ISectionRoles,
     ISectionAccessMatrix,
-    ISectionAdminTiles,
     ISectionChrome,
     ISectionDataMigrations,
+    ISectionHandovers,
     ISectionHelp,
     ISectionJobs,
     ISectionNav,
+    ISectionPermissions,
     ISectionPolicies,
     ISearchContributor,
     IUserPart
@@ -56,7 +59,7 @@ public sealed class Section :
             "fa-solid fa-people-group"),
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         EnumBadgeMap.Register(new Dictionary<Enum, string>
         {
@@ -93,6 +96,7 @@ public sealed class Section :
         services.AddSingleton<ITeamService>(sp => sp.GetRequiredService<CachingTeamService>());
         services.AddSingleton<ITeamWrite>(sp => sp.GetRequiredService<CachingTeamService>());
         services.AddSingleton<ITeamSeeding>(sp => sp.GetRequiredService<CachingTeamService>());
+        services.AddSingleton<ITeamDemoWrites>(sp => sp.GetRequiredService<CachingTeamService>());
         services.AddSingleton<IUserMerge>(sp => sp.GetRequiredService<CachingTeamService>());
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<CachingTeamService>());
         services.AddSingleton<IEntityNameContributor>(sp => sp.GetRequiredService<CachingTeamService>());
@@ -105,6 +109,8 @@ public sealed class Section :
         services.AddHostedService(sp => sp.GetRequiredService<CachingTeamService>());
 
         services.AddScoped<ITeamPageService, TeamPageService>();
+        services.AddScoped<IAuthorizationHandler, TeamsManagerHandler>();
+        services.AddMcpServer().WithTools<TeamsTool>().WithTools<TeamManagerTool>();
 
         services.AddDemoStory<TeamsDemoStory>(configuration);
 
@@ -113,37 +119,31 @@ public sealed class Section :
         services.AddScoped<TeamsEmails>();
         services.AddScoped<IEmailPreviewContributor, TeamsEmailPreviews>();
 
-        services.AddScoped<ISystemTeamSync, SystemTeamSyncJob>();
+        services.AddScoped<SystemTeamSyncJob>();
+        services.AddScoped<ISystemTeamSync>(sp => sp.GetRequiredService<SystemTeamSyncJob>());
 
-        services.AddScoped<IAuthorizationHandler, TeamAuthorizationHandler>();
 
         services.AddSingleton<TeamsMetricsService>();
         services.AddHostedService(sp => sp.GetRequiredService<TeamsMetricsService>());
     }
 
-    internal const string RetireGovernanceBodiesKey = "teams.retire-governance-bodies";
+    IEnumerable<Handover> ISectionHandovers.Handovers() => GovernanceBodyHandovers.All;
+
+    internal const string MoveRolesKey = "teams.move-roles";
 
     IEnumerable<DataMigration> ISectionDataMigrations.Migrations() =>
     [
-        new(RetireGovernanceBodiesKey, "Teams",
-            "Deactivate the Asociados, Colaboradores and Board teams, ending their memberships, now that Governance runs those bodies",
-            "The three governance system teams, when their rows are deleted",
-            RetireGovernanceBodiesStatusAsync,
-            (sp, actorUserId, ct) => sp.GetRequiredService<ITeamManagementService>().RetireGovernanceBodyTeamsAsync(actorUserId, ct)),
+        new(MoveRolesKey, "Teams",
+            "Move each active team's old roles and their holders to Roles, deleting each role's old rows once it lands",
+            "The old team roles pages, their fallbacks and this migration at the checkpoint; then team_role_definitions and team_role_assignments",
+            MoveRolesStatusAsync,
+            (sp, actorUserId, ct) => sp.GetRequiredService<ITeamManagementService>().MoveRolesAsync(actorUserId, ct)),
     ];
 
-    private static async Task<DataMigrationStatus> RetireGovernanceBodiesStatusAsync(IServiceProvider sp, CancellationToken ct)
-    {
-        var teams = sp.GetRequiredService<ITeamService>();
-        var rows = new List<IReadOnlyList<string>>();
-        foreach (var teamId in TeamService.GovernanceBodyTeamIds)
-        {
-            if (await teams.GetTeamAsync(teamId, ct) is { IsActive: true } team)
-                rows.Add([team.Name, team.Members.Count.ToString(CultureInfo.InvariantCulture)]);
-        }
-
-        return new(["Team", "Active members"], rows);
-    }
+    private static async Task<DataMigrationStatus> MoveRolesStatusAsync(IServiceProvider sp, CancellationToken ct) =>
+        new(["Team", "Role", "Person", "Waiting on"],
+            [.. (await sp.GetRequiredService<ITeamManagementService>().GetRoleMoveRowsAsync(ct))
+                .Select(r => (IReadOnlyList<string>)[r.Team, r.Role, r.Person, r.Note])]);
 
     string IIssueQueueOwner.QueueKey => "Teams";
 
@@ -174,17 +174,6 @@ public sealed class Section :
         }
     ];
 
-    IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
-    [
-        new AdminTile("teams.total", "Teams", "fa-solid fa-people-group", TotalAsync, Weight: 90)
-    ];
-
-    private static async ValueTask<AdminTileValue?> TotalAsync(IServiceProvider sp, CancellationToken ct)
-    {
-        var count = (await sp.GetRequiredService<ITeamService>().GetTeamsAsync(ct)).Count;
-        return new AdminTileValue(count.ToString(CultureInfo.CurrentCulture));
-    }
-
     IReadOnlyList<SectionHelpEntry> ISectionHelp.HelpEntries => Entries;
 
     // Read once: the markdown is embedded in this assembly and never changes at runtime.
@@ -195,9 +184,10 @@ public sealed class Section :
 
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
-        // ISystemTeamSync returns a report, so it can't implement IRecurringJob. Disable it without a redeploy by setting
-        // its service mode to "None" in Admin/SyncSettings.
-        yield return new RecurringJobDescriptor("teams-system-sync", typeof(ISystemTeamSync), "0 * * * *");
+        // The job class, not ISystemTeamSync: that interface returns a report, so only the class carries IRecurringJob.
+        // Disable it without a redeploy by setting its service mode to "None" in Admin/SyncSettings.
+        yield return new RecurringJobDescriptor("teams-system-sync", typeof(SystemTeamSyncJob), "0 * * * *",
+            "Puts the right people in the system teams (Volunteers, leads and so on) and their Google groups and drives.");
     }
 
     IEnumerable<MemberNavItem> ISectionNav.Items() =>
@@ -205,12 +195,18 @@ public sealed class Section :
 
     void ISectionPolicies.AddPolicies(AuthorizationOptions options)
     {
+        options.AddPolicy(TeamsManagerPolicy.Name, policy =>
+            policy.RequireAuthenticatedUser().AddRequirements(new TeamsManagerRequirement()));
+
         options.AddPolicy(TeamsPolicies.Read, policy =>
             policy.RequireRole(TeamsRoles.TeamsAdmin, RoleNames.Board, RoleNames.Admin));
 
         options.AddPolicy(TeamsPolicies.Manage, policy =>
             policy.RequireRole(TeamsRoles.TeamsAdmin, RoleNames.Admin));
     }
+
+    IReadOnlyList<Permission> ISectionPermissions.Permissions { get; } =
+        [TeamPermissionRequirements.ManagePermission, TeamPermissionRequirements.EarlyEntryPermission];
 
     IEnumerable<UserPart> IUserPart.Parts() =>
     [
@@ -226,6 +222,6 @@ public sealed class Section :
 
     private static async Task<IReadOnlyList<SearchHit>> SearchTeamsAsync(
         IServiceProvider sp, string query, CancellationToken ct) =>
-        [.. (await sp.GetRequiredService<ITeamService>().SearchAsync(query, int.MaxValue, ct))
+        [.. (await sp.GetRequiredService<ITeamPageService>().SearchAsync(query, ct))
             .Select(t => new SearchHit(t.TeamId, t.Name, t.Score))];
 }

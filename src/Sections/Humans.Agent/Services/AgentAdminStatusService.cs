@@ -1,9 +1,9 @@
 using Humans.Agent.Contracts;
 using Humans.Agent.Data;
 using Humans.Agent.Services.Stores;
+using Humans.LLMs.Contracts;
 using NodaTime;
 using Humans.Agent.Models;
-using Humans.Agent.Services.Anthropic;
 
 namespace Humans.Agent.Services;
 
@@ -11,11 +11,10 @@ internal sealed class AgentAdminStatusService(
     IAgentRepository repo,
     IAgentSettingsService settings,
     IAgentRateLimitStore rateLimit,
-    IAgentRetentionRunStore retention,
-    IAgentAnthropicBalanceProvider balance,
+    ILLMsService llms,
     IClock clock) : IAgentAdminStatusService
 {
-    public async Task<AgentAdminStatusReport> GetStatusAsync(CancellationToken cancellationToken)
+    public async Task<AgentAdminStatusReport> GetStatusAsync(CancellationToken cancellationToken = default)
     {
         var now = clock.GetCurrentInstant();
         var window24Hours = now - Duration.FromDays(1);
@@ -32,7 +31,6 @@ internal sealed class AgentAdminStatusService(
         var rows = await repo.ListMessagesSinceAsync(startOfWindow, cancellationToken);
 
         var settings1 = settings.Current;
-        var defaultModel = settings1.Model;
 
         // Conversation counts from the parent table — handles convs with no new messages in window.
         var convCount24Hours = await repo.CountConversationsInWindowAsync(window24Hours, now, cancellationToken);
@@ -43,10 +41,10 @@ internal sealed class AgentAdminStatusService(
         var usage7Days = BuildUsage(rows, window7Days, convCount7Days);
         var usage30Days = BuildUsage(rows, window30Days, convCount30Days);
 
-        var spend24Hours = BuildSpend(rows, window24Hours, defaultModel);
-        var spend7Days = BuildSpend(rows, window7Days, defaultModel);
-        var spend30Days = BuildSpend(rows, window30Days, defaultModel);
-        var spendMtd = BuildSpend(rows, firstOfMonth, defaultModel);
+        var spend24Hours = BuildSpend(rows, window24Hours);
+        var spend7Days = BuildSpend(rows, window7Days);
+        var spend30Days = BuildSpend(rows, window30Days);
+        var spendMtd = BuildSpend(rows, firstOfMonth);
 
         var outcomes7Days = rows
             .Where(r => r.CreatedAt >= window7Days && !string.IsNullOrEmpty(r.Outcome))
@@ -57,7 +55,7 @@ internal sealed class AgentAdminStatusService(
 
         var topDocs7Days = rows
             .Where(r => r.CreatedAt >= window7Days)
-            .SelectMany(r => r.FetchedDocs ?? Array.Empty<string>())
+            .SelectMany(r => r.FetchedDocs)
             .Where(slug => !string.IsNullOrEmpty(slug))
             .GroupBy(CanonicalDocSlug, StringComparer.OrdinalIgnoreCase)
             .Select(g => new AgentTopDoc(g.Key, g.Count()))
@@ -66,8 +64,6 @@ internal sealed class AgentAdminStatusService(
             .ToList();
 
         var topUsers7Days = BuildTopUsers(rows, window7Days, settings1, now);
-
-        var balance1 = await balance.GetBalanceAsync(cancellationToken);
 
         return new AgentAdminStatusReport(
             Usage24Hours: usage24Hours,
@@ -81,8 +77,6 @@ internal sealed class AgentAdminStatusService(
             Outcomes7Days: outcomes7Days,
             TopDocs7Days: topDocs7Days,
             TopUsers7Days: topUsers7Days,
-            Retention: retention.Snapshot,
-            Balance: balance1,
             SettingsStoreWarm: settings1.UpdatedAt != Instant.MinValue);
     }
 
@@ -123,7 +117,11 @@ internal sealed class AgentAdminStatusService(
         // Guard on the samples, not messageCount: every row in a window can fail the filter above, and Average()
         // throws on empty.
         var avgMs = durations.Count > 0 ? (int)durations.Average() : 0;
-        var p95Ms = Percentile(durations, 0.95);
+        // arch:db-sort-ok in-memory percentile over already-materialized list
+        durations.Sort();
+        var p95Ms = durations.Count > 0
+            ? durations[(int)Math.Ceiling(0.95 * durations.Count) - 1]
+            : 0;
 
         return new AgentUsageStats(
             ConversationCount: conversationCount,
@@ -137,19 +135,18 @@ internal sealed class AgentAdminStatusService(
             P95TurnMs: p95Ms);
     }
 
-    private static AgentSpendStats BuildSpend(
-        IReadOnlyList<AgentStatusMessageRow> rows, Instant since, string defaultModel)
+    private AgentSpendStats BuildSpend(
+        IReadOnlyList<AgentStatusMessageRow> rows, Instant since)
     {
         // Per-message pricing so windows spanning a model change still report correctly.
         decimal input = 0m, output = 0m, cacheRead = 0m;
         foreach (var r in rows)
         {
             if (r.CreatedAt < since) break;
-            var model = string.IsNullOrEmpty(r.Model) ? defaultModel : r.Model;
-            var per = AgentPricing.Compute(r.PromptTokens, r.OutputTokens, r.CachedTokens, model);
-            input += per.InputUsd;
-            output += per.OutputUsd;
-            cacheRead += per.CacheReadUsd;
+            var price = llms.GetPrice(r.Model);
+            input += r.PromptTokens / 1_000_000m * price.Input;
+            output += r.OutputTokens / 1_000_000m * price.Output;
+            cacheRead += r.CachedTokens / 1_000_000m * price.CacheRead;
         }
         return new AgentSpendStats(input, output, cacheRead, input + output + cacheRead);
     }
@@ -163,38 +160,22 @@ internal sealed class AgentAdminStatusService(
         var today = utcNow.Date;
         var hour = utcNow.Hour;
 
-        var counts = new Dictionary<Guid, int>();
-        foreach (var r in rows)
-        {
-            if (r.CreatedAt < since) break;
-            counts[r.UserId] = counts.TryGetValue(r.UserId, out var c) ? c + 1 : 1;
-        }
-
-        return counts
-            .OrderByDescending(kv => kv.Value)
+        return rows
+            .TakeWhile(r => r.CreatedAt >= since)
+            .GroupBy(r => r.UserId)
+            .OrderByDescending(group => group.Count())
             .Take(10)
-            .Select(kv =>
+            .Select(group =>
             {
-                var snapshot = rateLimit.Get(kv.Key, today, hour);
+                var snapshot = rateLimit.Get(group.Key, today, hour);
                 var dailyRemaining = Math.Max(0, agentSettings.DailyMessageCap - snapshot.MessagesToday);
                 var hourlyRemaining = Math.Max(0, agentSettings.HourlyMessageCap - snapshot.MessagesThisHour);
                 return new AgentTopUser(
-                    UserId: kv.Key,
-                    MessageCount: kv.Value,
+                    UserId: group.Key,
+                    MessageCount: group.Count(),
                     MessagesTodayRemaining: dailyRemaining,
                     MessagesThisHourRemaining: hourlyRemaining);
             })
             .ToList();
-    }
-
-    private static int Percentile(List<int> samples, double p)
-    {
-        if (samples.Count == 0) return 0;
-        // arch:db-sort-ok in-memory percentile over already-materialized list
-        samples.Sort();
-        var rank = (int)Math.Ceiling(p * samples.Count) - 1;
-        if (rank < 0) rank = 0;
-        if (rank >= samples.Count) rank = samples.Count - 1;
-        return samples[rank];
     }
 }

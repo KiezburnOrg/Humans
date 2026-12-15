@@ -155,7 +155,6 @@
   <data name="Workgroups_MeetingDeleted" xml:space="preserve"><value>Vergadering verwijderd.</value></data>
   <data name="Workgroups_LogEntrySaved" xml:space="preserve"><value>Logboekvermelding opgeslagen.</value></data>
   <data name="Workgroups_LogEntryDeleted" xml:space="preserve"><value>Logboekvermelding verwijderd.</value></data>
-  <data name="Workgroups_SurveyLinked" xml:space="preserve"><value>Enquête gekoppeld.</value></data>
   <data name="Workgroups_MarkedDone" xml:space="preserve"><value>Groep gemarkeerd als afgerond.</value></data>
   <data name="Workgroups_DocumentSaved" xml:space="preserve"><value>Document opgeslagen.</value></data>
   <data name="Workgroups_DocumentPublished" xml:space="preserve"><value>Document gepubliceerd.</value></data>
@@ -217,7 +216,6 @@
   <data name="Workgroups_NextMeeting" xml:space="preserve"><value>Volgende vergadering</value></data>
   <data name="Workgroups_PublicMeeting" xml:space="preserve"><value>Communitykalender</value></data>
   <data name="Workgroups_Roster" xml:space="preserve"><value>Ledenlijst</value></data>
-  <data name="Workgroups_Board" xml:space="preserve"><value>Bestuur</value></data>
   <data name="Workgroups_Field_ReplacementCoordinator" xml:space="preserve"><value>Vervangende coördinator (jij bent de laatste)</value></data>
   <data name="Workgroups_SaveCoordinators" xml:space="preserve"><value>Coördinatoren opslaan</value></data>
   <data name="Workgroups_RequestStatus" xml:space="preserve"><value>Statusupdate vragen</value></data>
@@ -228,9 +226,8 @@
   <data name="Workgroups_NewDocument" xml:space="preserve"><value>Nieuw document</value></data>
   <data name="Workgroups_NoDocuments" xml:space="preserve"><value>Nog geen documenten.</value></data>
   <data name="Workgroups_Surveys" xml:space="preserve"><value>Enquêtes</value></data>
-  <data name="Workgroups_SurveyIdPlaceholder" xml:space="preserve"><value>Enquête-ID</value></data>
-  <data name="Workgroups_LinkSurvey" xml:space="preserve"><value>Enquête koppelen</value></data>
   <data name="Workgroups_MySurveys" xml:space="preserve"><value>Mijn enquêtes</value></data>
+  <data name="Workgroups_NewSurvey" xml:space="preserve"><value>Nieuwe enquête</value></data>
   <data name="Workgroups_History" xml:space="preserve"><value>Geschiedenis</value></data>
   <data name="Workgroups_NewMeeting" xml:space="preserve"><value>Nieuwe vergadering</value></data>
   <data name="Workgroups_NewLogEntry" xml:space="preserve"><value>Nieuwe logboekvermelding</value></data>
@@ -292,9 +289,6 @@
   <data name="Workgroups_ViewRegister" xml:space="preserve"><value>Register bekijken</value></data>
   <data name="Workgroups_MyWorkgroups" xml:space="preserve"><value>Mijn werkgroepen</value></data>
   <data name="Workgroups_MyWorkgroupsEmpty" xml:space="preserve"><value>Je bent nog geen lid van een werkgroep.</value></data>
-  <data name="Workgroups_Error_SurveyNotYours" xml:space="preserve">
-    <value>Je kunt alleen een enquête koppelen die je zelf hebt gemaakt.</value>
-  </data>
   <data name="Workgroups_Error_TextTooLong" xml:space="preserve"><value>Gebruik maximaal {0} tekens.</value></data>
   <data name="Workgroups_Email_WorkgroupNotice_Greeting_Named" xml:space="preserve"><value>&lt;p&gt;Hoi {0},&lt;/p&gt;</value></data>
   <data name="Workgroups_Email_WorkgroupNotice_Greeting_Generic" xml:space="preserve"><value>&lt;p&gt;Hallo,&lt;/p&gt;</value></data>
@@ -349,4 +343,11 @@
   <data name="Workgroups_Todo_MembershipRequests_Action" xml:space="preserve"><value>Verzoeken beoordelen</value></data>
   <data name="Workgroups_Error_DiscordUrlInvalid" xml:space="preserve"><value>Voer een absolute HTTP- of HTTPS-URL in voor de Discord-link.</value></data>
   <data name="Workgroups_Error_LocationUrlInvalid" xml:space="preserve"><value>Voer een absolute HTTP- of HTTPS-URL in voor de vergaderlink.</value></data>
+  <data name="Enum_MembershipTier_Volunteer" xml:space="preserve"><value>Vrijwilliger</value></data>
+  <data name="Enum_MembershipTier_Colaborador" xml:space="preserve"><value>Colaborador</value></data>
+  <data name="Enum_MembershipTier_Asociado" xml:space="preserve"><value>Asociado</value></data>
+  <data name="Workgroups_Meter_Registration" xml:space="preserve"><value>Beslissen over registratie: {0}</value></data>
+  <data name="Workgroups_Meter_Documents" xml:space="preserve"><value>Beslissen over documenten: {0}</value></data>
+  <data name="Workgroups_Meter_Board" xml:space="preserve"><value>Bestuur</value></data>
+  <data name="Workgroups_Meter_Coordinator" xml:space="preserve"><value>Werkgroepcoördinator</value></data>
 </root>

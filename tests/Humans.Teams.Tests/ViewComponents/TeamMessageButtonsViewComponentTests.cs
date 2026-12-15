@@ -2,7 +2,7 @@ using Xunit;
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base.Enums;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Google.Contracts;
 using Humans.Teams.Contracts;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -29,8 +29,7 @@ public sealed class TeamMessageButtonsViewComponentTests
     {
         Merged,
         Missing,
-        Self,
-        Cancelled
+        Self
     }
 
     private readonly ITeamService _teams = Substitute.For<ITeamService>();
@@ -39,13 +38,14 @@ public sealed class TeamMessageButtonsViewComponentTests
     private readonly ICommunicationPreferenceService _commPrefs = Substitute.For<ICommunicationPreferenceService>();
     private readonly IUserService _users = Substitute.For<IUserService>();
     private readonly Guid _viewerId = Guid.NewGuid();
+    private readonly FakeCurrentUserContext _caller = new();
     private readonly Guid _targetId = Guid.NewGuid();
 
     public TeamMessageButtonsViewComponentTests()
     {
         _options = new TeamMessageOptionsProvider(_teams, _resources, _users, _commPrefs,
             Substitute.For<IEmailService>(), Substitute.For<IEmailMessageFactory>(), Substitute.For<IAuditLogService>(),
-            NullLogger<TeamMessageOptionsProvider>.Instance);
+            _caller, NullLogger<TeamMessageOptionsProvider>.Instance);
         _users.GetUserInfoAsync(_targetId, Arg.Any<CancellationToken>())
             .Returns(UserInfo.Create(new User { Id = _targetId }, [], [], profile: null));
         _users.GetUserInfoAsync(_viewerId, Arg.Any<CancellationToken>())
@@ -57,10 +57,8 @@ public sealed class TeamMessageButtonsViewComponentTests
     [InlineData(ViewerAccount.Merged)]
     [InlineData(ViewerAccount.Missing)]
     [InlineData(ViewerAccount.Self)]
-    [InlineData(ViewerAccount.Cancelled)]
     public async Task ViewerResolution_UsesTheSurvivorAndRefusesMissingOrSelf(ViewerAccount account)
     {
-        using var request = new CancellationTokenSource();
         var survivorId = account == ViewerAccount.Self ? _targetId : Guid.NewGuid();
         _users.GetUserInfoAsync(_viewerId, Arg.Any<CancellationToken>()).Returns(call =>
         {
@@ -71,24 +69,15 @@ public sealed class TeamMessageButtonsViewComponentTests
         var option = new TeamMessageOption(Guid.NewGuid(), "Team", "team@example.com");
         StubOptions(survivorId, option);
         var component = Build(_viewerId);
-        component.HttpContext.RequestAborted = request.Token;
-        if (account == ViewerAccount.Cancelled)
+        var result = await component.InvokeAsync(_targetId, ProfileCardViewMode.Public);
+        if (account == ViewerAccount.Merged)
         {
-            await request.CancelAsync();
-            await Assert.ThrowsAsync<OperationCanceledException>(() => component.InvokeAsync(_targetId, ProfileCardViewMode.Public));
+            result.Should().BeOfType<ViewViewComponentResult>();
+            await _teams.Received(1).GetTeamsAsync(Arg.Any<CancellationToken>());
         }
-        else
-        {
-            var result = await component.InvokeAsync(_targetId, ProfileCardViewMode.Public);
-            if (account == ViewerAccount.Merged)
-            {
-                result.Should().BeOfType<ViewViewComponentResult>();
-                await _teams.Received(1).GetTeamsAsync(request.Token);
-            }
-            else AssertEmpty(result);
-        }
+        else AssertEmpty(result);
         if (account != ViewerAccount.Merged) _teams.ReceivedCalls().Should().BeEmpty();
-        await _users.Received(1).GetUserInfoAsync(_viewerId, request.Token);
+        await _users.Received(1).GetUserInfoAsync(_viewerId, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
@@ -155,7 +144,7 @@ public sealed class TeamMessageButtonsViewComponentTests
         _teams.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(options.ToDictionary(t => t.TeamId, t =>
             new TeamInfo(t.TeamId, t.TeamName, null, t.TeamName, true, false, SystemTeamType.None,
                 false, false, false, false, Instant.MinValue,
-                [new TeamMemberInfo(Guid.NewGuid(), viewerId, "Viewer", null, null, TeamMemberRole.Coordinator, Instant.MinValue)],
+                [new TeamMemberInfo(Guid.NewGuid(), viewerId, "Viewer", null, TeamMemberRole.Coordinator, Instant.MinValue)],
                 GoogleGroupPrefix: t.GoogleGroupEmail.Split('@')[0])));
         _resources.GetResourcesByTeamIdsAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(options.ToDictionary(t => t.TeamId, t => (IReadOnlyList<GoogleResourceSnapshot>)
@@ -169,6 +158,7 @@ public sealed class TeamMessageButtonsViewComponentTests
 
     private TeamMessageButtonsViewComponent Build(Guid? viewer)
     {
+        if (viewer is { } v) _caller.AsUser(v); else _caller.AsNobody();
         var claims = viewer is { } id ? new[] { new Claim(ClaimTypes.NameIdentifier, id.ToString()) } : [];
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth")) };
         return new TeamMessageButtonsViewComponent(_options)

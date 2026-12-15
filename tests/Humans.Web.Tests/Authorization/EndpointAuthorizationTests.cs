@@ -1,5 +1,6 @@
 using Humans.Finance.Contracts;
 using Humans.Shifts.Contracts;
+using Humans.Surveys.Contracts;
 using Humans.Tickets.Contracts;
 using Humans.Users.Controllers;
 using Humans.Users.Contracts;
@@ -51,15 +52,17 @@ public class EndpointAuthorizationTests
     public static TheoryData<Type, string?, string> CriticalEndpointPolicies => new()
     {
         { typeof(UsersAdminController), "PurgeHuman", "AdminOnly" },
+        { typeof(UsersAdminController), "RequestDeletionOnBehalf", "AdminOnly" },
         { SectionType("Humans.Debug.Controllers.DebugController"), "Logs", "BoardOrAdmin" },
         { SectionType("Humans.Debug.Controllers.DebugController"), "Configuration", "BoardOrAdmin" },
         { SectionType("Humans.Debug.Controllers.DebugController"), "DbStats", "BoardOrAdmin" },
         { SectionType("Humans.Debug.Controllers.DebugController"), "CacheStats", "BoardOrAdmin" },
-        { typeof(UsersAdminController), "Audience", "AdminOnly" },
+        { SectionType("Humans.MailingList.Controllers.MailingListAdminController"), null, "AdminOnly" },
         { typeof(UsersAdminAccountMergesController), null, "AdminOnly" },
+        { typeof(UsersAdminErasedAddressesController), null, "AdminOnly" },
         { SectionType("Humans.Email.Controllers.EmailController"), null, "AdminOnly" },
         { typeof(AdminController), "Index", "AnyAdminRole" },
-        { SectionType("Humans.AuditLog.Controllers.AuditLogController"), "Index", "BoardOrAdmin" },
+        { SectionType("Humans.Audit.Controllers.AuditController"), "Index", "BoardOrAdmin" },
         { SectionType("Humans.Monitor.Controllers.MonitorController"), "CheckDriveActivity", "AdminOnly" },
         { SectionType("Humans.Google.Controllers.GoogleController"), "Resource", "BoardOrAdmin" },
         { SectionType("Humans.Google.Controllers.GoogleController"), "Human", UsersPolicies.Read },
@@ -79,11 +82,29 @@ public class EndpointAuthorizationTests
         { SectionType("Humans.Shifts.Controllers.ShiftDashboardController"), null, ShiftsPolicies.DepartmentRead },
         { SectionType("Humans.Shifts.Controllers.ShiftDashboardController"), "SearchVolunteers", ShiftsPolicies.Manage },
         { SectionType("Humans.Shifts.Controllers.ShiftDashboardController"), "Voluntell", ShiftsPolicies.Manage },
+        { SectionType("Humans.Shifts.Controllers.ShiftCopyAdminController"), null, "AdminOnly" },
+        { SectionType("Humans.Email.Controllers.MemberOutboxController"), "AdminOutbox", UsersPolicies.Read },
+        { SectionType("Humans.Users.Controllers.ProfileViewController"), "RevealMedical", UsersPolicies.MedicalDataViewer },
+        { SectionType("Humans.Tickets.Controllers.TicketController"), "ExportDonations", "AdminOnly" },
+        { SectionType("Humans.LowIncome.Controllers.LowIncomeAdminController"), null, "AdminOnly" },
+        { SectionType("Humans.Preapprovals.Controllers.PreapprovalsAdminController"), "New", FinancePolicies.Manage },
+        { SectionType("Humans.Settings.Controllers.SettingsAdminController"), null, "AdminOnly" },
+        { SectionType("Humans.Surveys.Controllers.SurveyAdminController"), "Approve", SurveysPolicies.Manage },
+        { SectionType("Humans.Surveys.Controllers.SurveyAdminController"), "Reject", SurveysPolicies.Manage },
+        { SectionType("Humans.Surveys.Controllers.SurveyAdminController"), "Open", SurveysPolicies.Manage },
+        { SectionType("Humans.Surveys.Controllers.SurveyAdminController"), "Close", SurveysPolicies.Manage },
+        { SectionType("Humans.Surveys.Controllers.SurveyAdminController"), "SendInvites", SurveysPolicies.Manage },
+        { SectionType("Humans.Surveys.Controllers.SurveyAdminController"), "RankedAvailability", SurveysPolicies.Manage },
+        { SectionType("Humans.Finance.Controllers.FinanceController"), null, FinancePolicies.Read },
+        { SectionType("Humans.Finance.Controllers.FinanceController"), "SupplierRecon", FinancePolicies.Read },
+        { SectionType("Humans.Finance.Controllers.FinanceController"), "StripeRecon", FinancePolicies.Read },
+        { SectionType("Humans.Finance.Controllers.FinanceController"), "RunCreditorLinkCheck", FinancePolicies.Manage },
+        { SectionType("Humans.Finance.Controllers.PaymentDetailsAdminController"), null, "AdminOnly" },
     };
 
     [HumansTheory]
     [MemberData(nameof(CriticalEndpointPolicies))]
-    public void Critical_endpoints_require_expected_policy(Type controllerType, string? actionName, string expectedPolicy)
+    public void CriticalEndpoints_Each_RequiresExpectedPolicy(Type controllerType, string? actionName, string expectedPolicy)
     {
         AssertHasPolicy(controllerType, actionName, expectedPolicy);
     }
@@ -243,7 +264,6 @@ public class EndpointAuthorizationTests
             "HiEventsWebhookController",
             "PretixWebhookController",
             "CampApiController",
-            "ColorPaletteController",
             // API-key authenticated by BackdoorApiKeyAuthFilter, which runs after endpoint authorization.
             "BackdoorAgentController",
             "BackdoorFinanceController",
@@ -274,6 +294,8 @@ public class EndpointAuthorizationTests
             "HomeController.Privacy",
             "HomeController.Error",
             "AboutController.Index",
+            "AboutController.Logos",
+            "AboutController.Accessibility",
             "GuestAccountController.CommunicationPreferences",
             "GuestAccountController.UpdatePreference",
             "TeamController.Index",
@@ -282,6 +304,7 @@ public class EndpointAuthorizationTests
             "CampController.Index",
             "CampController.Details",
             "CampController.SeasonDetails",
+            "FreeCampingController.Index", // Public guide only. The directory requires a signed-in viewer.
             "DebugController.DbVersion",
             "GuideController.Index",
             "GuideController.Document",
@@ -300,6 +323,8 @@ public class EndpointAuthorizationTests
             "TicketBuyController.Index",
             "TicketBuyController.Public",
             "TicketBuyController.SendLink",
+            // What a browser sees at the MCP address: instructions only, no data.
+            "BackdoorController.McpAddress",
         };
 
         var controllerTypes = AllControllerTypes(includeApiControllers: true)

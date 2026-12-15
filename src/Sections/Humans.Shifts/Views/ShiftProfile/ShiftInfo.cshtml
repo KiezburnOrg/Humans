@@ -31,14 +31,14 @@
                     {
                         var isSelected = Model.SelectedSkills.Contains(skill);
                         var emoji = ShiftInfoViewModel.SkillEmoji.GetValueOrDefault(skill, "");
-                        <label class="chip @(isSelected ? "selected" : "")" role="checkbox" aria-checked="@(isSelected ? "true" : "false")" tabindex="0">
+                        <div class="chip @(isSelected ? "selected" : "")" role="checkbox" aria-checked="@(isSelected ? "true" : "false")" tabindex="0">
                             <input type="checkbox" name="SelectedSkills" value="@skill" class="d-none"
                                    @(isSelected ? "checked" : "") />
                             <span class="chip-emoji">@emoji</span> @(string.Equals(skill, "Other", StringComparison.Ordinal) ? SharedLocalizer["Common_Other"] : Localizer[$"Shifts_ShiftInfo_Skill_{skill.Replace(" ", "", StringComparison.Ordinal)}"])
-                        </label>
+                        </div>
                     }
                 </div>
-                <div class="other-text-input mt-3" style="display: @(Model.SelectedSkills.Contains("Other") ? "block" : "none");">
+                <div class="other-text-input mt-3" hidden="@(!Model.SelectedSkills.Contains("Other"))">
                     <input type="text" name="SkillOtherText" class="form-control" maxlength="200"
                            value="@Model.SkillOtherText" placeholder="@Localizer["Shifts_ShiftInfo_OtherSkills"].Value" />
                 </div>
@@ -96,28 +96,28 @@
                     {
                         var isSelected = Model.SelectedLanguages.Contains(lang);
                         var emoji = ShiftInfoViewModel.LanguageEmoji.GetValueOrDefault(lang, "");
-                        <label class="chip @(isSelected ? "selected" : "")" role="checkbox" aria-checked="@(isSelected ? "true" : "false")" tabindex="0">
+                        <div class="chip @(isSelected ? "selected" : "")" role="checkbox" aria-checked="@(isSelected ? "true" : "false")" tabindex="0">
                             <input type="checkbox" name="SelectedLanguages" value="@lang" class="d-none"
                                    @(isSelected ? "checked" : "") />
                             <span class="chip-emoji">@emoji</span> @(string.Equals(lang, "Other", StringComparison.Ordinal) ? SharedLocalizer["Common_Other"].Value : emoji.ToLowerInvariant().ToDisplayLanguageName())
-                        </label>
+                        </div>
                     }
                 </div>
-                <div class="other-text-input mt-3" style="display: @(Model.SelectedLanguages.Contains("Other") ? "block" : "none");">
+                <div class="other-text-input mt-3" hidden="@(!Model.SelectedLanguages.Contains("Other"))">
                     <input type="text" name="LanguageOtherText" class="form-control" maxlength="200"
                            value="@Model.LanguageOtherText" placeholder="@Localizer["Shifts_ShiftInfo_OtherLanguages"].Value" />
                 </div>
             </div>
 
             <div class="d-flex justify-content-between align-items-center mt-4">
-                <button type="button" class="btn btn-outline-secondary" id="backBtn" style="display:none">
+                <button type="button" class="btn btn-outline-secondary" id="backBtn" hidden>
                     &larr; @SharedLocalizer["Common_Back"]
                 </button>
                 <div></div>
                 <button type="button" class="btn btn-primary" id="nextBtn">
                     @Localizer["Shifts_ShiftInfo_Continue"] &rarr;
                 </button>
-                <button type="submit" class="btn btn-primary" id="saveBtn" style="display:none">
+                <button type="submit" class="btn btn-primary" id="saveBtn" hidden>
                     @SharedLocalizer["Common_Save"]
                 </button>
             </div>
@@ -144,14 +144,14 @@
         display: inline-flex; align-items: center; gap: 4px;
         padding: 9px 16px; border-radius: 10px; cursor: pointer;
         background: var(--h-muted-bg); border: 1.5px solid var(--h-muted-border); color: var(--h-chip-text);
-        font-size: 14px; user-select: none; transition: all 0.15s;
+        font-size: 0.875rem; user-select: none; transition: all 0.15s;
     }
     .chip:hover { border-color: var(--h-muted-border-hover); }
     .chip:focus-visible { outline: 2px solid var(--h-focus-ring); outline-offset: 2px; }
     .chip.selected {
         background: var(--h-selected-bg); border-color: var(--h-focus-ring); color: var(--h-focus-ring); font-weight: 500;
     }
-    .chip-emoji { font-size: 16px; min-width: 1.5em; text-align: center; }
+    .chip-emoji { font-size: 1rem; min-width: 1.5em; text-align: center; }
 
     /* Radio cards */
     .radio-card-grid {
@@ -170,9 +170,9 @@
     .radio-card.selected {
         background: var(--h-selected-bg); border-color: var(--h-focus-ring);
     }
-    .rc-emoji { font-size: 24px; margin-bottom: 6px; }
-    .rc-label { font-weight: 600; font-size: 14px; color: var(--h-text); }
-    .rc-desc { font-size: 12px; color: var(--h-muted-text); margin-top: 2px; }
+    .rc-emoji { font-size: 1.5rem; margin-bottom: 6px; }
+    .rc-label { font-weight: 600; font-size: 0.875rem; color: var(--h-text); }
+    .rc-desc { font-size: 0.75rem; color: var(--h-muted-text); margin-top: 2px; }
 </style>
 <script>
 (function() {
@@ -222,9 +222,9 @@
             if (i === n) dot.classList.add('active');
         });
 
-        backBtn.style.display = n === 0 ? 'none' : '';
-        nextBtn.style.display = n === STEPS.length - 1 ? 'none' : '';
-        saveBtn.style.display = n === STEPS.length - 1 ? '' : 'none';
+        backBtn.hidden = n === 0;
+        nextBtn.hidden = n === STEPS.length - 1;
+        saveBtn.hidden = n !== STEPS.length - 1;
     }
 
     backBtn.addEventListener('click', function() { if (current > 0) setStep(current - 1); });
@@ -239,7 +239,7 @@
             chip.setAttribute('aria-checked', cb.checked ? 'true' : 'false');
             var otherInput = chip.closest('.step-pane')?.querySelector('.other-text-input');
             if (otherInput && cb.value === 'Other') {
-                otherInput.style.display = cb.checked ? 'block' : 'none';
+                otherInput.hidden = !cb.checked;
             }
         }
         chip.addEventListener('click', function(e) {

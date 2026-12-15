@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Configuration;
 using Humans.Email.Contracts;
 using Microsoft.AspNetCore.DataProtection;
@@ -49,7 +49,7 @@ public class UserEmailServiceReconcileOAuthTests
             TestUsersEmails.Create(),
             Options.Create(new EmailSettings { BaseUrl = TestUsersEmails.BaseUrl }),
             Substitute.For<IEmailService>(),
-            NullLogger<UserEmailService>.Instance);
+            TestUsersCaller.Create(new FakeCurrentUserContext()), NullLogger<UserEmailService>.Instance);
 
         _userService.ApplyUserEmailReconcilePlanAsync(
                 Arg.Any<Guid>(),
@@ -76,7 +76,7 @@ public class UserEmailServiceReconcileOAuthTests
     }
 
     [HumansFact]
-    public async Task NoChange_TaggedRowAtClaimEmail_NoMutation_NoAudit()
+    public async Task Reconcile_TaggedRowAtClaimEmail_ChangesNothing()
     {
         var userId = Guid.NewGuid();
         var rowId = Guid.NewGuid();
@@ -93,7 +93,7 @@ public class UserEmailServiceReconcileOAuthTests
 
         var result = await _service.ReconcileOAuthIdentityAsync(
             userId, Provider, ProviderKey,
-            claimEmail: "Alice@Example.com", claimEmailVerified: true, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            claimEmail: "Alice@Example.com", claimEmailVerified: true);
 
         result.Outcome.Should().Be(ReconcileOutcome.NoChange);
         result.AffectedRowId.Should().Be(rowId);
@@ -107,7 +107,7 @@ public class UserEmailServiceReconcileOAuthTests
     }
 
     [HumansFact]
-    public async Task EmailRewritten_TaggedRowAtDifferentEmail_NoSiblingHoldsClaim_RewritesInPlace()
+    public async Task Reconcile_TaggedRowOtherEmail_RewritesInPlace()
     {
         var userId = Guid.NewGuid();
         var rowId = Guid.NewGuid();
@@ -126,7 +126,7 @@ public class UserEmailServiceReconcileOAuthTests
 
         var result = await _service.ReconcileOAuthIdentityAsync(
             userId, Provider, ProviderKey,
-            claimEmail: "new@example.com", claimEmailVerified: true, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            claimEmail: "new@example.com", claimEmailVerified: true);
 
         result.Outcome.Should().Be(ReconcileOutcome.EmailRewritten);
         result.AffectedRowId.Should().Be(rowId);
@@ -149,7 +149,7 @@ public class UserEmailServiceReconcileOAuthTests
     }
 
     [HumansFact]
-    public async Task TagMoved_TaggedRowExistsAndSiblingHoldsClaim_UnionsFlagsForceVerifyDeletesOld()
+    public async Task Reconcile_TaggedRowWithSibling_MergesIntoSibling()
     {
         // Signing user has two rows:
         //   tagged row at old@example.com (Provider/ProviderKey set, IsPrimary=true, verified)
@@ -183,7 +183,7 @@ public class UserEmailServiceReconcileOAuthTests
 
         var result = await _service.ReconcileOAuthIdentityAsync(
             userId, Provider, ProviderKey,
-            claimEmail: "New@Example.com", claimEmailVerified: true, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            claimEmail: "New@Example.com", claimEmailVerified: true);
 
         result.Outcome.Should().Be(ReconcileOutcome.TagMoved);
         result.AffectedRowId.Should().Be(siblingId);
@@ -210,7 +210,7 @@ public class UserEmailServiceReconcileOAuthTests
     }
 
     [HumansFact]
-    public async Task TagMoved_NoExistingTaggedRowButSiblingHoldsClaim_AttachesTagToSibling()
+    public async Task Reconcile_SiblingHoldsClaim_TagsSibling()
     {
         // Signing user has one row at the claim email but no tagged row yet
         // (legacy backfill case). Reconcile attaches the tag onto the existing
@@ -231,7 +231,7 @@ public class UserEmailServiceReconcileOAuthTests
 
         var result = await _service.ReconcileOAuthIdentityAsync(
             userId, Provider, ProviderKey,
-            claimEmail: "Match@Example.com", claimEmailVerified: true, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            claimEmail: "Match@Example.com", claimEmailVerified: true);
 
         result.Outcome.Should().Be(ReconcileOutcome.TagMoved);
         result.AffectedRowId.Should().Be(siblingId);
@@ -248,7 +248,7 @@ public class UserEmailServiceReconcileOAuthTests
     }
 
     [HumansFact]
-    public async Task NewRowCreated_NoTaggedRow_NoSibling_NoCrossUser_InsertsVerifiedTaggedRow()
+    public async Task Reconcile_NoTaggedRow_InsertsVerifiedTaggedRow()
     {
         var userId = Guid.NewGuid();
         _repository.GetUserEmailsByUserIdAsync(userId, Arg.Any<CancellationToken>())
@@ -263,7 +263,7 @@ public class UserEmailServiceReconcileOAuthTests
 
         var result = await _service.ReconcileOAuthIdentityAsync(
             userId, Provider, ProviderKey,
-            claimEmail: "new@example.com", claimEmailVerified: true, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            claimEmail: "new@example.com", claimEmailVerified: true);
 
         result.Outcome.Should().Be(ReconcileOutcome.NewRowCreated);
         planned.Should().NotBeNull();
@@ -284,7 +284,7 @@ public class UserEmailServiceReconcileOAuthTests
     [HumansTheory]
     [Xunit.InlineData(true)]
     [Xunit.InlineData(false)]
-    public async Task CrossUserBlocked_OtherUserHoldsClaim_NoMutation_AuditedAttempt(bool claimEmailVerified)
+    public async Task Reconcile_OtherUserHoldsClaim_AuditsBlockedAttempt(bool claimEmailVerified)
     {
         var signingUserId = Guid.NewGuid();
         var otherUserId = Guid.NewGuid();
@@ -318,7 +318,7 @@ public class UserEmailServiceReconcileOAuthTests
         var result = await _service.ReconcileOAuthIdentityAsync(
             signingUserId, Provider, ProviderKey,
             claimEmail: "shared@example.com",
-            claimEmailVerified: claimEmailVerified, cancellationToken: Xunit.TestContext.Current.CancellationToken);
+            claimEmailVerified: claimEmailVerified);
 
         result.Outcome.Should().Be(ReconcileOutcome.CrossUserBlocked);
         result.BlockingUserId.Should().Be(otherUserId);

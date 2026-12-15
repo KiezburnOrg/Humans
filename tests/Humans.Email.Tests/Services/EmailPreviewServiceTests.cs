@@ -9,11 +9,11 @@ namespace Humans.Email.Tests.Services;
 public sealed class EmailPreviewServiceTests
 {
     [HumansFact]
-    public void RenderSystemMessage_uses_the_canonical_body_composer()
+    public void RenderSystemMessage_Body_UsesCanonicalComposer()
     {
         var composer = Substitute.For<IEmailBodyComposer>();
         composer.Compose("<p>Invitation</p>").Returns(("<html>Branded invitation</html>", "Invitation"));
-        var sut = new EmailPreviewService(composer);
+        var sut = new EmailPreviewService(composer, []);
         var message = new EmailMessage(
             "tester@example.com", "Tester", Guid.NewGuid(), "Survey subject", "<p>Invitation</p>",
             "survey_invitation", MessageCategory.System);
@@ -26,10 +26,10 @@ public sealed class EmailPreviewServiceTests
     }
 
     [HumansFact]
-    public void RenderSystemMessage_rejects_opt_outable_messages()
+    public void RenderSystemMessage_OptOutableMessage_IsRejected()
     {
         var composer = Substitute.For<IEmailBodyComposer>();
-        var sut = new EmailPreviewService(composer);
+        var sut = new EmailPreviewService(composer, []);
         var message = new EmailMessage(
             "tester@example.com", "Tester", Guid.NewGuid(), "Team update", "<p>Update</p>",
             "added_to_team", MessageCategory.TeamUpdates);
@@ -42,11 +42,11 @@ public sealed class EmailPreviewServiceTests
     }
 
     [HumansFact]
-    public void RenderMarkdown_always_on_category_has_no_unsubscribe_placeholder()
+    public void RenderMarkdown_AlwaysOnCategory_HasNoUnsubscribe()
     {
         var composer = Substitute.For<IEmailBodyComposer>();
         composer.Compose(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>()).Returns(("<html>Branded</html>", "Plain"));
-        var sut = new EmailPreviewService(composer);
+        var sut = new EmailPreviewService(composer, []);
 
         var preview = sut.RenderMarkdown("Subject", "**Hello**", MessageCategory.System);
 
@@ -55,11 +55,11 @@ public sealed class EmailPreviewServiceTests
     }
 
     [HumansFact]
-    public void RenderMarkdown_opt_outable_category_gets_placeholder_unsubscribe_footer()
+    public void RenderMarkdown_OptOutableCategory_GetsUnsubscribeFooter()
     {
         var composer = Substitute.For<IEmailBodyComposer>();
         composer.Compose(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>()).Returns(("<html>Branded</html>", "Plain"));
-        var sut = new EmailPreviewService(composer);
+        var sut = new EmailPreviewService(composer, []);
 
         sut.RenderMarkdown("Subject", "Hi", MessageCategory.FacilitatedMessages);
 
@@ -67,18 +67,18 @@ public sealed class EmailPreviewServiceTests
     }
 
     [HumansFact]
-    public void RenderMarkdown_no_category_has_no_unsubscribe_placeholder()
+    public void RenderMarkdown_NoCategory_HasNoUnsubscribe()
     {
         var composer = Substitute.For<IEmailBodyComposer>();
         composer.Compose(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>()).Returns(("<html>Branded</html>", "Plain"));
-        var sut = new EmailPreviewService(composer);
+        var sut = new EmailPreviewService(composer, []);
 
         sut.RenderMarkdown("Subject", "Hi");
 
         composer.Received(1).Compose(Arg.Any<string>(), null, CultureInfo.CurrentUICulture.Name);
     }
     [HumansFact]
-    public void Compose_MarkdownTableRetainsRowsAndCellsInPlainText()
+    public void Compose_MarkdownTable_KeepsCellsInPlainText()
     {
         var environment = Substitute.For<Microsoft.Extensions.Hosting.IHostEnvironment>();
         environment.EnvironmentName.Returns("Production");
@@ -103,7 +103,7 @@ public sealed class EmailPreviewServiceTests
         var composer = new BrandedEmailBodyComposer(
             Microsoft.Extensions.Options.Options.Create(new Base.Configuration.EmailSettings()), environment);
 
-        var preview = new EmailPreviewService(composer).RenderMarkdown("Subject", "Hi", MessageCategory.Governance);
+        var preview = new EmailPreviewService(composer, []).RenderMarkdown("Subject", "Hi", MessageCategory.Governance);
 
         var resources = new System.Resources.ResourceManager(typeof(EmailResource));
         preview.HtmlBody.Should().Contain(resources.GetString("Email_UnsubscribeFooter", CultureInfo.GetCultureInfo(callerCulture)))

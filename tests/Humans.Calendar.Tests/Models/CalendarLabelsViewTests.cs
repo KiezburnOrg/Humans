@@ -1,5 +1,5 @@
-using Humans.AuditLog.Contracts;
-using Humans.AuditLog.ViewComponents;
+using Humans.Audit.Contracts;
+using Humans.Audit.ViewComponents;
 using Humans.Calendar.Services.Dtos;
 using System.Text.Encodings.Web;
 using AwesomeAssertions;
@@ -27,6 +27,26 @@ public class CalendarLabelsViewTests
 {
     private static readonly Instant Now = Instant.FromUtc(2026, 7, 15, 10, 0);
 
+    [HumansFact]
+    public async Task MonthGrid_Rendered_CarriesPaletteHooks()
+    {
+        using var culture = new CultureScope("en");
+        var start = Instant.FromUtc(2026, 7, 6, 10, 0);
+        var own = new CalendarOccurrence(Guid.NewGuid(), start, start + Duration.FromHours(1), false,
+            "Own", null, null, null, "Team", false, null);
+        var contributed = own with { EventId = Guid.Empty, Title = "Contributed", Source = "Workgroups" };
+        var banner = own with { Title = "Banner", OccurrenceEndUtc = start + Duration.FromDays(2) };
+
+        var july = await RenderAsync("Index", new CalendarMonthViewModel(new YearMonth(2026, 7), [own, contributed, banner], null, "Europe/Madrid"));
+        var august = await RenderAsync("Index", new CalendarMonthViewModel(new YearMonth(2026, 8), [], null, "Europe/Madrid"));
+
+        july.Split("data-today").Should().HaveCount(2, "only today's date carries the mark");
+        july.Should().Contain("data-today>15</div>");
+        july.Should().Contain("data-source=\"Workgroups\"");
+        july.Split("data-source=\"Calendar\"").Should().HaveCount(5, "one single-day event and a banner over three days");
+        august.Should().NotContain("data-today");
+    }
+
     [HumansTheory]
     [Xunit.MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
     public async Task MonthHeadings_UseUiLanguageWithEnglishInputCulture(string language)
@@ -46,7 +66,7 @@ public class CalendarLabelsViewTests
 
     [HumansTheory]
     [Xunit.MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
-    public async Task WeekdayLabels_UseUiLanguageAndPreserveRecurrenceCodes(string language)
+    public async Task WeekdayLabels_UiLanguage_KeepRecurrenceCodes(string language)
     {
         using var inputCulture = new CultureScope("en");
         CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
@@ -68,8 +88,8 @@ public class CalendarLabelsViewTests
     {
         using var culture = new CultureScope("en");
         var now = Instant.FromUtc(2026, 7, 1, 0, 0);
-        var detail = new CalendarEventDetail(Guid.NewGuid(), "Fixture", null, null, null,
-            Guid.NewGuid(), now, now + Duration.FromHours(1), false, null, null, now, now);
+        var detail = new CalendarEventInfo(Guid.NewGuid(), "Fixture", null, null, null,
+            Guid.NewGuid(), now, now + Duration.FromHours(1), false, null, null, RecurrenceUntilUtc: null, now, now, Exceptions: []);
         var model = new CalendarEventViewModel(detail, "Team", [], "Europe/Madrid");
 
         var html = await RenderAsync("Event", model);
@@ -107,23 +127,24 @@ public class CalendarLabelsViewTests
     }
 
     [HumansFact]
-    public async Task MonthGrid_MarksTodayWithEventSources()
+    public async Task OccurrenceLabel_TeamPage_OmitsOwnerSuffix()
     {
-        using var culture = new CultureScope("en");
+        using var culture = new CultureScope(CultureCatalog.CanonicalLegalCultureCode);
         var start = Instant.FromUtc(2026, 7, 6, 10, 0);
-        var own = new CalendarOccurrence(Guid.NewGuid(), start, start + Duration.FromHours(1), false,
-            "Own", null, null, null, "Team", false, null);
-        var contributed = own with { EventId = Guid.Empty, Title = "Contributed", Source = "Workgroups" };
-        var banner = own with { Title = "Banner", OccurrenceEndUtc = start + Duration.FromDays(2) };
+        var owned = new CalendarOccurrence(Guid.NewGuid(), start, start + Duration.FromHours(1), false,
+            "Own event", null, null, null, "Owner team", false, null);
+        CalendarOccurrence[] items = [owned];
+        var month = new CalendarMonthViewModel(new YearMonth(2026, 7), items, null, "Europe/Madrid");
 
-        var july = await RenderAsync("Index", new CalendarMonthViewModel(new YearMonth(2026, 7), [own, contributed, banner], null, "Europe/Madrid"));
-        var august = await RenderAsync("Index", new CalendarMonthViewModel(new YearMonth(2026, 8), [], null, "Europe/Madrid"));
-
-        july.Split("data-today").Should().HaveCount(2, "only today's date carries the mark");
-        july.Should().Contain("data-today>15</div>");
-        july.Should().Contain("data-source=\"Workgroups\"");
-        july.Split("data-source=\"Calendar\"").Should().HaveCount(5, "one single-day event and a banner over three days");
-        august.Should().NotContain("data-today");
+        foreach (var page in new[] { "List", "Team", "Agenda" })
+        {
+            object model = string.Equals(page, "Agenda", StringComparison.Ordinal)
+                ? new CalendarAgendaViewModel(start, start + Duration.FromDays(4), items, "Europe/Madrid")
+                : month;
+            var html = System.Net.WebUtility.HtmlDecode(await RenderAsync(page, model));
+            html.Contains("— Owner team</small>", StringComparison.Ordinal).Should()
+                .Be(!string.Equals(page, "Team", StringComparison.Ordinal), page);
+        }
     }
 
     private static async Task<string> RenderAsync(string page, object model)

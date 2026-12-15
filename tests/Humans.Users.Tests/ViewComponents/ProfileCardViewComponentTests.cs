@@ -53,7 +53,7 @@ public sealed class ProfileCardViewComponentTests
         roles.IsUserBoardMemberAsync(survivorId, Arg.Any<CancellationToken>()).Returns(survivorIsBoard);
         roles.IsUserBoardMemberAsync(cookieId, Arg.Any<CancellationToken>()).Returns(!survivorIsBoard);
         var contacts = Substitute.For<IContactFieldService>();
-        contacts.GetViewerAccessLevelAsync(targetId, survivorId, Arg.Any<CancellationToken>())
+        contacts.GetViewerAccessLevelAsync(targetId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.CoordinatorsAndBoard);
         var emails = Substitute.For<IUserEmailService>();
         var teams = Substitute.For<ITeamService>();
@@ -91,7 +91,7 @@ public sealed class ProfileCardViewComponentTests
             .Should().BeOfType<ProfileCardViewModel>().Which;
         model.CanViewLegalName.Should().Be(survivorIsBoard);
         model.FirstName.Should().Be(survivorIsBoard ? "Private name" : null);
-        await contacts.Received(1).GetVisibleContactFieldsAsync(targetId, survivorId, Arg.Any<CancellationToken>());
+        await contacts.Received(1).GetVisibleContactFieldsAsync(targetId, Arg.Any<CancellationToken>());
         await emails.Received(1).GetVisibleEmailsAsync(targetId,
             ContactFieldVisibility.CoordinatorsAndBoard, Arg.Any<CancellationToken>());
         await roles.DidNotReceive().IsUserBoardMemberAsync(cookieId, Arg.Any<CancellationToken>());
@@ -119,7 +119,7 @@ public sealed class ProfileCardViewComponentTests
     [Xunit.InlineData("Public")]
     [Xunit.InlineData("Self")]
     [Xunit.InlineData("Admin")]
-    public async Task TeamNames_PublicCardHidesHiddenParents_WhileSelfAndAdminKeepThem(string mode)
+    public async Task TeamNames_PublicCard_HidesHiddenParents(string mode)
     {
         var viewMode = Enum.Parse<ProfileCardViewMode>(mode);
         var userId = Guid.NewGuid();
@@ -129,7 +129,7 @@ public sealed class ProfileCardViewComponentTests
             UserInfo.Create(new User { Id = userId, BurnerName = "Ada" }, [], [], null)));
         var parent = new TeamInfo(Guid.NewGuid(), "Hidden", null, "hidden", true, false,
             SystemTeamType.None, false, false, true, false, now,
-            [new(Guid.NewGuid(), userId, "Ada", null, null, TeamMemberRole.Member, now)]);
+            [new(Guid.NewGuid(), userId, "Ada", null, TeamMemberRole.Member, now)]);
         var child = parent with { Id = Guid.NewGuid(), Name = "Visible", Slug = "visible", IsHidden = false, ParentTeamId = parent.Id };
         var teams = Substitute.For<ITeamService>();
         teams.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<Guid, TeamInfo>
@@ -164,37 +164,48 @@ public sealed class ProfileCardViewComponentTests
             ? new[] { "Visible" } : new[] { "Hidden", "Hidden - Visible" });
     }
 
-    [HumansFact]
-    public async Task InvokeAsync_RequestAborted_PropagatesCancellation()
+    [HumansTheory]
+    [Xunit.InlineData(ContactFieldVisibility.BoardOnly, true)]
+    [Xunit.InlineData(ContactFieldVisibility.MyTeams, false)]
+    public async Task MessageButton_ShownEmail_ReplacesButton(ContactFieldVisibility visibility, bool button)
     {
-        using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
+        var ownerId = Guid.NewGuid();
         var users = Substitute.For<IUserService>();
-        users.GetUserInfoAsync(Arg.Any<Guid>(), aborted.Token)
-            .Returns(_ => ValueTask.FromException<UserInfo?>(new OperationCanceledException(aborted.Token)));
-        var component = new ProfileCardViewComponent(
-            users, Substitute.For<IContactFieldService>(), Substitute.For<IUserEmailService>(),
-            Substitute.For<ITeamService>(), Substitute.For<ISystemRoleService>(),
-            Substitute.For<ICommunicationPreferenceService>())
+        users.GetUserInfoAsync(ownerId, Arg.Any<CancellationToken>()).Returns(
+            UserInfo.Create(new User { Id = ownerId, BurnerName = "Ada" }, [], [], UserFixtures.Profile()));
+        var teams = Substitute.For<ITeamService>();
+        teams.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<Guid, TeamInfo>());
+        var emails = Substitute.For<IUserEmailService>();
+        emails.GetVisibleEmailsAsync(ownerId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
+            .Returns([new UserEmailDto("ada@example.com", true, visibility)]);
+        var preferences = Substitute.For<ICommunicationPreferenceService>();
+        preferences.AcceptsFacilitatedMessagesAsync(ownerId, Arg.Any<CancellationToken>()).Returns(true);
+        var component = new ProfileCardViewComponent(users, Substitute.For<IContactFieldService>(),
+            emails, teams, Substitute.For<ISystemRoleService>(), preferences)
         {
             ViewComponentContext = new ViewComponentContext
             {
                 ViewContext = new ViewContext
                 {
-                    HttpContext = new DefaultHttpContext { RequestAborted = aborted.Token }
+                    HttpContext = new DefaultHttpContext(),
+                    ViewData = new ViewDataDictionary(new EmptyModelMetadataProvider(), new ModelStateDictionary())
                 }
             }
         };
 
-        var act = () => component.InvokeAsync(Guid.NewGuid(), ProfileCardViewMode.Self);
+        var result = await component.InvokeAsync(ownerId, ProfileCardViewMode.Admin);
 
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        var model = result.Should().BeOfType<ViewViewComponentResult>().Which.ViewData!.Model
+            .Should().BeOfType<ProfileCardViewModel>().Which;
+        model.CanSendMessage.Should().Be(button);
+        model.PublicUserEmails.Should().HaveCount(button ? 0 : 1);
     }
+
     [HumansTheory]
     [Xunit.InlineData(ProfileCardViewMode.Public)]
     [Xunit.InlineData(ProfileCardViewMode.Self)]
     [Xunit.InlineData(ProfileCardViewMode.Admin)]
-    public async Task Identity_UsesTheCanonicalUserName_WhilePreservingPrivateProfileFields(ProfileCardViewMode viewMode)
+    public async Task Identity_Rendered_UsesCanonicalUserName(ProfileCardViewMode viewMode)
     {
         var userId = Guid.NewGuid();
         const string name = "Canonical <script>&";
@@ -208,8 +219,12 @@ public sealed class ProfileCardViewComponentTests
         url.Action(Arg.Any<UrlActionContext>()).Returns("/old-picture-projection");
         var preferences = Substitute.For<ICommunicationPreferenceService>();
         preferences.AcceptsFacilitatedMessagesAsync(userId, Arg.Any<CancellationToken>()).Returns(true);
+        var emails = Substitute.For<IUserEmailService>();
+        emails.GetVisibleEmailsAsync(userId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
+            .Returns([new UserEmailDto("board@example.com", true,
+                ContactFieldVisibility.BoardOnly)]);
         var component = new ProfileCardViewComponent(users, Substitute.For<IContactFieldService>(),
-            Substitute.For<IUserEmailService>(), teams, Substitute.For<ISystemRoleService>(), preferences)
+            emails, teams, Substitute.For<ISystemRoleService>(), preferences)
         {
             Url = url,
             ViewComponentContext = new ViewComponentContext
@@ -230,7 +245,7 @@ public sealed class ProfileCardViewComponentTests
 
         var html = await RenderAsync(model, users);
 
-        var heading = Regex.Match(html, "<h4>(?<heading>.*?)</h4>", RegexOptions.Singleline | RegexOptions.NonBacktracking).Groups["heading"].Value;
+        var heading = Regex.Match(html, "<h3[^>]*>(?<heading>.*?)</h3>", RegexOptions.Singleline | RegexOptions.NonBacktracking).Groups["heading"].Value;
         WebUtility.HtmlDecode(Regex.Replace(heading, "<[^>]*>", string.Empty, RegexOptions.NonBacktracking)).Trim()
             .Should().Be(name);
         html.Should().Contain(HtmlEncoder.Default.Encode(name)).And.NotContain("Stale profile name")
@@ -242,6 +257,11 @@ public sealed class ProfileCardViewComponentTests
             new ResourceManager(typeof(UsersResource)).GetString("Users_SendMessage_Button", CultureInfo.CurrentUICulture)!, name);
         var text = WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]*>", string.Empty, RegexOptions.NonBacktracking));
         text.Contains(messageLabel, StringComparison.Ordinal).Should().Be(viewMode != ProfileCardViewMode.Self);
+        // A link inside the button splits it in two.
+        var button = Regex.Match(html, "btn-outline-primary\"[^>]*>\\s*<i class=\"fa-solid fa-envelope me-1\"></i>(?<inner>.*?)</a>",
+            RegexOptions.Singleline | RegexOptions.NonBacktracking);
+        button.Success.Should().Be(viewMode != ProfileCardViewMode.Self);
+        button.Groups["inner"].Value.Should().NotContain("<a");
     }
 
     private static async Task<string> RenderAsync(ProfileCardViewModel model, IUserService users)
@@ -274,7 +294,12 @@ public sealed class ProfileCardViewComponentTests
         var result = services.GetRequiredService<IRazorViewEngine>()
             .GetView(null, "/Views/Shared/Components/ProfileCard/Default.cshtml", isMainPage: false);
         result.Success.Should().BeTrue();
-        var http = new DefaultHttpContext { RequestServices = services };
+        var http = new DefaultHttpContext
+        {
+            RequestServices = services,
+            // Signed in, so names render as links.
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test")),
+        };
         var route = new RouteData();
         route.Values["controller"] = "Profile";
         var action = new ActionContext(http, route, new Microsoft.AspNetCore.Mvc.Abstractions.ActionDescriptor());

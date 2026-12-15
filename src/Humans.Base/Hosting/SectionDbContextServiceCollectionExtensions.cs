@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 
 namespace Humans.Base.Hosting;
 
@@ -28,7 +29,7 @@ public static class SectionDbContextServiceCollectionExtensions
     {
         var historyTable = SectionMigrationsHistory.TableFor<TContext>();
 
-        services.AddDbContext<TContext>((sp, options) =>
+        services.AddDbContextFactory<TContext>((sp, options) =>
         {
             ConfigureNpgsql(sp, options, typeof(TContext), historyTable);
             options.AddInterceptors(sp.GetRequiredService<QueryMonitoringInterceptor>());
@@ -39,13 +40,6 @@ public static class SectionDbContextServiceCollectionExtensions
                 options.EnableSensitiveDataLogging();
                 options.EnableDetailedErrors();
             }
-        }, optionsLifetime: ServiceLifetime.Singleton);
-
-        services.AddDbContextFactory<TContext>((sp, options) =>
-        {
-            ConfigureNpgsql(sp, options, typeof(TContext), historyTable);
-            options.AddInterceptors(sp.GetServices<IInterceptor>());
-            options.ConfigureWarnings(w => w.Ignore(CoreEventId.FirstWithoutOrderByAndFilterWarning));
         });
 
         services.AddSingleton(new SectionDbContextRegistration(typeof(TContext), sentinelTable));
@@ -59,12 +53,20 @@ public static class SectionDbContextServiceCollectionExtensions
         Type contextType,
         string migrationsHistoryTable)
     {
-        options.UseNpgsql(sp.GetRequiredService<NpgsqlDataSource>(), npgsqlOptions =>
-        {
-            npgsqlOptions.UseNodaTime();
-            npgsqlOptions.MigrationsAssembly(contextType.Assembly.GetName().Name!);
-            npgsqlOptions.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
-            npgsqlOptions.MigrationsHistoryTable(migrationsHistoryTable);
-        });
+        options.UseNpgsql(sp.GetRequiredService<NpgsqlDataSource>(),
+            npgsqlOptions => ConfigureNpgsql(npgsqlOptions, contextType, migrationsHistoryTable));
+    }
+
+    /// <summary>The Npgsql options the runtime registration and <see cref="SectionDesignTimeDbContextFactory{TContext}"/>
+    /// share, so a CI apply writes the history table the app reads.</summary>
+    internal static void ConfigureNpgsql(
+        NpgsqlDbContextOptionsBuilder npgsqlOptions,
+        Type contextType,
+        string migrationsHistoryTable)
+    {
+        npgsqlOptions.UseNodaTime();
+        npgsqlOptions.MigrationsAssembly(contextType.Assembly.GetName().Name);
+        npgsqlOptions.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
+        npgsqlOptions.MigrationsHistoryTable(migrationsHistoryTable);
     }
 }

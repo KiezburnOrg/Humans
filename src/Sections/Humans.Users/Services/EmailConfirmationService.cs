@@ -27,6 +27,9 @@ internal enum EmailConfirmationState
 
     /// <summary>A merge is needed but one of the two accounts is rejected, suspended by an admin or being deleted.</summary>
     MergeBlocked,
+
+    /// <summary>The address belongs to an erased account: confirming refused and removed the pending row.</summary>
+    Erased,
 }
 
 /// <summary>What <see cref="EmailConfirmationService.ReadAsync"/> found behind a link.</summary>
@@ -60,6 +63,7 @@ internal sealed class EmailConfirmationService(
     IUserManagement userService,
     IAccountMergeService mergeService,
     IServiceProvider serviceProvider,
+    UsersCaller usersCaller,
     ILogger<EmailConfirmationService> logger) : IApplicationService
 {
     internal static readonly TimeSpan LinkLifetime = TimeSpan.FromHours(1);
@@ -75,8 +79,11 @@ internal sealed class EmailConfirmationService(
     private static ITimeLimitedDataProtector Protector(IDataProtectionProvider dataProtection) =>
         dataProtection.CreateProtector("Users.EmailConfirmation").ToTimeLimitedDataProtector();
 
-    public async Task<EmailConfirmation> ReadAsync(
-        string? token, Guid signedInUserId, CancellationToken ct = default)
+    /// <summary>What the link may do for the signed-in caller.</summary>
+    public async Task<EmailConfirmation> ReadAsync(string? token, CancellationToken ct = default) =>
+        await ReadCoreAsync(token, await usersCaller.RequireUserIdAsync(ct), ct);
+
+    private async Task<EmailConfirmation> ReadCoreAsync(string? token, Guid signedInUserId, CancellationToken ct)
     {
         if (ParseToken(token) is not (var askingUserId, var emailId))
             return new(EmailConfirmationState.Invalid);
@@ -108,16 +115,18 @@ internal sealed class EmailConfirmationService(
     }
 
     /// <summary>Confirms the address when no other account has it; any other state is returned untouched.</summary>
-    public async Task<EmailConfirmation> ConfirmAsync(
-        string? token, Guid signedInUserId, CancellationToken ct = default)
+    public async Task<EmailConfirmation> ConfirmAsync(string? token, CancellationToken ct = default)
     {
-        var confirmation = await ReadAsync(token, signedInUserId, ct);
+        var signedInUserId = await usersCaller.RequireUserIdAsync(ct);
+        var confirmation = await ReadCoreAsync(token, signedInUserId, ct);
         if (confirmation.State != EmailConfirmationState.Confirm)
             return confirmation;
 
         var (_, emailId) = ParseToken(token)!.Value;
         var update = await userService.UpdateUserEmailAsync(
             signedInUserId, emailId, new UserEmailUpdateCommand(MarkVerified: true), ct);
+        if (string.Equals(update.ErrorKey, UserService.ErasedErrorKey, StringComparison.Ordinal))
+            return new(EmailConfirmationState.Erased, signedInUserId, confirmation.Email);
         if (!update.Succeeded)
         {
             logger.LogWarning("Email confirmation refused for user {UserId}, email row {EmailId}: {Reason}",
@@ -134,9 +143,10 @@ internal sealed class EmailConfirmationService(
     /// <paramref name="keepUserId"/> must name one of the two.
     /// </summary>
     public async Task<EmailMergeOutcome> MergeAsync(
-        string? token, Guid signedInUserId, Guid? keepUserId, CancellationToken ct = default)
+        string? token, Guid? keepUserId, CancellationToken ct = default)
     {
-        var confirmation = await ReadAsync(token, signedInUserId, ct);
+        var signedInUserId = await usersCaller.RequireUserIdAsync(ct);
+        var confirmation = await ReadCoreAsync(token, signedInUserId, ct);
         if (confirmation.State != EmailConfirmationState.Merge || confirmation.OtherUserId is not { } otherUserId)
             return new(confirmation.State);
 

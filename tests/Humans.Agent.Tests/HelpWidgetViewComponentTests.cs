@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Agent.Domain;
-using Humans.Agent.Models;
 using Humans.Agent.Services;
 using Humans.Agent.ViewComponents;
 using Humans.Base.Interfaces;
@@ -21,14 +20,11 @@ public sealed class HelpWidgetViewComponentTests
 {
     private sealed class FixedAgent(bool enabled) : IAgentSettingsService
     {
-        public AgentSettingsDto Current { get; } = new(enabled, "claude-sonnet-4-6", 30, 10, 50000, 90, Instant.FromUtc(2026, 11, 30, 0, 0));
+        public AgentSettingsDto Current { get; } = new(enabled, 30, 10, 50000, 90, Instant.FromUtc(2026, 11, 30, 0, 0));
 
         public Task LoadAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task UpdateAsync(Action<AgentSettings> mutator, Guid actorUserId, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
-
-        public Task<AgentModelOptions> GetModelOptionsAsync(CancellationToken cancellationToken) =>
+        public Task UpdateAsync(Action<AgentSettings> mutator, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }
 

@@ -1,3 +1,5 @@
+using Humans.Permissions.Contracts;
+using Humans.Base.Extensions;
 using Humans.Shifts.Domain;
 using Humans.Auth.Contracts;
 using Humans.Teams.Domain;
@@ -49,6 +51,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         _service = new ShiftManagementService(
             new ShiftRepository(ShiftsDbFactory, ShiftsDb, Clock),
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
@@ -66,22 +69,22 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetStaffingSnapshot_CountsAShiftOnItsOwnDayOnly()
+    public async Task GetStaffingSnapshot_Shift_CountsOnOwnDayOnly()
     {
         var (es, rota) = SeedScenario();
         SeedShift(rota, dayOffset: 2, min: 1, max: 4);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var snapshot = await _service.GetStaffingSnapshotAsync(es.Id);
 
         snapshot.StaffingData.Where(d => d.TotalSlots > 0)
-            .Select(d => d.DayOffset).Should().Equal(2);
-        snapshot.StaffingData.Single(d => d.DayOffset == 1).TotalSlots.Should().Be(0);
-        snapshot.StaffingData.Single(d => d.DayOffset == 3).TotalSlots.Should().Be(0);
+            .Select(d => d.DateLabel).Should().Equal(Calendars[es.Id].GateOpeningDate.PlusDays(2).ToWeekdayDayMonth());
+        snapshot.StaffingData.Single(d => string.Equals(d.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(1).ToWeekdayDayMonth(), StringComparison.Ordinal)).TotalSlots.Should().Be(0);
+        snapshot.StaffingData.Single(d => string.Equals(d.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(3).ToWeekdayDayMonth(), StringComparison.Ordinal)).TotalSlots.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task GetStaffingSnapshot_SumsSlotsAndConfirmedAcrossEveryShiftOnTheDay()
+    public async Task GetStaffingSnapshot_ShiftsOnDay_AreSummed()
     {
         var (es, rota) = SeedScenario();
         var morning = SeedShift(rota, dayOffset: 2, min: 1, max: 4);
@@ -89,10 +92,10 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         SeedSignup(morning, SeedUser("Alice").Id, SignupStatus.Confirmed);
         SeedSignup(morning, SeedUser("Bob").Id, SignupStatus.Pending);
         SeedSignup(evening, SeedUser("Carol").Id, SignupStatus.Confirmed);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var day = (await _service.GetStaffingSnapshotAsync(es.Id))
-            .StaffingData.Single(d => d.DayOffset == 2);
+            .StaffingData.Single(d => string.Equals(d.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(2).ToWeekdayDayMonth(), StringComparison.Ordinal));
 
         day.TotalSlots.Should().Be(11);
         day.MinSlots.Should().Be(4);
@@ -107,15 +110,15 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     public async Task GetStaffingSnapshot_LabelsEachDayByItsPeriod(int dayOffset, string expected)
     {
         var (es, _) = SeedScenario();
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var snapshot = await _service.GetStaffingSnapshotAsync(es.Id);
 
-        snapshot.StaffingData.Single(d => d.DayOffset == dayOffset).Period.Should().Be(expected);
+        snapshot.StaffingData.Single(d => string.Equals(d.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(dayOffset).ToWeekdayDayMonth(), StringComparison.Ordinal)).Period.Should().Be(expected);
     }
 
     [HumansFact]
-    public async Task GetStaffingSnapshot_ScalesHoursByMaxVolunteers_AndBucketsThemByRotaPriority()
+    public async Task GetStaffingSnapshot_Hours_ScaledByMaxVolunteers()
     {
         var (es, essentialRota) = SeedScenario(ShiftPriority.Essential);
         var importantRota = SeedRota(es, essentialRota.TeamId, ShiftPriority.Important);
@@ -123,16 +126,16 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         SeedShift(essentialRota, dayOffset: 2, min: 1, max: 3, durationHours: 4);
         SeedShift(importantRota, dayOffset: 2, min: 1, max: 2, durationHours: 5, startHour: 13);
         SeedShift(normalRota, dayOffset: 2, min: 1, max: 1, durationHours: 6, startHour: 19);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var hours = (await _service.GetStaffingSnapshotAsync(es.Id))
-            .StaffingHours.Single(h => h.DayOffset == 2);
+            .StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(2).ToWeekdayDayMonth(), StringComparison.Ordinal));
 
         hours.EssentialHours.Should().Be(12);
         hours.ImportantHours.Should().Be(10);
         hours.NormalHours.Should().Be(5);
         (await _service.GetStaffingSnapshotAsync(es.Id))
-            .StaffingHours.Single(h => h.DayOffset == 3).NormalHours.Should().Be(1);
+            .StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(3).ToWeekdayDayMonth(), StringComparison.Ordinal)).NormalHours.Should().Be(1);
     }
 
     [HumansTheory]
@@ -144,13 +147,13 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     {
         var (es, rota) = SeedScenario();
         SeedShift(rota, dayOffset: 2, min: 1, max: 3, durationHours: durationHours, startHour: 22);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var snapshot = await _service.GetStaffingSnapshotAsync(es.Id);
 
-        snapshot.StaffingHours.Single(h => h.DayOffset == 2).NormalHours.Should().Be(firstDayHours * 3);
-        snapshot.StaffingHours.Single(h => h.DayOffset == 3).NormalHours.Should().Be(secondDayHours * 3);
-        snapshot.StaffingHours.Single(h => h.DayOffset == 4).NormalHours.Should().Be(thirdDayHours * 3);
+        snapshot.StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(2).ToWeekdayDayMonth(), StringComparison.Ordinal)).NormalHours.Should().Be(firstDayHours * 3);
+        snapshot.StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(3).ToWeekdayDayMonth(), StringComparison.Ordinal)).NormalHours.Should().Be(secondDayHours * 3);
+        snapshot.StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(4).ToWeekdayDayMonth(), StringComparison.Ordinal)).NormalHours.Should().Be(thirdDayHours * 3);
         snapshot.StaffingHours.Sum(h => h.NormalHours).Should().Be(durationHours * 3);
     }
 
@@ -161,43 +164,30 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         int month, int day, double durationHours, double transitionDayHours)
     {
         var (es, rota) = SeedScenario();
-        es.GateOpeningDate = new LocalDate(2026, month, day);
+        Calendars[es.Id].GateOpeningDate = new LocalDate(2026, month, day);
         SeedShift(rota, dayOffset: 0, min: 1, max: 2, durationHours: durationHours, startHour: 0);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var snapshot = await _service.GetStaffingSnapshotAsync(es.Id);
 
-        snapshot.StaffingHours.Single(h => h.DayOffset == 0).NormalHours.Should().Be(transitionDayHours * 2);
-        snapshot.StaffingHours.Single(h => h.DayOffset == 1).NormalHours.Should().Be(2);
+        snapshot.StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(0).ToWeekdayDayMonth(), StringComparison.Ordinal)).NormalHours.Should().Be(transitionDayHours * 2);
+        snapshot.StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(1).ToWeekdayDayMonth(), StringComparison.Ordinal)).NormalHours.Should().Be(2);
         snapshot.StaffingHours.Sum(h => h.NormalHours).Should().Be(durationHours * 2);
     }
 
     [HumansFact]
-    public async Task GetStaffingSnapshot_UsesTheAllDayWindow_NotTheDurationColumn()
+    public async Task GetStaffingSnapshot_AllDayShift_UsesAllDayWindow()
     {
         var (es, rota) = SeedScenario();
         var shift = SeedShift(rota, dayOffset: -2, min: 1, max: 2, durationHours: 24);
         shift.IsAllDay = true;
         shift.StartTime = LocalTime.Midnight;
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var hours = (await _service.GetStaffingSnapshotAsync(es.Id))
-            .StaffingHours.Single(h => h.DayOffset == -2);
+            .StaffingHours.Single(h => string.Equals(h.DateLabel, Calendars[es.Id].GateOpeningDate.PlusDays(-2).ToWeekdayDayMonth(), StringComparison.Ordinal));
 
         hours.NormalHours.Should().Be(Shift.AllDayWindowHours * 2);
-    }
-
-    [HumansFact]
-    public async Task GetShiftsSummary_CancelledRequest_AbortsRotaRead()
-    {
-        var (settings, rota) = SeedScenario();
-        await SaveAllAsync(Ct);
-        using var request = new CancellationTokenSource();
-        await request.CancelAsync();
-
-        var read = () => _service.GetShiftsSummaryAsync(settings.Id, [rota.TeamId], request.Token);
-
-        await read.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [HumansFact]
@@ -207,16 +197,16 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetShiftsSummary_ReturnsNull_WhenTheTeamsRotasHaveNoShifts()
+    public async Task GetShiftsSummary_RotasWithoutShifts_ReturnsNull()
     {
         var (es, rota) = SeedScenario();
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         (await _service.GetShiftsSummaryAsync(es.Id, [rota.TeamId])).Should().BeNull();
     }
 
     [HumansFact]
-    public async Task GetShiftsSummary_SumsSlotsAndCountsOnlyConfirmedSignups()
+    public async Task GetShiftsSummary_Signups_CountsOnlyConfirmed()
     {
         var (es, rota) = SeedScenario();
         var first = SeedShift(rota, dayOffset: 1, min: 1, max: 3);
@@ -225,7 +215,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         SeedSignup(first, alice.Id, SignupStatus.Confirmed);
         SeedSignup(second, alice.Id, SignupStatus.Confirmed);
         SeedSignup(second, SeedUser("Bob").Id, SignupStatus.Bailed);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var summary = await _service.GetShiftsSummaryAsync(es.Id, [rota.TeamId]);
 
@@ -246,7 +236,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         SeedSignup(first, alice.Id, SignupStatus.Pending, blockId);
         SeedSignup(second, alice.Id, SignupStatus.Pending, blockId);
         SeedSignup(third, SeedUser("Bob").Id, SignupStatus.Pending);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var summary = await _service.GetShiftsSummaryAsync(es.Id, [rota.TeamId]);
 
@@ -260,7 +250,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         var otherTeam = SeedTeam("Other Department");
         var emptyRota = SeedRota(es, otherTeam.Id, ShiftPriority.Normal);
         SeedShift(rota, dayOffset: 1, min: 1, max: 3);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var summary = await _service.GetShiftsSummaryAsync(es.Id, [rota.TeamId, emptyRota.TeamId]);
 
@@ -273,7 +263,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         var (es, rota) = SeedScenario();
         SeedShift(rota, dayOffset: 4, min: 1, max: 3);
         var future = SeedShift(rota, dayOffset: 8, min: 1, max: 3);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var urgent = await _service.GetUrgentShiftsAsync(es.Id);
 
@@ -291,7 +281,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         restrictedRota.IsVisibleToVolunteers = adminOnly;
         var restricted = SeedShift(restrictedRota, dayOffset: 8, min: 1, max: 3);
         restricted.AdminOnly = adminOnly;
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var urgent = await _service.GetUrgentShiftsAsync(es.Id, limit: 1);
 
@@ -301,14 +291,14 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetUrgentShifts_ExcludesFullShiftsAndClampsRemainingAtZero()
+    public async Task GetUrgentShifts_FullShifts_AreExcluded()
     {
         var (es, rota) = SeedScenario();
         var full = SeedShift(rota, dayOffset: 8, min: 1, max: 1);
         var open = SeedShift(rota, dayOffset: 8, min: 1, max: 2, startHour: 14);
         SeedSignup(full, SeedUser("Alice").Id, SignupStatus.Confirmed);
         SeedSignup(full, SeedUser("Bob").Id, SignupStatus.Confirmed);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var urgent = await _service.GetUrgentShiftsAsync(es.Id);
 
@@ -322,7 +312,7 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
         var (es, rota) = SeedScenario();
         var early = SeedShift(rota, dayOffset: 6, min: 1, max: 3);
         var late = SeedShift(rota, dayOffset: 8, min: 1, max: 3);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var urgent = await _service.GetUrgentShiftsAsync(
             es.Id,
@@ -333,13 +323,13 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetUrgentShifts_TreatsAStartOnlyBoundAsAnOpenEndedRange()
+    public async Task GetUrgentShifts_StartOnlyBound_IsOpenEnded()
     {
         var (es, rota) = SeedScenario();
         SeedShift(rota, dayOffset: 6, min: 1, max: 3);
         var onBound = SeedShift(rota, dayOffset: 8, min: 1, max: 3);
         var afterBound = SeedShift(rota, dayOffset: 9, min: 1, max: 3);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var urgent = await _service.GetUrgentShiftsAsync(es.Id, startDate: GateOpening.PlusDays(8));
 
@@ -347,20 +337,18 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetUrgentShifts_TreatsAnEndOnlyBoundAsAnOpenEndedRange()
+    public async Task GetUrgentShifts_EndOnlyBound_IsOpenEnded()
     {
         var (es, rota) = SeedScenario();
         var beforeBound = SeedShift(rota, dayOffset: 6, min: 1, max: 3);
         var onBound = SeedShift(rota, dayOffset: 8, min: 1, max: 3);
         SeedShift(rota, dayOffset: 9, min: 1, max: 3);
-        await SaveAllAsync(Ct);
+        await SaveAllAsync();
 
         var urgent = await _service.GetUrgentShiftsAsync(es.Id, endDate: GateOpening.PlusDays(8));
 
         urgent.Select(u => u.Shift.Id).Should().BeEquivalentTo([beforeBound.Id, onBound.Id]);
     }
-
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static TeamInfo ToTeamInfo(Team team) =>
         new(
@@ -370,21 +358,28 @@ public sealed class ShiftManagementReadMathTests : ShiftsTestHarness
             Members: [],
             ParentTeamId: team.ParentTeamId);
 
-    private static EventSettings NewEventSettings() =>
-        new()
+    private EventSettings NewEventSettings()
+    {
+        var es = new EventSettings
         {
             Id = Guid.NewGuid(),
+            IsShiftBrowsingOpen = true,
+            CreatedAt = TestNow,
+            UpdatedAt = TestNow
+        };
+        Calendars[es.Id] = new TestEventCalendar
+        {
+            Id = es.Id,
             EventName = "Test Event 2026",
             TimeZoneId = "Europe/Madrid",
             GateOpeningDate = GateOpening,
             BuildStartOffset = -5,
             EventEndOffset = 6,
             StrikeEndOffset = 9,
-            IsShiftBrowsingOpen = true,
             IsActive = true,
-            CreatedAt = TestNow,
-            UpdatedAt = TestNow
         };
+        return es;
+    }
 
     private (EventSettings Es, Rota Rota) SeedScenario(ShiftPriority priority = ShiftPriority.Normal)
     {

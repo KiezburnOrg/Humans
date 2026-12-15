@@ -20,6 +20,12 @@ internal sealed class PreapprovalNotices(
 
     internal static string FileBySourceKey(Guid grantId) => $"pre-grant:{grantId}";
     internal static string RequestSourceKey(Guid grantId) => $"pre-request:{grantId}";
+    internal static string CorrectionSourceKey(Guid grantId, Guid reportId) => $"pre-revoked:{grantId}:{reportId}";
+
+    internal Task ResolveCorrectionAsync(Guid grantId, Guid reportId, Guid actorUserId, CancellationToken ct) =>
+        SafeAsync(() => notificationResolve.ResolveBySourceKeyAsync(
+            PreapprovalsNotificationSources.PreapprovalGrantDecided, CorrectionSourceKey(grantId, reportId), actorUserId, ct),
+            "resolve revoked grant", grantId);
 
     private static string MemberUrl(Guid programId) => $"/Preapprovals/{programId}";
     private static string ManageUrl(Guid programId) => $"/Preapprovals/Admin/{programId}";
@@ -42,7 +48,7 @@ internal sealed class PreapprovalNotices(
             priority, titleKey, info, "Preapprovals_Notice_FileBy_Body", MemberUrl(info.ProgramId),
             FileBySourceKey(info.Id), ct, propagateFailures: propagateFailures);
 
-    /// <summary>Informational unless revocation affects a holding report; no source key.</summary>
+    /// <summary>Informational unless revocation affects a holding report; that prompt identifies both grant and report.</summary>
     internal Task NotifyDecidedAsync(GrantInfo info, string titleKey, string? detail, CancellationToken ct,
         decimal? previousAmount = null, Guid? holdingReportId = null) =>
         NotifyAsync([info.BeneficiaryUserId], PreapprovalsNotificationSources.PreapprovalGrantDecided,
@@ -53,7 +59,7 @@ internal sealed class PreapprovalNotices(
             holdingReportId is { } reportId
                 ? $"/Expenses/{reportId}"
                 : MemberUrl(info.ProgramId),
-            sourceKey: null, ct, detail, previousAmount);
+            holdingReportId is { } held ? CorrectionSourceKey(info.Id, held) : null, ct, detail, previousAmount);
 
     /// <summary>To every manager of the program: someone applied. Resolved on decision.</summary>
     internal async Task NotifyManagersAsync(ProgramInfo program, GrantInfo info, CancellationToken ct)
@@ -96,22 +102,14 @@ internal sealed class PreapprovalNotices(
                         group.Select(person => person.Id).ToList(), body.Trim(),
                         actionUrl: actionUrl, sourceKey: sourceKey, cancellationToken: ct);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (!propagateFailures)
+                catch (Exception ex) when (!propagateFailures && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
                 {
                     logger.LogError(ex, "Failed to send the pre-approval {Title} notice for grant {GrantId} in {Language}",
                         titleKey, info.Id, group.Key);
                 }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex) when (!propagateFailures)
+        catch (Exception ex) when (!propagateFailures && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
         {
             logger.LogError(ex, "Failed to send the pre-approval {Title} notice for grant {GrantId}", titleKey, info.Id);
         }
@@ -158,22 +156,14 @@ internal sealed class PreapprovalNotices(
                         person?.Id ?? id, address, person?.BurnerName, kind, info.ProgramName, info.Label, info.MaxAmount, info.ClaimBy,
                         url, detail, language.IsSupportedCultureCode() ? language : CultureCatalog.DefaultCultureCode, previousAmount)), ct);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (!propagateFailures)
+                catch (Exception ex) when (!propagateFailures && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
                 {
                     logger.LogError(ex, "Failed to queue the pre-approval {Kind} email for grant {GrantId} recipient {UserId}",
                         kind, info.Id, id);
                 }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex) when (!propagateFailures)
+        catch (Exception ex) when (!propagateFailures && (ex is not OperationCanceledException || !ct.IsCancellationRequested))
         {
             logger.LogError(ex, "Failed to queue the pre-approval {Kind} email for grant {GrantId}", kind, info.Id);
         }
@@ -185,11 +175,7 @@ internal sealed class PreapprovalNotices(
         {
             await action();
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "Failed to {What} for pre-approval grant {GrantId}", what, grantId);
         }

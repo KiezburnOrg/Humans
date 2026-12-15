@@ -18,9 +18,6 @@ public interface ICampSeeding
 
     Task ApproveSeasonAsync(Guid seasonId, Guid reviewedByUserId, string? notes, CancellationToken cancellationToken = default);
 
-    /// <summary>Permanently deletes a seeded camp with its seasons and members. Throws when the camp is refused.</summary>
-    Task DeleteCampForSeedAsync(Guid campId, Guid actorUserId, CancellationToken cancellationToken = default);
-
     /// <summary>Adds the human to the camp's active season and assigns the role. Idempotent.</summary>
     Task AddMemberWithRoleAsync(
         Guid campId, Guid roleDefinitionId, Guid userId, Guid actorUserId,

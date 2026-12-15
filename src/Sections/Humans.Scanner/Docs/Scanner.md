@@ -2,8 +2,9 @@
   src/Sections/Humans.Scanner/**
   src/Humans.Base/Authorization/PolicyNames.cs
   src/Humans.Web/Authorization/AuthorizationPolicyExtensions.cs
+  src/Sections/Humans.Tickets/Section.cs
   src/Humans.Web/Program.cs
-  src/Sections/Humans.Issues/Contracts/IIssueQueueOwner.cs
+  src/Humans.Base/Issues/IIssueQueueOwner.cs
   src/Sections/Humans.Settings/Contracts/ISettingsService.cs
   src/Sections/Humans.Settings/Contracts/EventSettingsInfo.cs
   tests/Humans.Web.Tests/Authorization/EndpointAuthorizationTests.cs
@@ -24,6 +25,8 @@
 
 ## Routing
 
+The Operations shortcut and sidebar entry both use the Scanner index and `ScannerAccess`.
+
 | Route | Controller action | Notes |
 |-------|------------------|-------|
 | `GET /Scanner` | `ScannerController.Index` | Section landing page |
@@ -43,7 +46,7 @@
 
 - All scanner routes require the `ScannerAccess` policy (`TicketsAdmin`, `Board`, or `Admin` role — or the gate-terminal account by well-known id). Enforced by `[Authorize(Policy = PolicyNames.ScannerAccess)]` on `ScannerController`; pinned by `EndpointAuthorizationTests` in `tests/Humans.Web.Tests`.
 - `/Scanner/Barcode` is client-only: no data from a decoded barcode is sent to the server; all decode logic runs in the browser. ZXing format badges use the SDK’s exported format names instead of numeric enum values; unmapped formats display `UNKNOWN`.
-- `/Scanner/Tickets/Card` searches only orders flagged `IsCurrentEvent`; a blank or unknown barcode renders the not-found card (blank: without echoing a code).
+- `/Scanner/Tickets/Card` searches only orders flagged `IsCurrentEvent`, Ticket Tailor's or checkout's (2027 tickets resolve by their barcode); a blank or unknown barcode renders the not-found card (blank: without echoing a code).
 - `/Scanner/Tickets` performs only the cross-section reads listed under Cross-Section Dependencies to render the ticket card plus door context. It is strictly read-only and must never write server-side state.
 - Door context is read only when the ticket has a matched Human; otherwise every per-person field is null. The check-in timestamp is read for the active event year only.
 - **The ticket card must never mark check-in, write `EventParticipation`, or mutate ticket state.** Scanner is not an attendance gateway.
@@ -51,6 +54,8 @@
 - Starting a ticket lookup clears the previous person’s card and marks the card region busy until the latest response body or failure completes. Only the latest ticket lookup may replace the displayed card, including when older requests fail or finish reading their response body later. The latest lookup still displays its own failure.
 - Ticket-card requests reject redirects and display the lookup failure; login or access-denied pages cannot become ticket cards.
 - The camera stream is released (`MediaStreamTrack.stop()` on every track) on Stop, on `pagehide` and on `beforeunload`. A camera acquired after its startup was abandoned is released immediately. Stopped or superseded sessions cannot deliver decoded results or restart their frame loop; late ZXing controls are stopped, and restart waits for pending decoder cleanup before reusing the preview.
+
+Camera decoding uses native `BarcodeDetector` when available, falling back to the vendored `@zxing/browser@0.1.5`. Supported native formats include QR, CODE128/39, EAN-13/8, UPC-A/E, PDF417 and Data Matrix. Duplicate values within 1.5 seconds are suppressed; the displayed history is client-only and clears on refresh. Only HTTP(S) decoded values become links. Scan starts from a user gesture in a secure context; Stop and page-exit cleanup release the camera tracks and decoder controls.
 
 ## Negative Access Rules
 
@@ -65,12 +70,12 @@
 
 ## Cross-Section Dependencies
 
-Project references (`Humans.Scanner.csproj`): `Humans.Base`, `Humans.Issues` (`IIssueQueueOwner`), `Humans.Events`, `Humans.Consent`, `Humans.Settings` (active event settings), `Humans.Users.Contracts`, `Humans.Tickets.Contracts`, `Humans.Tickets` (section project as well — the `<vc:ticket-stub>` tag helper is generated from the component type, which lives there), `Humans.EarlyEntry`, and `Humans.Calendar`. A section whose contracts are a `Contracts/` folder is referenced as its section project.
+Project references (`Humans.Scanner.csproj`): `Humans.Base` (including `IIssueQueueOwner`), `Humans.Events`, `Humans.Consent`, `Humans.Settings` (active event settings), `Humans.Users.Contracts`, `Humans.Tickets.Contracts`, `Humans.Tickets` (section project as well — the `<vc:ticket-stub>` tag helper is generated from the component type, which lives there), `Humans.EarlyEntry`, and `Humans.Calendar`. A section whose contracts are a `Contracts/` folder is referenced as its section project.
 
 - **Tickets**: `ITicketService.FindCurrentEventAttendeeByBarcodeAsync` (read-only) and `<vc:ticket-stub>`. The barcode tool has no runtime Tickets coupling — it is gated behind `ScannerAccess` because its use case is reading TicketTailor ticket stubs.
 - **EarlyEntry**: `IEarlyEntryService.GetForUserAsync` — earliest entry date and grant-source list for the matched Human.
 - **Consent**: `IConsentService.GetPendingDocumentNamesAsync` — names of unsigned required consent documents for the matched Human.
-- **Tickets**: `ITicketService.GetParticipationsAsync` — the matched Human's check-in timestamp for the active event year.
+- **Tickets**: `ITicketService.GetParticipationsAsync` — the matched Human's check-in timestamp for the active event.
 - **Events**: `IEventService.GetApprovedEventsAsync` — events the matched Human is offering (`SubmitterUserId` match, non-camp, expanded per occurrence for recurring events).
 - **Settings / Calendar**: `ISettingsService.GetActiveEventSettings` (`EventSettingsInfo`) for the active event year and time zone; `IICalFeedService.GetFeedItemsAsync` for the Human's shift commitments (`Shifts`-sourced items only).
 - **Issues**: feedback filed from `/Scanner/*` routes to the `Scanner` queue this section declares on its own `Section` through `IIssueQueueOwner` (see "Issue queue" below), which TicketsAdmin and Board handlers see. Scanner does not call `IIssuesService`.
@@ -90,8 +95,8 @@ Project references (`Humans.Scanner.csproj`): `Humans.Base`, `Humans.Issues` (`I
 
 `Section` also declares this queue’s Area-label resource key and page-path aliases; Issues discovers both with the queue.
 
-Scanner owns the `Scanner` issue queue: it implements `IIssueQueueOwner` (Issues' `Contracts/`
-folder) on its `Section` entry point, declaring the queue key and the roles that handle
+Scanner owns the `Scanner` issue queue: it implements `IIssueQueueOwner` (in `Humans.Base`)
+on its `Section` entry point, declaring the queue key and the roles that handle
 issues filed against it — `TicketsAdmin, Board`, plus `Admin`, which handles every queue. Issues
 discovers the declaration through DI and holds no list of sections; dropping the seam
 sends this section's stored issues to the Admin-only queue.

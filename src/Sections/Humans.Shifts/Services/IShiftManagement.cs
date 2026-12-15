@@ -1,3 +1,4 @@
+using Humans.Base.Attributes;
 using Humans.Shifts.Services.Dtos;
 using Humans.Shifts.Domain;
 using Humans.Shifts.Contracts;
@@ -51,18 +52,20 @@ internal interface IShiftManagement
     /// <summary>Null until a rota or knob edit creates the row. The active event is Settings' concept.</summary>
     Task<ShiftEventKnobs?> GetKnobsAsync(Guid eventSettingsId, CancellationToken ct = default);
 
-    /// <summary>Inserts the row on demand. Audited as the actor's, since the sub-periods reclassify every build shift.</summary>
-    Task SaveKnobsAsync(
-        Guid eventSettingsId, bool isShiftBrowsingOpen, BuildSubPeriodStarts subPeriods, Guid actorUserId);
+    /// <summary>
+    /// Admin only. Inserts the row on demand. Audited as the caller's, since the sub-periods reclassify every build
+    /// shift.
+    /// </summary>
+    Task SaveKnobsAsync(Guid eventSettingsId, bool isShiftBrowsingOpen, BuildSubPeriodStarts subPeriods);
 
     /// <summary>Validates that the team is a department and the event is active.</summary>
     Task CreateRotaAsync(Rota rota, IReadOnlyList<Guid>? tagIds = null);
 
-    /// <summary>Holds <see cref="ShiftsPermissions.Approve"/> on the team.</summary>
-    Task<bool> CanApproveSignupsAsync(Guid userId, Guid departmentTeamId, CancellationToken ct = default);
+    /// <summary>The caller holds <see cref="ShiftsPermissions.Approve"/> on the team.</summary>
+    Task<bool> CanApproveSignupsAsync(Guid departmentTeamId, CancellationToken ct = default);
 
-    /// <summary>Active non-system teams the person holds <see cref="ShiftsPermissions.Manage"/> on, by name: where they may create rotas and shifts.</summary>
-    Task<IReadOnlyList<TeamInfo>> GetManageableDepartmentsAsync(Guid userId, CancellationToken ct = default);
+    /// <summary>Active non-system teams the caller holds <see cref="ShiftsPermissions.Manage"/> on, by name: where they may create rotas and shifts.</summary>
+    Task<IReadOnlyList<TeamInfo>> GetManageableDepartmentsAsync(CancellationToken ct = default);
 
     /// <summary>Tags change only when <see cref="UpdateRotaInput.TagIds"/> is non-null. False when the rota doesn't exist.</summary>
     Task<bool> UpdateRotaAsync(UpdateRotaInput input);
@@ -70,7 +73,20 @@ internal interface IShiftManagement
     /// <summary>Keeps all shifts and signups. Audited.</summary>
     Task<RotaMoveResult> MoveRotaToTeamAsync(MoveRotaInput input);
 
-    /// <summary>Returns a resource-key refusal for a missing rota or one with confirmed signups.</summary>
+    /// <summary>
+    /// An Admin copies every active team's rotas and shifts from <paramref name="sourceEventId"/> into the active event, hidden
+    /// from volunteers. Teams that already have rotas there are skipped. Audited per team copied.
+    /// </summary>
+    Task<RotaCopyResult> CopyEventRotasAsync(Guid sourceEventId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The caller manages the rota's department. Returns a resource-key refusal for a missing rota or one with
+    /// confirmed signups.
+    /// </summary>
+    Task<ShiftDeletionResult> DeleteRotaAsync(Guid rotaId);
+
+    /// <summary>For the demo story, which already decided; audited to <paramref name="actorUserId"/>.</summary>
+    [InternalContract]
     Task<ShiftDeletionResult> DeleteRotaAsync(Guid rotaId, Guid actorUserId);
 
     /// <summary>
@@ -96,7 +112,7 @@ internal interface IShiftManagement
     Task<ShiftMutationResult> UpdateShiftAsync(UpdateShiftInput input);
 
     /// <summary>Also deletes pending signups. Returns a resource-key refusal for a missing shift or one with confirmed signups.</summary>
-    Task<ShiftDeletionResult> DeleteShiftAsync(Guid shiftId, Guid actorUserId);
+    Task<ShiftDeletionResult> DeleteShiftAsync(Guid shiftId);
 
     /// <summary>Null only when the shift doesn't exist.</summary>
     Task<ShiftWithRota?> GetShiftByIdAsync(Guid shiftId, CancellationToken ct = default);
@@ -145,11 +161,11 @@ internal interface IShiftManagement
     /// <summary>Matches existing names case-insensitively.</summary>
     Task<ShiftTagSummary> GetOrCreateTagAsync(string name);
 
-    /// <summary>False when the tag is gone or another tag already has the name, case-insensitively.</summary>
-    Task<bool> RenameTagAsync(Guid tagId, string name, Guid actorUserId);
+    /// <summary>For an Admin. False when the tag is gone or another tag already has the name, case-insensitively.</summary>
+    Task<bool> RenameTagAsync(Guid tagId, string name);
 
-    /// <summary>Also drops the tag from its rotas and from volunteers' preferences. False when the tag is gone.</summary>
-    Task<bool> DeleteTagAsync(Guid tagId, Guid actorUserId);
+    /// <summary>For an Admin. Also drops the tag from its rotas and from volunteers' preferences. False when the tag is gone.</summary>
+    Task<bool> DeleteTagAsync(Guid tagId);
 
     /// <summary>Null when <paramref name="eventSettingsId"/> resolves to no event.</summary>
     Task<PostEventStats?> GetPostEventStatsAsync(
@@ -165,7 +181,6 @@ internal sealed record DepartmentCoveragePie(
     Guid TeamId,
     string TeamName,
     bool IsSubTeam,
-    Guid? ParentTeamId,
     string? ParentTeamName,
     decimal RequestedHours,
     decimal FilledHours)
@@ -208,14 +223,16 @@ internal sealed record GenerateEventShiftsInput(
     int EndDayOffset,
     IReadOnlyList<ShiftTimeSlotInput> TimeSlots,
     int MinVolunteers,
-    int MaxVolunteers);
+    int MaxVolunteers,
+    bool Preview = false);
 
 internal sealed record ShiftTimeSlotInput(LocalTime StartTime, double DurationHours);
 
 internal sealed record ConfigureBuildStrikeStaffingInput(
     Guid RotaId,
     Guid TeamId,
-    IReadOnlyList<DayStaffingInput> Days);
+    IReadOnlyList<DayStaffingInput> Days,
+    bool Preview = false);
 
 internal sealed record DayStaffingInput(int DayOffset, int MinVolunteers, int MaxVolunteers);
 
@@ -225,9 +242,9 @@ internal sealed record MoveRotaInput(
     Guid TargetTeamId,
     Guid ActorUserId);
 
-internal sealed record ShiftGenerationResult(bool Succeeded, string Message, int CreatedCount = 0)
+internal sealed record ShiftGenerationResult(bool Succeeded, string Message)
 {
-    internal static ShiftGenerationResult Success(string message, int createdCount) => new(true, message, createdCount);
+    internal static ShiftGenerationResult Success(string message) => new(true, message);
     internal static ShiftGenerationResult Failure(string message) => new(false, message);
 }
 

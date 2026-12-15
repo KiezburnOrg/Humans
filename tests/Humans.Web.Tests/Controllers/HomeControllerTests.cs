@@ -76,27 +76,6 @@ public class HomeControllerTests
     }
 
     [HumansFact]
-    public async Task Index_CallerCancellationStopsUserRead()
-    {
-        using var request = new CancellationTokenSource();
-        var userId = Guid.NewGuid();
-        async ValueTask<UserInfo?> ReadUserAsync(CancellationToken ct)
-        {
-            await request.CancelAsync();
-            ct.ThrowIfCancellationRequested();
-            return null;
-        }
-        _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())
-            .Returns(call => ReadUserAsync(call.Arg<CancellationToken>()));
-        var controller = BuildSut(Authenticated(userId));
-        controller.HttpContext.RequestAborted = request.Token;
-
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.Index());
-
-        Assert.Equal(request.Token, error.CancellationToken);
-    }
-
-    [HumansFact]
     public async Task Index_RendersDashboard_ForAuthenticatedUser()
     {
         var userId = Guid.NewGuid();
@@ -144,7 +123,7 @@ public class HomeControllerTests
         var result = await WithException(BuildSut(Authenticated(Guid.NewGuid()))).Error();
 
         var model = Assert.IsType<ErrorViewModel>(Assert.IsType<ViewResult>(result).Model);
-        Assert.Contains("boom", model.ExceptionDetail);
+        Assert.Contains("boom", model.ExceptionDetail, StringComparison.Ordinal);
     }
 
     [HumansFact]

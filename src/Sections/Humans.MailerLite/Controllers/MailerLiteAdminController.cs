@@ -28,7 +28,7 @@ internal sealed class MailerLiteAdminController(
     private readonly IUserService _users = users;
 
     [HttpGet("")]
-    public async Task<IActionResult> Index(CancellationToken ct)
+    public async Task<IActionResult> Index()
     {
         MailerLiteAccountSummary? summary = null;
         IReadOnlyList<MailerLiteGroup>? groups = null;
@@ -37,39 +37,39 @@ internal sealed class MailerLiteAdminController(
 
         try
         {
-            summary = await ml.GetAccountSummaryAsync(ct);
-            groups = await ml.ListGroupsAsync(ct);
-            drift = await import.ComputeDriftAsync(ct);
+            summary = await ml.GetAccountSummaryAsync();
+            groups = await ml.ListGroupsAsync();
+            drift = await import.ComputeDriftAsync();
         }
         catch (HttpRequestException ex)
         {
             logger.LogWarning("MailerLite API call failed: {StatusCode} {Message}", ex.StatusCode, ex.Message);
             mlError = FormatMailerLiteError(ex);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (TaskCanceledException)
         {
             logger.LogWarning("MailerLite dashboard API read timed out");
             mlError = "MailerLite request timed out. Try again shortly.";
         }
 
-        var mlContacts = (await _users.GetAllUserInfosAsync(ct).ConfigureAwait(false))
+        var mlContacts = (await _users.GetAllUserInfosAsync().ConfigureAwait(false))
             .Count(u => u.ContactSource == ContactSource.MailerLite);
-        var optedIn = await prefs.GetCountAsync(MessageCategory.Marketing, optedOut: false, ct);
-        var optedOut = await prefs.GetCountAsync(MessageCategory.Marketing, optedOut: true, ct);
+        var optedIn = await prefs.GetCountAsync(MessageCategory.Marketing, optedOut: false);
+        var optedOut = await prefs.GetCountAsync(MessageCategory.Marketing, optedOut: true);
 
-        var last = await import.GetLastReconciliationAsync(ct);
+        var last = await import.GetLastReconciliationAsync();
 
         IReadOnlyList<AudienceStats> audienceRows;
         try
         {
-            audienceRows = await audienceSync.ComputeAllStatsAsync(ct);
+            audienceRows = await audienceSync.ComputeAllStatsAsync();
         }
         catch (HttpRequestException ex)
         {
             logger.LogWarning("Audience stats failed: {StatusCode} {Reason}", ex.StatusCode, ex.Message);
             audienceRows = [];
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (TaskCanceledException)
         {
             logger.LogWarning("Audience stats timed out");
             audienceRows = [];
@@ -88,25 +88,24 @@ internal sealed class MailerLiteAdminController(
         string key,
         [FromQuery(Name = "exp.page")] int expectedPage = 1,
         [FromQuery(Name = "exp.size")] int expectedSize = 20,
-        [FromQuery(Name = "exp.sort")] string expectedSort = "name",
+        [FromQuery(Name = "exp.sort")] string? expectedSort = "name",
         [FromQuery(Name = "exp.desc")] bool expectedDesc = false,
         [FromQuery(Name = "ml.page")] int mlPage = 1,
         [FromQuery(Name = "ml.size")] int mlSize = 20,
-        [FromQuery(Name = "ml.sort")] string mlSort = "name",
+        [FromQuery(Name = "ml.sort")] string? mlSort = "name",
         [FromQuery(Name = "ml.desc")] bool mlDesc = false,
         [FromQuery(Name = "add.page")] int addPage = 1,
         [FromQuery(Name = "add.size")] int addSize = 20,
-        [FromQuery(Name = "add.sort")] string addSort = "name",
+        [FromQuery(Name = "add.sort")] string? addSort = "name",
         [FromQuery(Name = "add.desc")] bool addDesc = false,
         [FromQuery(Name = "rem.page")] int removePage = 1,
         [FromQuery(Name = "rem.size")] int removeSize = 20,
-        [FromQuery(Name = "rem.sort")] string removeSort = "name",
+        [FromQuery(Name = "rem.sort")] string? removeSort = "name",
         [FromQuery(Name = "rem.desc")] bool removeDesc = false,
         [FromQuery(Name = "np.page")] int nonPrimaryPage = 1,
         [FromQuery(Name = "np.size")] int nonPrimarySize = 20,
-        [FromQuery(Name = "np.sort")] string nonPrimarySort = "name",
-        [FromQuery(Name = "np.desc")] bool nonPrimaryDesc = false,
-        CancellationToken ct = default)
+        [FromQuery(Name = "np.sort")] string? nonPrimarySort = "name",
+        [FromQuery(Name = "np.desc")] bool nonPrimaryDesc = false)
     {
         var audience = _audiences.FirstOrDefault(a => string.Equals(a.Key, key, StringComparison.Ordinal));
         if (audience is null) return NotFound();
@@ -115,7 +114,7 @@ internal sealed class MailerLiteAdminController(
             .Select(a => new MailerLiteAudienceListItem(a.Key, HttpContext.Terms(a.DisplayName)))
             .ToList();
 
-        var snapshot = await MailerLiteAudienceDebugSnapshotBuilder.BuildAsync(audience, ml, _users, logger, ct);
+        var snapshot = await MailerLiteAudienceDebugSnapshotBuilder.BuildAsync(audience, ml, _users, logger);
 
         var options = new DebugTableOptions(PageSizes: [20, 50, 100, 200], DefaultPageSize: 20);
         var vm = new MailerLiteAudienceDebugViewModel(
@@ -150,7 +149,7 @@ internal sealed class MailerLiteAdminController(
         return View("~/Views/MailerLite/Admin/Debug.cshtml", vm);
     }
 
-    private static DebugSortColumn ParseSort(string raw) => raw?.ToLowerInvariant() switch
+    private static DebugSortColumn ParseSort(string? raw) => raw?.ToLowerInvariant() switch
     {
         "email" => DebugSortColumn.Email,
         "since" => DebugSortColumn.InMlSince,
@@ -164,12 +163,9 @@ internal sealed class MailerLiteAdminController(
         var audience = _audiences.FirstOrDefault(a => string.Equals(a.Key, key, StringComparison.Ordinal));
         if (audience is null) return NotFound();
 
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-
         try
         {
-            // Not the request token: an admin closing the tab must not leave the audience half-pushed.
-            var result = await audienceSync.SyncAsync(audience, actor?.Id, CancellationToken.None);
+            var result = await audienceSync.SyncAsync(audience);
             TempData["Banner"] = $"{audience.DisplayName}: {result.FormatSummary()}";
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
@@ -179,7 +175,6 @@ internal sealed class MailerLiteAdminController(
         }
         catch (TaskCanceledException)
         {
-            // No caller token, so this can only be an HttpClient timeout.
             logger.LogWarning("Audience sync timed out for {Audience}", key);
             TempData["Banner"] = $"{audience.DisplayName}: sync timed out. Try again shortly.";
         }
@@ -190,12 +185,9 @@ internal sealed class MailerLiteAdminController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> SyncAll()
     {
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-
         try
         {
-            // Not the request token; see SyncAudience.
-            var results = await audienceSync.SyncAllAsync(actor?.Id, CancellationToken.None);
+            var results = await audienceSync.SyncAllAsync();
 
             var failed = _audiences.Count - results.Count;
 
@@ -206,7 +198,6 @@ internal sealed class MailerLiteAdminController(
         }
         catch (TaskCanceledException)
         {
-            // No caller token, so this can only be an HttpClient timeout.
             logger.LogWarning("Push All timed out");
             TempData["Banner"] = "Push All timed out. Some audiences may have synced; try again shortly.";
         }
@@ -215,11 +206,11 @@ internal sealed class MailerLiteAdminController(
 
     [HttpPost("Refresh")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Refresh(CancellationToken ct)
+    public async Task<IActionResult> Refresh()
     {
         try
         {
-            await ml.RefreshAsync(ct);
+            await ml.RefreshAsync();
             TempData["Banner"] = "MailerLite cache refreshed.";
         }
         catch (HttpRequestException ex)
@@ -227,9 +218,8 @@ internal sealed class MailerLiteAdminController(
             logger.LogWarning("MailerLite refresh failed: {StatusCode} {Message}", ex.StatusCode, ex.Message);
             TempData["Banner"] = "Refresh failed: " + FormatMailerLiteError(ex);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (TaskCanceledException)
         {
-            // HttpClient timeout surfaces as TaskCanceledException when caller didn't cancel.
             logger.LogWarning("MailerLite refresh timed out");
             TempData["Banner"] = "Refresh failed: MailerLite request timed out. Try again shortly.";
         }
@@ -247,7 +237,7 @@ internal sealed class MailerLiteAdminController(
 
     [HttpPost("Import/Commit")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Commit([FromForm] int? maxPerOutcome, CancellationToken ct)
+    public async Task<IActionResult> Commit([FromForm] int? maxPerOutcome)
     {
         if (!ModelState.IsValid)
         {
@@ -255,10 +245,7 @@ internal sealed class MailerLiteAdminController(
             return BadRequest(ModelState);
         }
 
-        var (userError, user) = await ResolveCurrentUserOrUnauthorizedAsync(ct);
-        if (userError is not null) return userError;
-
-        var fresh = await import.BuildPlanAsync(ct);
+        var fresh = await import.BuildPlanAsync();
 
         if (TempData["PlanCountsSnapshot"] is string snapshotJson)
         {
@@ -272,15 +259,15 @@ internal sealed class MailerLiteAdminController(
 
         // The plan build may be abandoned; the apply writes to MailerLite and must not be torn in half by the
         // admin navigating away.
-        var result = await import.ApplyAsync(fresh, user.Id, maxPerOutcome, CancellationToken.None);
+        var result = await import.ApplyAsync(fresh, maxPerOutcome);
         TempData["Banner"] = result.FormatSummary();
         return RedirectToAction(nameof(Index));
     }
 
     [HttpGet("Import")]
-    public async Task<IActionResult> Import(CancellationToken ct)
+    public async Task<IActionResult> Import()
     {
-        var plan = await import.BuildPlanAsync(ct);
+        var plan = await import.BuildPlanAsync();
 
         // Snapshot counts in TempData for the >10% delta check on Commit.
         TempData["PlanCountsSnapshot"] = JsonSerializer.Serialize(plan.Counts);

@@ -1,10 +1,8 @@
-using Humans.Testing;
 using Xunit;
 using System.Security.Claims;
 using System.Globalization;
 using Humans.Base.Constants;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
 using Humans.Shifts.Services;
 using Humans.Teams.Contracts;
 using Humans.Shifts.Controllers;
@@ -69,66 +67,6 @@ public sealed class ShiftsControllerSettingsTests
         _builder = new ShiftBrowsePageBuilder(_shiftMgmt, _burnSettings, _teamService);
     }
 
-    [HumansFact]
-    public async Task Settings_CancelsActiveEventLookupBeforeSaving()
-    {
-        using var request = new CancellationTokenSource();
-        var controller = BuildSut();
-        controller.HttpContext.RequestAborted = request.Token;
-        _burnSettings.GetActiveAsync(Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return Task.FromResult<BurnSettingsInfo?>(null);
-        });
-        await request.CancelAsync();
-
-        Func<Task> save = async () => await controller.Settings(new EventSettingsViewModel());
-
-        await save.Should().ThrowAsync<OperationCanceledException>();
-        _shiftMgmt.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansTheory]
-    [InlineData(AccountScenario.Merged)]
-    [InlineData(AccountScenario.Missing)]
-    [InlineData(AccountScenario.Cancelled)]
-    public async Task Settings_ResolvesItsAuditActorBeforeReadingOrSaving(AccountScenario account)
-    {
-        using var request = new CancellationTokenSource();
-        var controller = BuildSut();
-        controller.HttpContext.RequestAborted = request.Token;
-        var cookieId = Guid.Parse(controller.User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        var actorId = Guid.NewGuid();
-        _userService.GetUserInfoAsync(cookieId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(account == AccountScenario.Missing
-                ? null : UserFixtures.MakeUserInfo(actorId));
-        });
-        _burnSettings.GetActiveAsync(Arg.Any<CancellationToken>()).Returns(ActiveEvent);
-        if (account == AccountScenario.Cancelled)
-        {
-            await request.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.Settings(new EventSettingsViewModel()));
-        }
-        else
-        {
-            var result = await controller.Settings(new EventSettingsViewModel());
-            if (account == AccountScenario.Merged)
-            {
-                result.Should().BeOfType<RedirectResult>();
-                await _shiftMgmt.Received(1).SaveKnobsAsync(ActiveEvent.Id, Arg.Any<bool>(),
-                    Arg.Any<BuildSubPeriodStarts>(), actorId);
-            }
-            else result.Should().BeOfType<ChallengeResult>();
-        }
-        if (account != AccountScenario.Merged)
-        {
-            _burnSettings.ReceivedCalls().Should().BeEmpty();
-            _shiftMgmt.ReceivedCalls().Should().BeEmpty();
-        }
-    }
-
     private ShiftsController BuildSut()
     {
         var ctrl = new ShiftsController(
@@ -156,7 +94,7 @@ public sealed class ShiftsControllerSettingsTests
     [InlineData("FinishingWeekendStartOffset", false)]
     [InlineData("", false)]
     [InlineData("", true)]
-    public async Task Settings_require_posted_browsing_and_sub_period_choices(string omitted, bool clear)
+    public async Task SettingsPost_MissingChoices_AreRejected(string omitted, bool clear)
     {
         _burnSettings.GetActiveAsync().Returns(ActiveEvent);
         var controller = BuildSut();
@@ -199,12 +137,12 @@ public sealed class ShiftsControllerSettingsTests
         {
             controller.ModelState.IsValid.Should().BeTrue();
             await _shiftMgmt.Received(1).SaveKnobsAsync(ActiveEvent.Id, !clear,
-                new BuildSubPeriodStarts(-28, -20, -10, -3), Arg.Any<Guid>());
+                new BuildSubPeriodStarts(-28, -20, -10, -3));
         }
     }
 
     [HumansFact]
-    public async Task Settings_Post_ValidModel_SavesKnobsAndRedirectsToTheSettingsPageShiftsTab()
+    public async Task SettingsPost_ValidModel_SavesKnobs()
     {
         _burnSettings.GetActiveAsync().Returns(ActiveEvent);
         var ctrl = BuildSut();
@@ -216,11 +154,11 @@ public sealed class ShiftsControllerSettingsTests
         var result = await ctrl.Settings(model);
 
         result.Should().BeOfType<RedirectResult>().Which.Url.Should().Be("/Settings#shifts");
-        await _shiftMgmt.Received(1).SaveKnobsAsync(ActiveEvent.Id, true, new BuildSubPeriodStarts(-25, -16, -9, -4), Arg.Any<Guid>());
+        await _shiftMgmt.Received(1).SaveKnobsAsync(ActiveEvent.Id, true, new BuildSubPeriodStarts(-25, -16, -9, -4));
     }
 
     [HumansFact]
-    public async Task Settings_Post_NoActiveEvent_RedirectsWithoutSaving()
+    public async Task SettingsPost_NoActiveEvent_RedirectsWithoutSaving()
     {
         _burnSettings.GetActiveAsync().Returns((BurnSettingsInfo?)null);
         var ctrl = BuildSut();
@@ -230,11 +168,11 @@ public sealed class ShiftsControllerSettingsTests
 
         result.Should().BeOfType<RedirectResult>().Which.Url.Should().Be("/Settings#shifts");
         await _shiftMgmt.DidNotReceive().SaveKnobsAsync(
-            Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<BuildSubPeriodStarts>(), Arg.Any<Guid>());
+            Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<BuildSubPeriodStarts>());
     }
 
     [HumansFact]
-    public async Task Settings_Post_InvalidModel_RedirectsWithoutSaving()
+    public async Task SettingsPost_InvalidModel_RedirectsWithoutSaving()
     {
         var ctrl = BuildSut();
         ctrl.ModelState.AddModelError("FirstCrewStartOffset", "First crew start is invalid.");
@@ -245,6 +183,6 @@ public sealed class ShiftsControllerSettingsTests
         result.Should().BeOfType<RedirectResult>().Which.Url.Should().Be("/Settings#shifts");
         ctrl.TempData[TempDataKeys.ErrorMessage].Should().Be("First crew start is invalid.");
         await _shiftMgmt.DidNotReceive().SaveKnobsAsync(
-            Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<BuildSubPeriodStarts>(), Arg.Any<Guid>());
+            Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<BuildSubPeriodStarts>());
     }
 }

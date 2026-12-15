@@ -1,3 +1,4 @@
+using JetBrains.Annotations;
 using System.ComponentModel;
 using System.Reflection;
 using System.Security.Claims;
@@ -19,7 +20,7 @@ namespace Humans.Backdoor.Mcp;
 [BackdoorScope(BackdoorScope.AdminAndBoard)]
 internal sealed class HelloTool(IUserService users, IHttpContextAccessor http, IHostEnvironment environment)
 {
-    [McpServerTool(Name = "hello", ReadOnly = true, Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
+    [McpServerTool(Name = "hello", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Checks the connection: says which Humans server answered (its address, environment and version) and who you are signed in as (your name, your roles and how you signed in).")]
     public async Task<HelloResult> HelloAsync(
         RequestContext<CallToolRequestParams> context, CancellationToken ct)
@@ -57,6 +58,7 @@ internal sealed class HelloTool(IUserService users, IHttpContextAccessor http, I
         };
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Access, ImplicitUseTargetFlags.WithMembers)]
 internal sealed record HelloResult(
     string Message,
     string Server,

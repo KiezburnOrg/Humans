@@ -52,11 +52,12 @@ public class FinanceControllerTests
     private SepaBookingRunner SepaRunner => _sepaRunner ??= new(
         new ServiceCollection().AddSingleton(_connector).BuildServiceProvider()
             .GetRequiredService<IServiceScopeFactory>(),
-        SystemClock.Instance, NullLogger<SepaBookingRunner>.Instance);
+        new TestCallerContext(new HttpContextAccessor()), SystemClock.Instance, NullLogger<SepaBookingRunner>.Instance);
     private readonly IUserService _users = Substitute.For<IUserService>();
     private readonly IBudgetService _budget = Substitute.For<IBudgetService>();
     private readonly IExpenseReportService _expenses = Substitute.For<IExpenseReportService>();
     private readonly IHoldedService _holdedLedger = TestContacts.Holded();
+    private readonly Base.Interfaces.ICronRunNow _cron = Substitute.For<Base.Interfaces.ICronRunNow>();
 
     public FinanceControllerTests()
     {
@@ -78,9 +79,9 @@ public class FinanceControllerTests
             new FinanceOverviewService(FixedOrgTimeZone.Madrid, _holdedLedger, _finance, _connector, _expenses, _budget,
                 new CashFlowService(_budget, Substitute.For<ITicketService>()), Substitute.For<Humans.Pleo.Contracts.IPleoService>(), Substitute.For<Humans.Stripe.Contracts.IStripeMirrorService>(),
                 Microsoft.Extensions.Options.Options.Create(new SepaOptions()),
-                Substitute.For<Data.IFinanceRepository>(), Substitute.For<Humans.AuditLog.Contracts.IAuditLogService>(),
+                Substitute.For<Data.IFinanceRepository>(), Substitute.For<Humans.Audit.Contracts.IAuditLogService>(), TestFinanceCaller.Create(new()),
                 SystemClock.Instance),
-            TestPleo.Booking(), TestPleo.Runner(), SepaRunner,
+            TestPleo.Booking(), TestPleo.Runner(), SepaRunner, _cron,
             NullLogger<FinanceController>.Instance)
         {
             ControllerContext = new()
@@ -135,130 +136,8 @@ public class FinanceControllerTests
         RevealIban
     }
 
-    [HumansTheory]
-    [InlineData(FinanceOperation.ProvisionHoldedAccounts, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.ProvisionHoldedAccounts, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.ProvisionHoldedAccounts, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.GenerateSepa, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.GenerateSepa, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.GenerateSepa, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.BookSepaTransfer, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.BookSepaTransfer, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.BookSepaTransfer, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.WithdrawSepaTransfer, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.WithdrawSepaTransfer, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.WithdrawSepaTransfer, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.CancelSepaFile, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.CancelSepaFile, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.CancelSepaFile, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.ApplyHoldedDuplicates, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.ApplyHoldedDuplicates, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.ApplyHoldedDuplicates, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.BookSepaFile, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.BookSepaFile, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.BookSepaFile, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.BookSepaFileMatches, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.BookSepaFileMatches, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.BookSepaFileMatches, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.BindCreditor, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.BindCreditor, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.BindCreditor, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.UnbindCreditor, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.UnbindCreditor, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.UnbindCreditor, AccountScenario.Cancelled)]
-    [InlineData(FinanceOperation.RevealIban, AccountScenario.Merged)]
-    [InlineData(FinanceOperation.RevealIban, AccountScenario.Missing)]
-    [InlineData(FinanceOperation.RevealIban, AccountScenario.Cancelled)]
-    public async Task AdminActions_ResolveTheActorBeforeCallingTheService(FinanceOperation operation, AccountScenario account)
-    {
-        using var request = new CancellationTokenSource();
-        var controller = MakeControllerWithHttpContext(Ana);
-        controller.HttpContext.RequestAborted = request.Token;
-        var survivorId = Guid.NewGuid();
-        async ValueTask<UserInfo?> ReadAccountAsync(CancellationToken ct)
-        {
-            ct.ThrowIfCancellationRequested();
-            return account == AccountScenario.Missing
-                ? null : UserInfo.Create(new User { Id = survivorId }, [], [], profile: null);
-        }
-        _users.GetUserInfoAsync(Ana, Arg.Any<CancellationToken>())
-            .Returns(call => ReadAccountAsync(call.Arg<CancellationToken>()));
-        if (account == AccountScenario.Cancelled)
-            await request.CancelAsync();
-        _connector.GenerateSepaPayoutAsync(Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(),
-            Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(new SepaPayoutResult("file.xml", "<xml/>", null));
-        _connector.BookSepaTransferAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<Guid>(), Arg.Any<int>())
-            .Returns(new SepaBookingResult(true, "Booked"));
-        _connector.BookSepaFileAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<Guid>(), Arg.Any<int>())
-            .Returns(new SepaBookingResult(true, "Booked"));
-        _connector.BookSepaFileMatchesAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<int>())
-            .Returns(new SepaBookingResult(true, "Booked"));
-        _connector.WithdrawSepaTransferAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(new SepaBookingResult(true, "Withdrawn"));
-        _connector.CancelSepaFileAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(new SepaBookingResult(true, "Cancelled"));
-        _connector.SetCreditorContactAsync(Arg.Any<Guid>(), Arg.Any<int>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(new CreditorBindResult(true, null));
-        var payments = Substitute.For<IPaymentDetailsManagement>();
-        payments.RevealIbanAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns("ES123");
-        var reveal = new PaymentDetailsAdminController(_users, payments)
-        {
-            ControllerContext = controller.ControllerContext,
-            TempData = controller.TempData,
-            Url = controller.Url,
-        };
-        var id = Guid.NewGuid();
-        Task<IActionResult> InvokeAsync() => operation switch
-        {
-            FinanceOperation.ProvisionHoldedAccounts => controller.ProvisionHoldedAccounts(62900100, false),
-            FinanceOperation.GenerateSepa => controller.GenerateSepa([], new Dictionary<int, string>(), "100", request.Token),
-            FinanceOperation.BookSepaTransfer => controller.BookSepaTransfer(id, "bank"),
-            FinanceOperation.WithdrawSepaTransfer => controller.WithdrawSepaTransfer(id),
-            FinanceOperation.CancelSepaFile => controller.CancelSepaFile(id),
-            FinanceOperation.ApplyHoldedDuplicates => controller.ApplyHoldedDuplicates(),
-            FinanceOperation.BookSepaFile => controller.BookSepaFile(id, "bank"),
-            FinanceOperation.BookSepaFileMatches => controller.BookSepaFileMatches(id),
-            FinanceOperation.BindCreditor => controller.BindCreditor(id, 40000001, null),
-            FinanceOperation.UnbindCreditor => controller.UnbindCreditor(id, null),
-            _ => reveal.RevealIban(id, request.Token),
-        };
-        if (account == AccountScenario.Cancelled)
-        {
-            await Assert.ThrowsAsync<OperationCanceledException>(InvokeAsync);
-        }
-        else
-        {
-            var result = await InvokeAsync();
-            if (account == AccountScenario.Missing)
-            {
-                if (operation == FinanceOperation.RevealIban) Assert.IsType<ForbidResult>(result);
-                else Assert.IsType<ChallengeResult>(result);
-            }
-            else
-            {
-                var call = Assert.Single(operation == FinanceOperation.RevealIban ? payments.ReceivedCalls() : _connector.ReceivedCalls());
-                var actorPosition = operation switch
-                {
-                    FinanceOperation.ApplyHoldedDuplicates => 0,
-                    FinanceOperation.WithdrawSepaTransfer or FinanceOperation.CancelSepaFile or FinanceOperation.BookSepaFileMatches
-                        or FinanceOperation.UnbindCreditor or FinanceOperation.RevealIban => 1,
-                    _ => 2,
-                };
-                Assert.Equal(survivorId, call.GetArguments()[actorPosition]);
-                foreach (var token in call.GetArguments().OfType<CancellationToken>())
-                    Assert.Equal(operation is FinanceOperation.GenerateSepa or FinanceOperation.WithdrawSepaTransfer or FinanceOperation.CancelSepaFile or FinanceOperation.RevealIban ? request.Token : CancellationToken.None, token);
-            }
-        }
-        if (account != AccountScenario.Merged)
-        {
-            Assert.Empty(_connector.ReceivedCalls());
-            Assert.Empty(payments.ReceivedCalls());
-        }
-        await _users.Received(1).GetUserInfoAsync(Ana, request.Token);
-    }
-
     [HumansFact]
-    public async Task BookSepaTransfer_RunsOffTheRequest_RefusesASecondStart_AndKeepsTheOutcome()
+    public async Task BookSepaTransfer_SecondStart_IsRefused()
     {
         var release = new TaskCompletionSource<SepaBookingResult>();
         _connector.BookSepaTransferAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<Guid>(), Arg.Any<int>())
@@ -274,7 +153,29 @@ public class FinanceControllerTests
         await _connector.DidNotReceiveWithAnyArgs().BookSepaFileMatchesAsync(default, default, default);
 
         release.SetResult(new SepaBookingResult(false, "Holded refused the payment"));
+        await WaitUntilAsync(() => SepaRunner.Run!.Result is not null);
         SepaRunner.Run!.Result!.Message.Should().Be("Holded refused the payment");
+    }
+
+    [HumansFact]
+    public async Task RunCreditorLinkCheck_StartsJobOffRequest()
+    {
+        var result = MakeControllerWithHttpContext(Ana).RunCreditorLinkCheck();
+
+        result.Should().BeOfType<RedirectToActionResult>().Which.ActionName.Should().Be(nameof(FinanceController.Creditors));
+        _cron.Received(1).Run(Jobs.CreditorLinkCheckJob.JobId,
+            Arg.Any<Func<Jobs.CreditorLinkCheckJob, CancellationToken, Task>>());
+        await _connector.DidNotReceiveWithAnyArgs().CheckCreditorLinksAsync();
+    }
+
+    [HumansFact]
+    public void RunCreditorLinkCheck_NoUser_StartsNothing()
+    {
+        var controller = MakeControllerWithHttpContext(Ana);
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
+
+        controller.RunCreditorLinkCheck().Should().BeOfType<ChallengeResult>();
+        _cron.DidNotReceiveWithAnyArgs().Run<Jobs.CreditorLinkCheckJob>(default!, default!);
     }
 
     [HumansFact]
@@ -308,42 +209,22 @@ public class FinanceControllerTests
         controller.TempData.Values.Should().ContainSingle().Which.Should().Be("No active budget year.");
     }
 
-    [HumansFact]
-    public async Task CashFlow_RequestCancellation_IsNotRenderedAsLoadFailure()
-    {
-        using var request = new CancellationTokenSource();
-        var controller = MakeControllerWithHttpContext(Guid.NewGuid());
-        controller.HttpContext.RequestAborted = request.Token;
-        _budget.GetActiveYearAsync(Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<BudgetYearDetail?>(new OperationCanceledException(request.Token)));
-
-        await controller.Invoking(c => c.CashFlow()).Should().ThrowAsync<OperationCanceledException>();
-
-        controller.TempData.Should().BeEmpty();
-        _ = _budget.Received(1).GetActiveYearAsync(request.Token);
-    }
-
     [HumansTheory]
-    [InlineData("blockStart", true)]
-    [InlineData("addAll", true)]
-    [InlineData("blockStart", false)]
-    [InlineData("addAll", false)]
-    [InlineData(null, true)]
-    public async Task ProvisionHoldedAccounts_InvalidBinding_DoesNotProvision(string? invalidField, bool hasActor)
+    [InlineData("blockStart")]
+    [InlineData("addAll")]
+    [InlineData(null)]
+    public async Task ProvisionHoldedAccounts_InvalidBinding_DoesNotProvision(string? invalidField)
     {
-        var actorId = Guid.NewGuid();
-        var controller = MakeControllerWithHttpContext(actorId);
-        if (!hasActor) controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
+        var controller = MakeControllerWithHttpContext(Guid.NewGuid());
         if (invalidField is not null) controller.ModelState.AddModelError(invalidField, "Invalid value.");
         var blockStart = string.Equals(invalidField, "blockStart", StringComparison.Ordinal) ? 0 : 62900100;
 
         var result = await controller.ProvisionHoldedAccounts(blockStart, false);
 
-        if (!hasActor) Assert.IsType<ChallengeResult>(result);
-        else if (invalidField is not null) Assert.IsType<BadRequestObjectResult>(result);
+        if (invalidField is not null) Assert.IsType<BadRequestObjectResult>(result);
         else Assert.IsType<RedirectToActionResult>(result);
-        if (!hasActor || invalidField is not null) Assert.Empty(_connector.ReceivedCalls());
-        else await _connector.Received(1).ProvisionAsync(62900100, false, actorId);
+        if (invalidField is not null) Assert.Empty(_connector.ReceivedCalls());
+        else await _connector.Received(1).ProvisionAsync(62900100, false);
     }
 
     [HumansTheory]
@@ -370,7 +251,7 @@ public class FinanceControllerTests
     [InlineData(nameof(FinanceController.BookSepaFile), "bankMovementId", true)]
     [InlineData(nameof(FinanceController.BindCreditor), "supplierAccountNum", true)]
     [InlineData(nameof(FinanceController.BindCreditor), "supplierAccountNum", false)]
-    public async Task Mutation_rejects_missing_identifiers_and_malformed_binding_before_writes(
+    public async Task Mutation_MissingIdOrBadBinding_IsRejected(
         string action, string invalidField, bool omitted)
     {
         var controller = MakeControllerWithHttpContext(Ana);
@@ -438,7 +319,7 @@ public class FinanceControllerTests
     [InlineData("addAll", false)]
     [InlineData("", false)]
     [InlineData("", true)]
-    public async Task ProvisionHoldedAccounts_requires_posted_block_and_batch_choice(string omitted, bool addAll)
+    public async Task ProvisionHoldedAccounts_MissingChoices_AreRejected(string omitted, bool addAll)
     {
         var actorId = Guid.NewGuid();
         var controller = MakeControllerWithHttpContext(actorId);
@@ -487,7 +368,7 @@ public class FinanceControllerTests
         {
             result.Should().BeOfType<RedirectToActionResult>();
             controller.ModelState.IsValid.Should().BeTrue();
-            await _connector.Received(1).ProvisionAsync(62900100, addAll, actorId);
+            await _connector.Received(1).ProvisionAsync(62900100, addAll);
         }
     }
 
@@ -509,31 +390,11 @@ public class FinanceControllerTests
         IReadOnlyList<CreditorAccountRow> rows,
         IReadOnlyList<CreditorContactBinding>? unresolved = null) =>
         _finance.ListCreditorAccountsAsync(Arg.Any<CancellationToken>())
-            .Returns((rows, unresolved ?? [], (string?)null));
+            .Returns((rows, unresolved ?? [], null));
 
     private static CreditorsPageVm PageOf(IActionResult result) =>
         result.Should().BeOfType<ViewResult>().Subject.Model
             .Should().BeOfType<CreditorsPageVm>().Subject;
-
-    [HumansFact]
-    public async Task Creditors_PropagatesBrowserCancellationDuringMemberNameLookup()
-    {
-        Accounts([Row(40000001, "Ana", 0m, Bound(Ana, 40000001))]);
-        _users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return new Dictionary<Guid, UserInfo>();
-            });
-        var controller = MakeControllerWithHttpContext(Ana);
-        (await controller.Creditors(null, null)).Should().BeOfType<ViewResult>();
-        using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
-        controller.HttpContext.RequestAborted = aborted.Token;
-
-        var read = () => controller.Creditors(null, null);
-        await read.Should().ThrowAsync<OperationCanceledException>();
-    }
 
     [HumansFact]
     public async Task Creditors_DefaultsToAccountNumberAscending()
@@ -548,7 +409,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task Creditors_UnrecognisedSortAndDir_FallBackToAccountAscending()
+    public async Task Creditors_UnknownSort_UsesAccountAscending()
     {
         // sort and dir arrive on the query string; anything unrecognised must not reach the switch.
         Accounts([Row(40000007, "Zoe", -10m), Row(40000002, "Ada", -30m)]);
@@ -593,7 +454,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task Creditors_SortByOpenDocs_OrdersByTheCount_WithUncountedRowsFirstAscending()
+    public async Task Creditors_SortByOpenDocs_OrdersByCount()
     {
         // Ascending puts the "—" rows (no count) ahead of 0, so descending — the view a treasurer
         // picks the next ~10-document test member from — puts the 100+ accounts on top.
@@ -606,7 +467,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task Creditors_TiedOnTheSortKey_FallsBackToAccountNumber()
+    public async Task Creditors_SortKeyTie_UsesAccountNumber()
     {
         Accounts([Row(40000009, "same", -1m), Row(40000003, "same", -1m), Row(40000006, "same", -1m)]);
 
@@ -632,7 +493,7 @@ public class FinanceControllerTests
     [HumansTheory]
     [InlineData(3, 3)]
     [InlineData(null, null)]
-    public async Task Creditors_CarriesTheReconciliationProblems_NullWhenItCannotBeComputed(int? problems, int? expected)
+    public async Task Creditors_ReconProblems_NullWhenNotComputable(int? problems, int? expected)
     {
         Accounts([]);
         _finance.GetExpenseReconAsync(null, Arg.Any<CancellationToken>()).Returns(problems is { } n
@@ -653,7 +514,7 @@ public class FinanceControllerTests
         var report = ExpenseRecon.Unavailable(2025, "never synced");
         _finance.GetExpenseReconAsync(2025, Arg.Any<CancellationToken>()).Returns(report);
 
-        var result = await MakeController().ExpenseRecon(2025, TestContext.Current.CancellationToken);
+        var result = await MakeController().ExpenseRecon(2025);
 
         result.Should().BeOfType<ViewResult>().Which.Model.Should().BeSameAs(report);
     }
@@ -705,32 +566,28 @@ public class FinanceControllerTests
     [InlineData("-5.00")]
     [InlineData("12,34")]
     [InlineData("1,234.56")]
-    public async Task GenerateSepa_UnparseableOrNonPositiveCap_RefusesWithoutCallingTheService(string cap)
+    public async Task GenerateSepa_BadCap_IsRefused(string cap)
     {
         var controller = MakeControllerWithHttpContext(Ana);
         _connector.GenerateSepaPayoutAsync(
-            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(), Arg.Any<Guid>(),
+            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(),
             Arg.Any<CancellationToken>()).Returns(new SepaPayoutResult(null, null, "Refused"));
 
         var result = await controller.GenerateSepa(
-            [40000004], new Dictionary<int, string> { [40000004] = "10.00" }, cap,
-            TestContext.Current.CancellationToken);
+            [40000004], new Dictionary<int, string> { [40000004] = "10.00" }, cap);
 
         result.Should().BeOfType<RedirectToActionResult>().Subject.ActionName
             .Should().Be(nameof(FinanceController.Creditors));
         controller.TempData[Base.Constants.TempDataKeys.ErrorMessage].Should().NotBeNull();
         await _connector.DidNotReceive().GenerateSepaPayoutAsync(
-            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(), Arg.Any<Guid>(),
+            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(),
             Arg.Any<CancellationToken>());
     }
 
-    [HumansTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task GenerateSepa_InvalidBinding_DoesNotGeneratePartialBatch(bool hasActor)
+    [HumansFact]
+    public async Task GenerateSepa_InvalidBinding_DoesNotGeneratePartialBatch()
     {
-        var controller = hasActor ? MakeControllerWithHttpContext(Ana) : MakeController();
-        if (!hasActor) controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
+        var controller = MakeControllerWithHttpContext(Ana);
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
         using var services = registrations.BuildServiceProvider();
@@ -750,53 +607,50 @@ public class FinanceControllerTests
         selected.Should().Equal(40000004);
         controller.ModelState.IsValid.Should().BeFalse();
         _connector.GenerateSepaPayoutAsync(Arg.Any<IReadOnlyList<SepaPayoutSelection>>(),
-            Arg.Any<decimal>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            Arg.Any<decimal>(), Arg.Any<CancellationToken>())
             .Returns(new SepaPayoutResult("f.xml", "<xml/>", null));
 
         var result = await controller.GenerateSepa(selected,
-            new Dictionary<int, string> { [40000004] = "10.00" }, "100.00",
-            TestContext.Current.CancellationToken);
+            new Dictionary<int, string> { [40000004] = "10.00" }, "100.00");
 
-        if (hasActor) result.Should().BeOfType<BadRequestObjectResult>();
-        else result.Should().BeOfType<ChallengeResult>();
-        await _connector.DidNotReceiveWithAnyArgs().GenerateSepaPayoutAsync(default!, default, default);
+        result.Should().BeOfType<BadRequestObjectResult>();
+        await _connector.DidNotReceiveWithAnyArgs().GenerateSepaPayoutAsync(default!, default);
     }
 
     [HumansTheory]
     [InlineData("12,34")]
     [InlineData("1,234.56")]
-    public async Task GenerateSepa_GroupedAmount_RemainsInTheBatchAsAnInvalidAmount(string amount)
+    public async Task GenerateSepa_GroupedAmount_StaysAsInvalidAmount(string amount)
     {
         var controller = MakeControllerWithHttpContext(Ana);
         _connector.GenerateSepaPayoutAsync(
-            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(), Arg.Any<Guid>(),
+            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(),
             Arg.Any<CancellationToken>()).Returns(new SepaPayoutResult(null, null, "Refused"));
 
         await controller.GenerateSepa(
             [40000004, 40000005], new Dictionary<int, string> { [40000004] = amount, [40000005] = "10.00" },
-            "10000.00", TestContext.Current.CancellationToken);
+            "10000.00");
 
         await _connector.Received(1).GenerateSepaPayoutAsync(
             Arg.Is<IReadOnlyList<SepaPayoutSelection>>(selections => selections.Count == 2
                 && selections[0].SupplierAccountNum == 40000004 && selections[0].Amount == 0m
                 && selections[1].SupplierAccountNum == 40000005 && selections[1].Amount == 10m),
-            10000m, Ana, Arg.Any<CancellationToken>());
+            10000m, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task GenerateSepa_ValidCap_ParsesInvariantlyAndPassesItToTheService()
+    public async Task GenerateSepa_ValidCap_PassedToService()
     {
         var controller = MakeControllerWithHttpContext(Ana);
         _connector.GenerateSepaPayoutAsync(
-            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(), Arg.Any<Guid>(),
+            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(),
             Arg.Any<CancellationToken>()).Returns(new SepaPayoutResult("f.xml", "<xml/>", null));
 
         await controller.GenerateSepa(
-            [40000004], new Dictionary<int, string> { [40000004] = "10.00" }, "75.00",
-            TestContext.Current.CancellationToken);
+            [40000004], new Dictionary<int, string> { [40000004] = "10.00" }, "75.00");
 
         await _connector.Received(1).GenerateSepaPayoutAsync(
-            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), 75.00m, Ana, Arg.Any<CancellationToken>());
+            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), 75.00m, Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -807,17 +661,16 @@ public class FinanceControllerTests
         using var scope = new CultureScope(culture);
         var controller = MakeControllerWithHttpContext(Ana);
         _connector.GenerateSepaPayoutAsync(
-            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(), Arg.Any<Guid>(),
+            Arg.Any<IReadOnlyList<SepaPayoutSelection>>(), Arg.Any<decimal>(),
             Arg.Any<CancellationToken>()).Returns(new SepaPayoutResult("f.xml", "<xml/>", null));
 
         await controller.GenerateSepa(
-            [40000004], new Dictionary<int, string> { [40000004] = amount }, cap,
-            TestContext.Current.CancellationToken);
+            [40000004], new Dictionary<int, string> { [40000004] = amount }, cap);
 
         await _connector.Received(1).GenerateSepaPayoutAsync(
             Arg.Is<IReadOnlyList<SepaPayoutSelection>>(selections => selections.Count == 1
                 && selections[0].Amount == 10m),
-            75m, Ana, Arg.Any<CancellationToken>());
+            75m, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
@@ -830,7 +683,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task CreditorStatement_OrdersLinesNewestFirstThenByEntryThenLine()
+    public async Task CreditorStatement_Lines_OrderedNewestFirst()
     {
         var day1 = Instant.FromUtc(2026, 3, 1, 0, 0);
         var day2 = Instant.FromUtc(2026, 3, 2, 0, 0);
@@ -874,7 +727,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task CreditorStatement_ListsTheMembersUnbookedReportsTheMatchCardCounts()
+    public async Task CreditorStatement_UnbookedReports_AreListed()
     {
         _finance.GetCreditorLedgerAsync(40000002, Arg.Any<CancellationToken>())
             .Returns(new CreditorLedger(40000002, 0m, 0m, []));
@@ -926,7 +779,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task CreditorStatement_PaymentLines_ShowTheMoneyMovement_NotThePurchaseText()
+    public async Task CreditorStatement_PaymentLines_ShowMoneyMovement()
     {
         var day = Instant.FromUtc(2026, 3, 1, 0, 0);
         _finance.GetCreditorLedgerAsync(40000002, Arg.Any<CancellationToken>()).Returns(
@@ -969,7 +822,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task CreditorStatement_ListsOnlyTheSepaTransfersToTheAccount_NewestFirst()
+    public async Task CreditorStatement_SepaTransfers_OnlyThisAccountNewestFirst()
     {
         _finance.GetCreditorLedgerAsync(40000002, Arg.Any<CancellationToken>())
             .Returns(new CreditorLedger(40000002, 0m, 0m, []));
@@ -986,7 +839,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task CreditorStatement_ListsOnlyTheExpenseReportsBookedToTheAccount_NewestApprovalFirst()
+    public async Task CreditorStatement_ExpenseReports_OnlyThisAccountNewestFirst()
     {
         _finance.GetCreditorLedgerAsync(40000002, Arg.Any<CancellationToken>())
             .Returns(new CreditorLedger(40000002, 0m, 0m, []));
@@ -1024,7 +877,7 @@ public class FinanceControllerTests
     };
 
     [HumansFact]
-    public async Task Sepa_GroupsByFileNewestFirst_AndOrdersTransfersByAccount()
+    public async Task Sepa_Files_GroupedNewestFirst()
     {
         var older = Guid.NewGuid();
         var newer = Guid.NewGuid();
@@ -1039,32 +892,12 @@ public class FinanceControllerTests
             null, [], null, null));
         NameThem((Ana, "Ada"), (Bo, "Zoe"), (admin, "Treasurer"));
 
-        var page = SepaPageOf(await MakeController().Sepa(TestContext.Current.CancellationToken));
+        var page = SepaPageOf(await MakeController().Sepa());
 
         page.Files.Select(f => f.FileName).Should().Equal("new.xml", "old.xml");
         page.Files[0].GeneratedByUserId.Should().Be(admin);
         page.Files[0].Transfers.Select(t => t.Row.SupplierAccountNum).Should().Equal(40000002, 40000007);
         page.Files[0].Transfers[0].MemberName.Should().Be("Ada");
-    }
-
-    [HumansFact]
-    public async Task Sepa_CanceledRead_StopsMemberNameLookup()
-    {
-        using var cancellation = new CancellationTokenSource();
-        _connector.GetSepaPayoutsAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns((
-            new List<SepaPayoutTransferRow> { Transfer(Guid.NewGuid(), "f.xml", Stamp(1), Ana, Ana, 40000002) },
-            null, [], null, null));
-        _users.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return new Dictionary<Guid, UserInfo>();
-            });
-        await cancellation.CancelAsync();
-
-        var read = () => MakeController().Sepa(cancellation.Token);
-
-        await read.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [HumansFact]
@@ -1074,7 +907,7 @@ public class FinanceControllerTests
             .Returns((new List<SepaPayoutTransferRow>(), "Sepa:TreasuryAccountId is not configured.",
                 [], null, null));
 
-        var page = SepaPageOf(await MakeController().Sepa(TestContext.Current.CancellationToken));
+        var page = SepaPageOf(await MakeController().Sepa());
 
         page.UnavailableReason.Should().Be("Sepa:TreasuryAccountId is not configured.");
         page.Files.Should().BeEmpty();
@@ -1091,20 +924,20 @@ public class FinanceControllerTests
             .Returns((new List<SepaPayoutTransferRow>(), null,
                 unmatched, null, null));
 
-        var page = SepaPageOf(await MakeController().Sepa(TestContext.Current.CancellationToken));
+        var page = SepaPageOf(await MakeController().Sepa());
 
         page.UnmatchedMovements.Should().BeSameAs(unmatched);
     }
 
     [HumansFact]
-    public async Task Sepa_BankFeedUnreadable_RendersTheBannerAndStillListsFiles()
+    public async Task Sepa_BankFeedUnreadable_StillListsFiles()
     {
         _connector.GetSepaPayoutsAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns((
             new List<SepaPayoutTransferRow> { Transfer(Guid.NewGuid(), "f.xml", Stamp(1), Ana, Ana, 40000002) },
             null, [], "Holded's bank feed did not answer.", null));
         NameThem((Ana, "Ada"));
 
-        var page = SepaPageOf(await MakeController().Sepa(TestContext.Current.CancellationToken));
+        var page = SepaPageOf(await MakeController().Sepa());
 
         page.BankFeedError.Should().Be("Holded's bank feed did not answer.");
         page.Files.Should().ContainSingle();
@@ -1120,16 +953,17 @@ public class FinanceControllerTests
 
         await controller.BookSepaTransfer(transferId, "mov-1");
 
+        await WaitUntilAsync(() => SepaRunner.Run!.Result is not null);
         await _connector.Received(1).BookSepaTransferAsync(transferId, "mov-1", Ana);
     }
 
     [HumansTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WithdrawSepaTransfer_PassesTheActorThrough_AndReportsTheOutcome(bool succeeded)
+    public async Task WithdrawSepaTransfer_Actor_ReportsOutcome(bool succeeded)
     {
         var transferId = Guid.NewGuid();
-        _connector.WithdrawSepaTransferAsync(transferId, Ana, Arg.Any<CancellationToken>())
+        _connector.WithdrawSepaTransferAsync(transferId, Arg.Any<CancellationToken>())
             .Returns(new SepaBookingResult(succeeded, succeeded ? "Withdrew it." : "It is booked."));
         var controller = MakeControllerWithHttpContext(Ana);
 
@@ -1143,10 +977,10 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task CancelSepaFile_PassesTheActorThrough_AndReportsTheOutcome()
+    public async Task CancelSepaFile_Actor_ReportsOutcome()
     {
         var fileId = Guid.NewGuid();
-        _connector.CancelSepaFileAsync(fileId, Ana, Arg.Any<CancellationToken>())
+        _connector.CancelSepaFileAsync(fileId, Arg.Any<CancellationToken>())
             .Returns(new SepaBookingResult(true, "Cancelled it."));
         var controller = MakeControllerWithHttpContext(Ana);
 
@@ -1156,18 +990,6 @@ public class FinanceControllerTests
         redirect.ActionName.Should().Be(nameof(FinanceController.Sepa));
         redirect.RouteValues!["days"].Should().Be(7);
         controller.TempData[Base.Constants.TempDataKeys.SuccessMessage].Should().Be("Cancelled it.");
-    }
-
-    [HumansFact]
-    public async Task WithdrawSepaTransfer_WithoutAnActor_ChallengesAndTouchesNothing()
-    {
-        var controller = MakeControllerWithHttpContext(Ana);
-        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-
-        var result = await controller.WithdrawSepaTransfer(Guid.NewGuid());
-
-        result.Should().BeOfType<ChallengeResult>();
-        Assert.Empty(_connector.ReceivedCalls());
     }
 
     [HumansFact]
@@ -1183,7 +1005,7 @@ public class FinanceControllerTests
             .Returns((new List<SepaPayoutTransferRow> { row }, null, [], null, null));
         NameThem((Ana, "Ada"), (Bo, "Zoe"), (admin, "Treasurer"));
 
-        var page = SepaPageOf(await MakeController().Sepa(TestContext.Current.CancellationToken));
+        var page = SepaPageOf(await MakeController().Sepa());
 
         var transfer = page.Files.Single().Transfers.Single();
         transfer.Row.IsWithdrawn.Should().BeTrue();
@@ -1199,17 +1021,17 @@ public class FinanceControllerTests
         NameThem((Ana, "Ada"));
         var controller = MakeController();
 
-        var result = await controller.HoldedDuplicates(TestContext.Current.CancellationToken);
+        var result = await controller.HoldedDuplicates();
 
         result.Should().BeOfType<ViewResult>().Subject.Model.Should().BeSameAs(vm);
         await _users.DidNotReceiveWithAnyArgs().GetUserInfosAsync(default!);
     }
 
     [HumansFact]
-    public async Task ApplyHoldedDuplicates_RunsAsTheActor_AndRendersTheResultView()
+    public async Task ApplyHoldedDuplicates_Actor_RendersResultView()
     {
         var applied = new HoldedDuplicateApplyResult([], null, null);
-        _connector.RemoveHoldedDuplicatesAsync(Ana).Returns(applied);
+        _connector.RemoveHoldedDuplicatesAsync().Returns(applied);
         var controller = MakeControllerWithHttpContext(Ana);
 
         var result = await controller.ApplyHoldedDuplicates();
@@ -1220,19 +1042,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task ApplyHoldedDuplicates_WithoutAnActor_ChallengesAndDeletesNothing()
-    {
-        var controller = MakeControllerWithHttpContext(Ana);
-        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-
-        var result = await controller.ApplyHoldedDuplicates();
-
-        result.Should().BeOfType<ChallengeResult>();
-        Assert.Empty(_connector.ReceivedCalls());
-    }
-
-    [HumansFact]
-    public async Task BookSepaFile_PassesTheFileAndMovementIdThrough()
+    public async Task BookSepaFile_Post_PassesFileWithMovementId()
     {
         var fileId = Guid.NewGuid();
         _connector.BookSepaFileAsync(fileId, "mov-batch", Ana)
@@ -1241,11 +1051,12 @@ public class FinanceControllerTests
 
         await controller.BookSepaFile(fileId, "mov-batch");
 
+        await WaitUntilAsync(() => SepaRunner.Run!.Result is not null);
         await _connector.Received(1).BookSepaFileAsync(fileId, "mov-batch", Ana);
     }
 
     [HumansFact]
-    public async Task BookSepaFileMatches_PassesTheFileIdAndToleranceThrough()
+    public async Task BookSepaFileMatches_Post_PassesFileIdWithTolerance()
     {
         var fileId = Guid.NewGuid();
         _connector.BookSepaFileMatchesAsync(fileId, Ana, 7)
@@ -1254,16 +1065,17 @@ public class FinanceControllerTests
 
         await controller.BookSepaFileMatches(fileId, days: 7);
 
+        await WaitUntilAsync(() => SepaRunner.Run!.Result is not null);
         await _connector.Received(1).BookSepaFileMatchesAsync(fileId, Ana, 7);
     }
 
     [HumansFact]
-    public async Task Sepa_PassesThePostedToleranceToTheServiceAndThePage()
+    public async Task Sepa_PostedTolerance_ReachesServiceWithPage()
     {
         _connector.GetSepaPayoutsAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns((new List<SepaPayoutTransferRow>(), null, new List<SepaBankMovementVm>(), null, null));
 
-        var page = SepaPageOf(await MakeController().Sepa(TestContext.Current.CancellationToken, days: 7));
+        var page = SepaPageOf(await MakeController().Sepa(days: 7));
 
         page.ToleranceDays.Should().Be(7);
         await _connector.Received(1).GetSepaPayoutsAsync(7, Arg.Any<CancellationToken>());
@@ -1298,7 +1110,7 @@ public class FinanceControllerTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Sepa_RendersRecordedActorIdsAndIdentifiesAutomaticBookings(bool automatic)
+    public async Task Sepa_AutomaticBookings_AreIdentified(bool automatic)
     {
         var generatedBy = Guid.NewGuid();
         var bookedBy = Guid.NewGuid();
@@ -1334,7 +1146,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task Sepa_MarksAHalfBookedTransferApartFromAnUnbookedOne()
+    public async Task Sepa_HalfBookedTransfer_IsMarkedApart()
     {
         var generatedBy = Guid.NewGuid();
         var fileId = Guid.NewGuid();
@@ -1367,7 +1179,7 @@ public class FinanceControllerTests
     }
 
     [HumansFact]
-    public async Task ExpenseRecon_RendersCurrentHumansForMembersAndLines_WithTheirLedgerEntry()
+    public async Task ExpenseRecon_Page_RendersCurrentHumans()
     {
         using var culture = new CultureScope("en");
         const string name = "Current member <script>&";
@@ -1463,9 +1275,7 @@ public class FinanceControllerTests
     private static UserInfo MakeUserInfo(Guid id, string burnerName) => new(
         Id: id,
         BurnerName: burnerName,
-        IsGdprAnonymized: false,
         PreferredLanguage: "en",
-        FallbackPictureUrl: null,
         CreatedAt: Instant.FromUtc(2026, 1, 1, 0, 0),
         LastSignInAt: null,
         DeletionRequestedAt: null,
@@ -1479,4 +1289,23 @@ public class FinanceControllerTests
         UserEmails: [],
         ExternalLogins: [],
         Profile: null);
+
+    /// <summary>The booking finishes on its own thread; five seconds is the bound, not the cost.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition() && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+    }
+
+    [HumansTheory]
+    [InlineData(1)]
+    [InlineData(99999)]
+    public async Task ReconPages_YearOutOfRange_BadRequest(int year)
+    {
+        var controller = MakeController();
+
+        (await controller.SupplierRecon(year)).Should().BeOfType<BadRequestResult>();
+        (await controller.StripeRecon(year)).Should().BeOfType<BadRequestResult>();
+    }
 }

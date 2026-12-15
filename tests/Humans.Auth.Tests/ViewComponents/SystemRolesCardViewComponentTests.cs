@@ -48,7 +48,7 @@ public sealed class SystemRolesCardViewComponentTests
         var model = result.Should().BeOfType<ViewViewComponentResult>().Which.ViewData!.Model
             .Should().BeOfType<SystemRolesCardViewModel>().Subject;
         model.UserId.Should().Be(_userId);
-        model.Roles.Select(r => (r.RoleName, r.IsActive))
+        model.Roles.Select(r => (r.Assignment.RoleName, r.IsActive))
             .Should().Equal((RoleNames.Board, true), (TeamsRoles.TeamsAdmin, false));
     }
 
@@ -76,8 +76,8 @@ public sealed class SystemRolesCardViewComponentTests
     }
 
     private SystemRoleSummarySnapshot Summary(string role, Instant? validTo) => new(
-        Guid.NewGuid(), _userId, "m@example.org", "Member", role,
-        Now - Duration.FromDays(30), validTo, null, Guid.NewGuid(), "Actor");
+        Guid.NewGuid(), _userId, "m@example.org", role,
+        Now - Duration.FromDays(30), validTo, null, Guid.NewGuid());
 
     private SystemRolesCardViewComponent Build(bool authorized)
     {

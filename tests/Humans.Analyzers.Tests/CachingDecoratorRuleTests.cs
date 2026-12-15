@@ -14,15 +14,6 @@ public class CachingDecoratorRuleTests
                 string GetTeam();
             }
         }
-
-        namespace Humans.Base.Attributes
-        {
-            [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-            public sealed class GrandfatheredAttribute : System.Attribute
-            {
-                public GrandfatheredAttribute(string ruleId, string justification, string since, string issueRef) { }
-            }
-        }
         """;
 
     // What makes a compilation a section to AssemblyScope.IsSection: the
@@ -44,7 +35,7 @@ public class CachingDecoratorRuleTests
         string.Equals(d.Id, "HUM0020", StringComparison.Ordinal);
 
     [HumansFact]
-    public async Task Fires_error_on_repository_constructor_parameter_in_caching_decorator()
+    public async Task Analyze_RepositoryConstructorParameter_Fires()
     {
         var source = Stubs + """
 
@@ -68,7 +59,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_nested_helper_repository_field_inside_caching_decorator()
+    public async Task Analyze_NestedHelperRepositoryField_Fires()
     {
         var source = Stubs + """
 
@@ -93,7 +84,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_method_parameter_repository_reference()
+    public async Task Analyze_RepositoryMethodParameter_Fires()
     {
         var source = Stubs + """
 
@@ -118,7 +109,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_repository_typed_property_in_caching_decorator()
+    public async Task Analyze_RepositoryTypedProperty_Fires()
     {
         var source = Stubs + """
 
@@ -140,7 +131,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_repository_return_type_in_caching_decorator()
+    public async Task Analyze_RepositoryReturnType_Fires()
     {
         var source = Stubs + """
 
@@ -162,7 +153,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_repository_wrapped_in_generic_type()
+    public async Task Analyze_RepositoryInGenericType_Fires()
     {
         var source = Stubs + """
 
@@ -184,7 +175,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_repository_constrained_type_parameter()
+    public async Task Analyze_RepositoryConstrainedTypeParameter_Fires()
     {
         var source = Stubs + """
 
@@ -208,7 +199,7 @@ public class CachingDecoratorRuleTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_on_regular_infrastructure_service_repository_parameter()
+    public async Task Analyze_RegularServiceRepositoryParameter_IsSilent()
     {
         var source = Stubs + """
 
@@ -238,7 +229,7 @@ public class CachingDecoratorRuleTests
     /// can die the same way again and stay green doing it.
     /// </summary>
     [HumansFact]
-    public async Task Fires_on_repository_in_section_project_caching_decorator()
+    public async Task Analyze_SectionProjectDecorator_Fires()
     {
         var source = SectionEntryPoint + Stubs + """
 
@@ -259,34 +250,5 @@ public class CachingDecoratorRuleTests
         var hits = diagnostics.Where(IsHum0020).ToList();
         hits.Should().ContainSingle();
         hits[0].Severity.Should().Be(DiagnosticSeverity.Error);
-    }
-
-    [HumansFact]
-    public async Task Grandfathered_decorator_reports_warning()
-    {
-        var source = Stubs + """
-
-            namespace Humans.Infrastructure.Services.Teams
-            {
-                [Humans.Base.Attributes.Grandfathered(
-                    ruleId: "HUM0020",
-                    justification: "Existing repository-backed warm path.",
-                    since: "2026-05-24",
-                    issueRef: "docs/architecture/roslyn-analysis.md#hum0020")]
-                public sealed class CachingTeamService(
-                    Humans.Base.Interfaces.Repositories.ITeamRepository repository)
-                {
-                }
-            }
-            """;
-
-        var diagnostics = await AnalyzerTestHarness.RunAsync(
-            new SectionRulesAnalyzer(),
-            "Humans.Infrastructure",
-            source);
-
-        var hits = diagnostics.Where(IsHum0020).ToList();
-        hits.Should().ContainSingle();
-        hits[0].Severity.Should().Be(DiagnosticSeverity.Warning);
     }
 }

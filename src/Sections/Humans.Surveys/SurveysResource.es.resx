@@ -104,6 +104,7 @@
   <data name="Surveys_Admin_Index_SubmitForApproval" xml:space="preserve"><value>Enviar para aprobación</value></data>
   <data name="Surveys_Admin_Index_Send" xml:space="preserve"><value>Enviar</value></data>
   <data name="Surveys_Admin_Index_Results" xml:space="preserve"><value>Resultados</value></data>
+  <data name="Surveys_Admin_Index_PublicPill" xml:space="preserve"><value>Pública</value></data>
   <data name="Enum_SurveyStatus_Draft" xml:space="preserve"><value>Borrador</value></data>
   <data name="Enum_SurveyStatus_Open" xml:space="preserve"><value>Abierta</value></data>
   <data name="Enum_SurveyStatus_Closed" xml:space="preserve"><value>Cerrada</value></data>
@@ -135,7 +136,6 @@
   <data name="Surveys_Admin_Builder_Close" xml:space="preserve"><value>Cerrar</value></data>
   <data name="Surveys_Admin_Builder_LockedTitle" xml:space="preserve"><value>Esta votación vinculante de Asociados está bloqueada.</value></data>
   <data name="Surveys_Admin_Builder_LockedBody" xml:space="preserve"><value>Al abrirse, sus preguntas, redacción, ajustes, fechas, audiencia y texto de invitación pasaron a ser de solo lectura. Aún puedes previsualizarla, cerrarla, revisar la participación y, tras el cierre, marcar opciones clasificadas como no disponibles para el recuento.</value></data>
-  <data name="Surveys_Admin_Builder_EditingLanguage" xml:space="preserve"><value>Idioma de edición:</value></data>
   <data name="Surveys_Admin_Builder_SurveySectionHeader" xml:space="preserve"><value>Encuesta</value></data>
   <data name="Surveys_Admin_Builder_Field_Title" xml:space="preserve"><value>Título</value></data>
   <data name="Surveys_Admin_Builder_Field_Intro" xml:space="preserve"><value>Introducción</value></data>
@@ -163,8 +163,6 @@
   <data name="Surveys_Admin_Builder_Field_EmailMessage" xml:space="preserve"><value>Mensaje del correo</value></data>
   <data name="Surveys_Admin_Builder_QuestionsHeader" xml:space="preserve"><value>Preguntas</value></data>
   <data name="Surveys_Admin_Builder_AddQuestion" xml:space="preserve"><value>+ Añadir pregunta</value></data>
-  <data name="Surveys_Admin_Builder_SaveTranslateTitle" xml:space="preserve"><value>Guarda y luego traduce automáticamente, desde el idioma predeterminado, los campos que aún faltan en otros idiomas. El texto existente nunca se sobrescribe: revísalo antes de abrir la encuesta.</value></data>
-  <data name="Surveys_Admin_Builder_SaveTranslate" xml:space="preserve"><value>Guardar y traducir lo que falta</value></data>
   <data name="Surveys_Admin_Builder_SaveReview" xml:space="preserve"><value>Guardar y revisar destinatarios</value></data>
   <data name="Surveys_Admin_Builder_SaveSurvey" xml:space="preserve"><value>Guardar encuesta</value></data>
   <data name="Surveys_Admin_Builder_JS_Columns" xml:space="preserve"><value>Columnas</value></data>
@@ -311,15 +309,6 @@
   <data name="Surveys_Admin_Builder_Error_LoggedInSinceRequired" xml:space="preserve">
     <value>La audiencia «Conectado desde» requiere una fecha límite.</value>
   </data>
-  <data name="Surveys_Admin_Builder_Saved_TranslationsFilled" xml:space="preserve">
-    <value>Encuesta guardada; {0} traducción(es) que faltaban se han rellenado: revísalas antes de abrirla.</value>
-  </data>
-  <data name="Surveys_Admin_Builder_Saved_NoTranslationsNeeded" xml:space="preserve">
-    <value>Encuesta guardada: no faltaba ninguna traducción.</value>
-  </data>
-  <data name="Surveys_Admin_Builder_Saved_TranslationFailed" xml:space="preserve">
-    <value>Encuesta guardada, pero la traducción ha fallado. Inténtalo de nuevo.</value>
-  </data>
   <data name="Surveys_Email_SurveyInvitation_Subject" xml:space="preserve">
     <value>Por favor, completa: {0}</value>
     <comment>{0} = survey title</comment>
@@ -329,8 +318,9 @@
 &lt;p&gt;Hola {0},&lt;/p&gt;
 {3}
 &lt;p&gt;&lt;a href="{2}"&gt;Abrir la encuesta&lt;/a&gt;&lt;/p&gt;
+{4}
 &lt;p&gt;Gracias,&lt;br/&gt;Nobodies Collective&lt;/p&gt;</value>
-    <comment>{0} = user name, {1} = survey title, {2} = answer URL, {3} = encoded invitation message HTML</comment>
+    <comment>{0} = user name, {1} = survey title, {2} = answer URL, {3} = encoded invitation message HTML, {4} = personal-link notice HTML</comment>
   </data>
   <data name="Surveys_Email_SurveyInvitation_DefaultMessage" xml:space="preserve">
     <value>Te invitamos a completar la encuesta &lt;strong&gt;{0}&lt;/strong&gt;. Solo te llevará unos minutos.</value>
@@ -344,16 +334,19 @@
 &lt;p&gt;Hola {0},&lt;/p&gt;
 &lt;p&gt;Solo un recordatorio de que la encuesta &lt;strong&gt;{1}&lt;/strong&gt; aún espera tu respuesta.&lt;/p&gt;
 &lt;p&gt;&lt;a href="{2}"&gt;Abrir la encuesta&lt;/a&gt;&lt;/p&gt;
+{3}
 &lt;p&gt;Gracias,&lt;br/&gt;Nobodies Collective&lt;/p&gt;</value>
-    <comment>{0} = user name, {1} = survey title, {2} = answer URL</comment>
+    <comment>{0} = user name, {1} = survey title, {2} = answer URL, {3} = personal-link notice HTML</comment>
   </data>
+  <data name="Surveys_Email_PersonalLink" xml:space="preserve"><value>Este enlace es personal — por favor, no lo reenvíes.</value></data>
+  <data name="Surveys_Email_ShareLink" xml:space="preserve"><value>Para compartir esta encuesta con otras personas, envíales este enlace: &lt;a href="{0}"&gt;{0}&lt;/a&gt;</value><comment>{0} = shareable survey URL</comment></data>
   <data name="Surveys_Admin_Builder_InvitationRecipients" xml:space="preserve"><value>Todas las personas a las que se envíe esta encuesta (se eligen al enviarla)</value></data>
   <data name="Surveys_Created" xml:space="preserve"><value>Encuesta creada.</value></data>
   <data name="Surveys_Saved" xml:space="preserve"><value>Encuesta guardada.</value></data>
   <data name="Surveys_PreviewEmailQueued" xml:space="preserve"><value>Correo de vista previa de la encuesta en cola para {0}.</value></data>
   <data name="Surveys_PreviewNotFound" xml:space="preserve"><value>No se encontró la encuesta.</value></data>
   <data name="Surveys_PreviewFailed" xml:space="preserve"><value>No se pudo cargar la vista previa del correo. Inténtalo de nuevo.</value></data>
-  <data name="Surveys_SubmitNotAuthor" xml:space="preserve"><value>Solo quien ha creado la encuesta puede enviarla para su aprobación.</value></data>
+  <data name="Surveys_SubmitNotAuthor" xml:space="preserve"><value>Solo quien gestiona la encuesta puede enviarla para su aprobación.</value></data>
   <data name="Surveys_SubmitNotDraft" xml:space="preserve"><value>Solo se puede enviar para aprobación una encuesta en borrador.</value></data>
   <data name="Surveys_SubmitFailed" xml:space="preserve"><value>No se pudo enviar la encuesta para su aprobación. Inténtalo de nuevo.</value></data>
   <data name="Surveys_PreviewNoEmail" xml:space="preserve"><value>Tu cuenta no tiene un correo electrónico de notificación.</value></data>
@@ -406,7 +399,7 @@
   <data name="Surveys_Validation_ImageFileNameLength" xml:space="preserve"><value>Los nombres de archivo de imagen no pueden superar {0} caracteres.</value></data>
   <data name="Surveys_Validation_SlugLength" xml:space="preserve"><value>El slug del enlace público no puede superar {0} caracteres.</value></data>
   <data name="Surveys_Validation_SlugReserved" xml:space="preserve"><value>El slug del enlace público «{0}» está reservado.</value></data>
-  <data name="Surveys_Validation_SaveNotAuthor" xml:space="preserve"><value>Solo quien ha creado la encuesta puede editarla.</value></data>
+  <data name="Surveys_Validation_SaveNotAuthor" xml:space="preserve"><value>Solo quien gestiona la encuesta puede editarla.</value></data>
   <data name="Surveys_Validation_VoteReadOnly" xml:space="preserve"><value>Una votación de Asociado no se puede editar después de abrirse.</value></data>
   <data name="Surveys_Validation_VoteModeFrozen" xml:space="preserve"><value>El modo de votación de Asociado no se puede cambiar después de abrirse la encuesta.</value></data>
   <data name="Surveys_Validation_SaveFailed" xml:space="preserve"><value>No se ha podido guardar la encuesta. Inténtalo de nuevo.</value></data>
@@ -436,4 +429,74 @@
   <data name="Surveys_Answer_CommentDefault" xml:space="preserve"><value>¿Algo que añadir?</value></data>
   <data name="Surveys_Validation_CommentOptionUnknown" xml:space="preserve"><value>Solo se puede pedir un comentario sobre las opciones de la propia pregunta.</value></data>
   <data name="Surveys_Admin_Results_Comments" xml:space="preserve"><value>Comentarios</value></data>
+  <data name="Surveys_Answer_Required" xml:space="preserve"><value>(obligatorio)</value></data>
+  <data name="Surveys_Todo_Title" xml:space="preserve"><value>Responde a una encuesta</value></data>
+  <data name="Surveys_Todo_Pending" xml:space="preserve"><value>«{0}» espera tus respuestas.</value><comment>{0} = survey title</comment></data>
+  <data name="Surveys_Todo_Action" xml:space="preserve"><value>Responder</value></data>
+  <data name="Surveys_Check_Title" xml:space="preserve"><value>Revisión de redacción</value></data>
+  <data name="Surveys_Check_Untitled" xml:space="preserve"><value>Encuesta sin título</value></data>
+  <data name="Surveys_Check_Notice" xml:space="preserve"><value>Esta revisión usa un modelo de IA (Anthropic) para buscar sesgos y redacciones que la gente puede entender de forma distinta. Es solo un consejo. Las preguntas no deben pedir datos personales. El modelo recibe recuentos y categorías del público y el texto de tu borrador, incluido lo que escribas en la invitación y las preguntas.</value></data>
+  <data name="Surveys_Check_Loading" xml:space="preserve"><value>Revisando la redacción…</value></data>
+  <data name="Surveys_Check_LoadFailed" xml:space="preserve"><value>No se pudo cargar la revisión de redacción. Puedes continuar igualmente.</value></data>
+  <data name="Surveys_Check_BackToEdit" xml:space="preserve"><value>Volver a editar</value></data>
+  <data name="Surveys_Check_NoFindings" xml:space="preserve"><value>No se encontraron problemas en la redacción.</value></data>
+  <data name="Surveys_Check_Partial" xml:space="preserve"><value>Se han recibido recomendaciones para {0} de {1} preguntas. Revisa las que quedan. Puedes continuar.</value></data>
+  <data name="Surveys_Check_NothingReturned" xml:space="preserve"><value>La revisión no dijo nada sobre esta pregunta.</value></data>
+  <data name="Surveys_Check_Hears" xml:space="preserve"><value>Lo que entenderá quien responda</value></data>
+  <data name="Surveys_Check_OffPurpose" xml:space="preserve"><value>Fuera del propósito de la encuesta</value></data>
+  <data name="Surveys_Check_Rewrite" xml:space="preserve"><value>Reescritura sugerida</value></data>
+  <data name="Surveys_Check_Accept" xml:space="preserve"><value>Usar esta reescritura</value></data>
+  <data name="Surveys_Check_Accepted" xml:space="preserve"><value>Reescritura guardada. Se borraron sus otros idiomas, así que vuelve a traducir la encuesta.</value></data>
+  <data name="Surveys_Check_RewriteInvalid" xml:space="preserve"><value>La reescritura ya no encaja en esta encuesta.</value></data>
+  <data name="Surveys_Check_Question" xml:space="preserve"><value>Pregunta {0}</value></data>
+  <data name="Surveys_Check_SurveyTitle" xml:space="preserve"><value>Título de la encuesta</value></data>
+  <data name="Surveys_Check_SurveyIntro" xml:space="preserve"><value>Introducción</value></data>
+  <data name="Surveys_Check_Required" xml:space="preserve"><value>Obligatoria</value></data>
+  <data name="Surveys_Check_Optional" xml:space="preserve"><value>Opcional</value></data>
+  <data name="Surveys_Check_Scale" xml:space="preserve"><value>Escala de {0} a {1}</value></data>
+  <data name="Surveys_Check_Failure_OutOfCredit" xml:space="preserve"><value>La revisión no pudo ejecutarse: la cuenta de IA no tiene saldo. Puedes continuar igualmente.</value></data>
+  <data name="Surveys_Check_Failure_CallFailed" xml:space="preserve"><value>La revisión no pudo ejecutarse ({0}). Puedes continuar igualmente.</value></data>
+  <data name="Surveys_Check_Failure_Declined" xml:space="preserve"><value>El modelo de IA se negó a revisar esta encuesta. Puedes continuar igualmente.</value></data>
+  <data name="Surveys_Check_Failure_CutOff" xml:space="preserve"><value>La revisión se cortó antes de terminar. Puedes continuar igualmente.</value></data>
+  <data name="Surveys_Check_Failure_Unreadable" xml:space="preserve"><value>La revisión devolvió una respuesta ilegible. Puedes continuar igualmente.</value></data>
+  <data name="Surveys_Check_Finding_Leading" xml:space="preserve"><value>Redacción que induce</value></data>
+  <data name="Surveys_Check_Finding_Assumption" xml:space="preserve"><value>Supuesto implícito</value></data>
+  <data name="Surveys_Check_Finding_TwoInOne" xml:space="preserve"><value>Dos preguntas en una</value></data>
+  <data name="Surveys_Check_Finding_VagueTerms" xml:space="preserve"><value>Términos vagos o locales</value></data>
+  <data name="Surveys_Check_Finding_AgreeDisagree" xml:space="preserve"><value>Afirmación de acuerdo/desacuerdo</value></data>
+  <data name="Surveys_Check_Finding_Negatives" xml:space="preserve"><value>Negaciones</value></data>
+  <data name="Surveys_Check_Finding_AnswersDoNotFit" xml:space="preserve"><value>La pregunta y las respuestas no encajan</value></data>
+  <data name="Surveys_Check_Finding_ChoiceGaps" xml:space="preserve"><value>Huecos o solapes en las opciones</value></data>
+  <data name="Surveys_Check_Finding_ForcedAnswer" xml:space="preserve"><value>Respuesta forzada</value></data>
+  <data name="Surveys_Check_Finding_LookingGood" xml:space="preserve"><value>Querer quedar bien</value></data>
+  <data name="Surveys_Check_Finding_Framing" xml:space="preserve"><value>Encuadre</value></data>
+  <data name="Surveys_Check_Finding_Recall" xml:space="preserve"><value>Difícil de recordar</value></data>
+  <data name="Surveys_Validation_BranchOptionMissing" xml:space="preserve"><value>Una condición de ramificación nombra una opción que su pregunta ya no tiene. IDs de las preguntas afectadas: {0}.</value></data>
+  <data name="Surveys_Translate_Title" xml:space="preserve"><value>Traducir</value></data>
+  <data name="Surveys_Translate_BackToCheck" xml:space="preserve"><value>Volver a la revisión</value></data>
+  <data name="Surveys_Translate_Languages" xml:space="preserve"><value>Idiomas</value></data>
+  <data name="Surveys_Translate_Missing" xml:space="preserve"><value>pendientes</value></data>
+  <data name="Surveys_Translate_Fill" xml:space="preserve"><value>Rellenar huecos con traducción automática</value></data>
+  <data name="Surveys_Translate_Filled" xml:space="preserve"><value>{0} traducción(es) rellenada(s). Revísalas antes de enviar la encuesta.</value></data>
+  <data name="Surveys_Translate_NothingToFill" xml:space="preserve"><value>Todos los idiomas ya están completos.</value></data>
+  <data name="Surveys_Translate_FillFailed" xml:space="preserve"><value>La traducción automática ha fallado. Inténtalo de nuevo.</value></data>
+  <data name="Surveys_Translate_Saved" xml:space="preserve"><value>Traducciones guardadas.</value></data>
+  <data name="Surveys_Translate_Save" xml:space="preserve"><value>Guardar {0}</value></data>
+  <data name="Surveys_Translate_Question" xml:space="preserve"><value>Pregunta {0}</value></data>
+  <data name="Surveys_Translate_Option" xml:space="preserve"><value>Opción</value></data>
+  <data name="Surveys_Translate_NothingYet" xml:space="preserve"><value>Aún no hay nada que traducir. Escribe primero la encuesta.</value></data>
+  <data name="Surveys_Translate_Footer" xml:space="preserve"><value>Escribe la encuesta en {0} y revísala antes de traducirla. Si cambias un texto en {0}, se borran sus traducciones, para que nunca describan palabras que ya no están. Un idioma en blanco muestra el texto en {0}.</value></data>
+  <data name="Surveys_Permission_Run_Title" xml:space="preserve"><value>Gestionar las encuestas del grupo de trabajo</value></data>
+  <data name="Surveys_Permission_Run_Blurb" xml:space="preserve"><value>Crear, editar y enviar encuestas hechas para este grupo de trabajo.</value></data>
+  <data name="Surveys_Permission_Results_Title" xml:space="preserve"><value>Ver los resultados de las encuestas del grupo de trabajo</value></data>
+  <data name="Surveys_Permission_Results_Blurb" xml:space="preserve"><value>Leer y exportar los resultados de las encuestas de este grupo de trabajo cuando se cierran.</value></data>
+  <data name="Surveys_Validation_MadeForNotMember" xml:space="preserve"><value>Solo un miembro del grupo de trabajo puede crear una encuesta para él.</value></data>
+  <data name="Surveys_Validation_MadeForRemove" xml:space="preserve"><value>Solo un administrador de encuestas puede sacar una encuesta de su grupo de trabajo.</value></data>
+  <data name="Surveys_Admin_Builder_MadeFor" xml:space="preserve"><value>Hecha para</value></data>
+  <data name="Surveys_Admin_Builder_MadeForNone" xml:space="preserve"><value>Ningún grupo de trabajo</value></data>
+  <data name="Surveys_Admin_Builder_MadeForHelp" xml:space="preserve"><value>El grupo de trabajo es dueño de la encuesta: sus miembros pueden editarla y sus coordinadores ven los resultados.</value></data>
+  <data name="Surveys_Admin_Builder_ShareResults" xml:space="preserve"><value>Compartir los resultados públicamente al terminar</value></data>
+  <data name="Surveys_Admin_Builder_ShareResultsHelp" xml:space="preserve"><value>Cuando la encuesta se cierra, cualquiera puede ver los totales. Las respuestas escritas y los nombres siguen ocultos.</value></data>
+  <data name="Surveys_Admin_Index_ColumnMadeFor" xml:space="preserve"><value>Hecha para</value></data>
+  <data name="Surveys_Admin_Results_SharedNote" xml:space="preserve"><value>Resultados compartidos: solo totales. Las respuestas escritas y los nombres están ocultos.</value></data>
 </root>

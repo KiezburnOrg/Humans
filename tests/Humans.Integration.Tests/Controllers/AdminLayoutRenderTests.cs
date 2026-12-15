@@ -1,12 +1,16 @@
 using Humans.Base.ViewComponents;
 using System.Net;
 using System.Text.RegularExpressions;
+using AngleSharp.Html.Parser;
 using AwesomeAssertions;
 using Humans.Base.Interfaces;
 using Humans.Integration.Tests.Infrastructure;
+using Humans.Problems.Contracts;
 using Humans.Shifts.Contracts;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Humans.Integration.Tests.Controllers;
 
@@ -15,13 +19,14 @@ namespace Humans.Integration.Tests.Controllers;
 /// </summary>
 /// <remarks>
 /// Layouts and partials resolve by name at runtime, so a miss is no compile error and, for a partial, not even a
-/// runtime one: it ships as a 200 with the nav, sidebar and breadcrumb absent. So the assertions are on markers only
+/// runtime one: it ships as a 200 with the nav, sidebar and section name absent. So the assertions are on markers only
 /// the chrome emits, never on the status code alone. The render tests cover one page per assembly; the source scans
 /// cover every call site.
 /// </remarks>
 public partial class AdminLayoutRenderTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
-    [GeneratedRegex("Layout\\s*=.*\"_AdminLayout\"", RegexOptions.ExplicitCapture, matchTimeoutMilliseconds: 1000)]
+    // [^;]* spans lines: the Shell's _ViewStart picks the layout in a multi-line conditional.
+    [GeneratedRegex("Layout\\s*=[^;]*\"_AdminLayout\"", RegexOptions.ExplicitCapture, matchTimeoutMilliseconds: 1000)]
     private static partial Regex AdminLayoutAssignment();
 
     [GeneratedRegex("<partial\\s+name=\"(?<name>[^\"]+)\"", RegexOptions.ExplicitCapture, matchTimeoutMilliseconds: 1000)]
@@ -44,50 +49,49 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
     private const string LoginPartialMarker = "data-testid=\"user-nav\"";
 
     /// <summary>
-    /// One page per assembly that names <c>_AdminLayout</c>, from URLs each section's render test proves reachable for
-    /// Admin. The second element names the call-site form, so a failure says which shape broke.
+    /// Representative admin pages, from URLs each section's render test proves reachable for Admin.
+    /// The second element identifies the owning section in failure output.
     /// </summary>
     private static (string Url, string Site)[] AdminPages =>
     [
-        ("/AuditLog", "Humans.AuditLog — Views/AuditLog/_ViewStart"),
-        ("/Budget/Admin", "Humans.Budget — Views/BudgetAdmin/_ViewStart"),
-        ("/Campaigns/Admin", "Humans.Campaigns — Views/Campaign/_ViewStart"),
-        ("/Cantina/Roster", "Humans.Cantina — Views/Cantina/_ViewStart"),
-        ("/Legal/Admin/Documents", "Humans.Consent — Views/AdminLegalDocuments/_ViewStart"),
-        ("/Debug/Logs", "Humans.Debug — Views/Debug/_ViewStart"),
-        ("/Shifts/Admin/EarlyEntry", "Humans.EarlyEntry — Views/EarlyEntryRoster/_ViewStart"),
-        ("/Email/EmailOutbox", "Humans.Email — Views/Email/_ViewStart"),
-        ("/Finance/Creditors", "Humans.Finance — Views/Finance/_ViewStart"),
-        ("/Gate/Admin", "Humans.Gate — inline override in Gate/Admin.cshtml"),
-        ("/Google", "Humans.Google — Views/Google/_ViewStart"),
-        ("/Governance/BoardVoting", "Humans.Governance — Views/Governance/BoardVoting/_ViewStart"),
-        ("/Governance/Applications/Admin", "Humans.Governance — inline override in Applications/Admin.cshtml"),
-        ("/MailerLite/Admin", "Humans.MailerLite — Views/MailerLite/Admin/_ViewStart"),
-        ("/Consent/ReviewQueue", "Humans.Consent — Views/ConsentReviewQueue/_ViewStart"),
-        ("/Scanner", "Humans.Scanner — Views/Scanner/_ViewStart"),
-        ("/Shifts/Dashboard", "Humans.Shifts — Views/ShiftDashboard/_ViewStart"),
-        ("/Shifts/Summary", "Humans.Shifts — inline override in Shifts/Summary.cshtml"),
-        ("/Store/Admin/Catalog", "Humans.Store — Views/StoreAdmin/_ViewStart"),
-        ("/Tickets", "Humans.Tickets — Views/Ticket/_ViewStart"),
+        ("/Audit", "Humans.Audit"),
+        ("/Budget/Admin", "Humans.Budget"),
+        ("/Campaigns/Admin", "Humans.Campaigns"),
+        ("/Cantina/Roster", "Humans.Cantina"),
+        ("/Legal/Admin/Documents", "Humans.Consent"),
+        ("/Debug/Logs", "Humans.Debug"),
+        ("/Shifts/Admin/EarlyEntry", "Humans.EarlyEntry"),
+        ("/Email/EmailOutbox", "Humans.Email"),
+        ("/Finance/Creditors", "Humans.Finance"),
+        ("/Google", "Humans.Google"),
+        ("/Governance/BoardVoting", "Humans.Governance"),
+        ("/Governance/Applications/Admin", "Humans.Governance"),
+        ("/MailerLite/Admin", "Humans.MailerLite"),
+        ("/Permissions/Admin", "Humans.Permissions"),
+        ("/Consent/ReviewQueue", "Humans.Consent"),
+        ("/Scanner", "Humans.Scanner"),
+        ("/Shifts/Dashboard", "Humans.Shifts"),
+        ("/Shifts/Summary", "Humans.Shifts"),
+        ("/Store/Admin/Catalog", "Humans.Store"),
+        ("/Tickets", "Humans.Tickets"),
     ];
 
     [HumansFact(Timeout = 600000)]
-    public async Task The_admin_layout_wraps_a_page_in_every_assembly_that_names_it()
+    public async Task AdminLayout_EachAssembly_WrapsPage()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await SeedActiveBurnAsync();
         var adminId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         var pages = AdminPages
-            .Append(($"/Users/Admin/{adminId}", "Humans.Users — inline override in UsersAdmin/AdminDetail.cshtml"))
+            .Append(($"/Users/Admin/{adminId}", "Humans.Users"))
             .ToList();
 
         foreach (var (url, site) in pages)
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render ({site})");
 
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
 
             html.Should().Contain(AdminShellMarker,
                 $"GET {url} did not render inside _AdminLayout — a layout that fails to resolve "
@@ -109,19 +113,18 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
     /// groups whose every item is <c>AdminOnly</c> (Campaigns, Email) cover the Admin-only gate.
     /// </remarks>
     [HumansFact(Timeout = 180000)]
-    public async Task The_sidebar_shows_an_admin_every_group()
+    public async Task Sidebar_Admin_ShowsEveryGroup()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Admin", ct);
+        var response = await Client.GetAsync("/Admin");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         var groups = AdminNavComposition.Compose(
             Factory.Services.GetRequiredService<IEnumerable<ISectionAdminNav>>());
 
-        // A group whose every item is gated to another environment (Development's seed tools) has no row here.
+        // A group whose every item is gated to another environment has no row here.
         var environment = Factory.Services.GetRequiredService<IWebHostEnvironment>();
         foreach (var group in groups.Where(g => g.Items.Any(i => i.EnvironmentGate?.Invoke(environment) ?? true)))
         {
@@ -132,31 +135,73 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
 
     /// <summary>The dashboard renders its summary, and the layout's <c>authorize-policy</c> attributes are bound.</summary>
     [HumansFact(Timeout = 120000)]
-    public async Task The_admin_dashboard_renders_with_authorize_policy_bound()
+    public async Task AdminDashboard_Renders_BindsAuthorizePolicy()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Admin", ct);
+        var response = await Client.GetAsync("/Admin");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
-        html.Should().Contain("Welcome back", "Admin/Index's summary component must render");
+        html.Should().Contain("Operations", "the dashboard must render the operations desk");
+        html.Should().Contain("Active users").And.Contain("Last 5 min").And.Contain("Last hour").And.Contain("Last 24h");
+        html.Should().Contain("Find an order").And.Contain("Open issues");
+        html.Should().Contain("href=\"/Scanner\"").And.Contain("href=\"/Gate/Report\"").And.Contain("href=\"/Barrios/Admin\"");
+        html.Should().Contain("sent in 24h").And.Contain("Volunteer roster")
+            .And.Contain("Compare groups").And.Contain("New accounts")
+            .And.NotContain("More statistics").And.NotContain("userVenn");
+
+        using var document = await new HtmlParser().ParseDocumentAsync(html);
+        document.QuerySelectorAll("#community > .tab-content > .tab-pane").Select(p => p.Id)
+            .Should().Equal("community-overview", "community-compare", "community-activity");
+        document.QuerySelectorAll("#community-compare > [data-group-name]").Length.Should()
+            .Be(document.QuerySelectorAll("#community-group option").Length, "empty groups must not swallow later groups");
 
         // The tag helper strips the attribute from elements it lets through, so one that keeps it was never bound.
         html.Should().NotContain("authorize-policy", "an unbound authorize-policy leaves the element visible to everyone");
     }
 
+    [HumansFact(Timeout = 120000)]
+    public async Task AdminDashboard_TicketsAdmin_OmitsCommunityBreakdowns()
+    {
+        await Factory.SignInAsFullyOnboardedAsync(Client, new DevPersona("tickets-admin"));
+
+        var html = await Client.GetStringAsync("/Admin");
+
+        html.Should().Contain("Find an order").And.NotContain("Volunteer roster")
+            .And.NotContain("data-community-series").And.NotContain("marketing");
+    }
+
+    [HumansFact(Timeout = 120000)]
+    public async Task AdminDashboard_LiveProblem_AppearsOnceAboveActivity()
+    {
+        var contributor = Substitute.For<IProblemsFanout>();
+        contributor.GetProblemsAsync(Arg.Any<CancellationToken>()).Returns([
+            new Problem("test/unassigned", "Workgroups", TileSeverity.Warning,
+                "Example group has no coordinator.", "Review group", "/Workgroups/example")
+        ]);
+        await using var host = Factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(
+            services => services.AddSingleton(contributor)));
+        using var client = host.CreateClient();
+        await client.GetAsync($"/dev/login/{DevPersona.Admin.Slug}");
+
+        var html = await client.GetStringAsync("/Admin");
+        using var page = await new HtmlParser().ParseDocumentAsync(html);
+
+        page.QuerySelectorAll("main h1, #problems-heading, #admin-activity")
+            .Select(heading => heading.TextContent.Trim()).Should().Equal("Operations", "Problems", "Active users");
+        page.QuerySelector("a[href='/Workgroups/example']")!.TextContent.Should().Contain("Review group");
+    }
+
     /// <summary>
-    /// The breadcrumb names the group and the item, and exactly one sidebar row and one tab are active.
+    /// The top bar names the group, and exactly one sidebar row and one tab are active.
     /// </summary>
     /// <remarks>
     /// Regression guard: a controller-only match lit up every item under <c>controller=Debug</c>.
     /// </remarks>
     [HumansFact(Timeout = 120000)]
-    public async Task The_breadcrumb_and_the_active_sidebar_link_name_one_page()
+    public async Task AdminPage_ShowsOnlyItsOwnPlace()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         foreach (var (url, group, item) in new[]
@@ -165,13 +210,12 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
                      ("/Debug/DbStats", "Debug", "DB stats"),
                  })
         {
-            var response = await Client.GetAsync(url, ct);
+            var response = await Client.GetAsync(url);
             response.StatusCode.Should().Be(HttpStatusCode.OK, $"GET {url} must render");
-            var html = await response.Content.ReadAsStringAsync(ct);
+            var html = await response.Content.ReadAsStringAsync();
 
-            html.Should().Contain($"<span>{group}</span>", $"GET {url}'s breadcrumb must name its group");
-            html.Should().Contain($"<span class=\"here\">{item}</span>",
-                $"GET {url}'s breadcrumb must end on its own item");
+            html.Should().Contain($"<span class=\"section-name\">{group}</span>", $"GET {url}'s top bar must name its group");
+            html.Should().Contain($">{item}<", $"GET {url}'s tabs must list its own item");
 
             ActiveSidebarLink().Matches(html).Count.Should().Be(1, $"GET {url} must light exactly one sidebar row");
             ActiveTab().Matches(html).Count.Should().Be(1,
@@ -185,15 +229,14 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
     /// nothing; the pill's own text is the marker.
     /// </summary>
     [HumansFact(Timeout = 120000)]
-    public async Task The_authorization_pill_renders_inside_the_admin_layout()
+    public async Task AuthorizationPill_Renders_InsideAdminLayout()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Debug/Logs", ct);
+        var response = await Client.GetAsync("/Debug/Logs");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().Contain("auth-pill",
             "_AdminLayout's <partial name=\"_AuthorizationPill\" /> must resolve — it moved out of "
             + "Humans.UI alongside its only two renderers");
@@ -202,15 +245,14 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_member_layout_still_renders_its_chrome_partials()
+    public async Task MemberLayout_Renders_ChromePartials()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Shifts", ct);
+        var response = await Client.GetAsync("/Shifts");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         html.Should().NotContain(AdminShellMarker, "/Shifts renders in the member shell, not the admin one");
         html.Should().Contain("/Language/SetLanguage",
             "_LanguageChooser posts each language to LanguageController — an unresolved partial "
@@ -224,7 +266,7 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
     /// would be worse than none: whichever the view engine found first would win, per request.
     /// </summary>
     [HumansFact]
-    public void Every_admin_layout_call_site_resolves_to_the_one_layout_in_the_shell()
+    public void AdminLayout_EachCallSite_ResolvesToShell()
     {
         var src = Path.Combine(FindRepoRoot(), "src");
 
@@ -252,7 +294,7 @@ public partial class AdminLayoutRenderTests(HumansTestDatabase database) : Integ
     /// behind still compiles and returns 200; it just renders nothing.
     /// </summary>
     [HumansFact]
-    public void Every_partial_the_layouts_render_resolves_to_exactly_one_file()
+    public void LayoutPartials_EachOne_ResolvesToOneFile()
     {
         var src = Path.Combine(FindRepoRoot(), "src");
         var views = RazorViews(src).ToList();

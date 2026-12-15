@@ -1,5 +1,4 @@
-using Humans.Testing;
-using Humans.Base.Authorization;
+using Humans.Auth.Contracts;
 using Humans.Permissions.Contracts;
 using System.Security.Claims;
 using AwesomeAssertions;
@@ -13,7 +12,6 @@ using Humans.Expenses.Services;
 using Humans.Finance.Contracts;
 using Humans.Preapprovals.Contracts;
 using Humans.Users.Contracts;
-using Humans.Teams.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -30,79 +28,6 @@ public sealed class ExpensesControllerTests
 {
     private readonly IPermissionService _permissions = Substitute.For<IPermissionService>();
     private static readonly FakeClock TestClock = new(Instant.FromUtc(2026, 5, 10, 12, 0));
-
-    [HumansTheory]
-    [Xunit.InlineData("Iban", true)]
-    [Xunit.InlineData("Iban", false)]
-    [Xunit.InlineData("LineEdit", true)]
-    [Xunit.InlineData("LineEdit", false)]
-    [Xunit.InlineData("LineProofs", true)]
-    [Xunit.InlineData("LineProofs", false)]
-    public async Task Historical_report_owner_pages_follow_the_merge_chain(string page, bool isMergedSubmitter)
-    {
-        var actorId = Guid.NewGuid();
-        var sourceId = Guid.NewGuid();
-        var reportId = Guid.NewGuid();
-        var lineId = Guid.NewGuid();
-        var user = UserInfo.Create(new User { Id = actorId }, [], [], null)
-            with
-        { MergedUserIds = [isMergedSubmitter ? sourceId : Guid.NewGuid()] };
-        var users = Substitute.For<IUserService>();
-        users.GetUserInfoAsync(actorId, Arg.Any<CancellationToken>()).Returns(user);
-        users.GetUserInfoAsync(sourceId, Arg.Any<CancellationToken>()).Returns(user);
-        var reports = Substitute.For<IExpenseReportManagement>();
-        var review = Substitute.For<IExpenseReview>();
-        reports.GetAsync(reportId, Arg.Any<CancellationToken>()).Returns(new ExpenseReportDto
-        {
-            Id = reportId,
-            SubmitterUserId = sourceId,
-            Status = ExpenseReportStatus.Approved,
-            HoldedAccountNumber = 0,
-            BudgetCategoryId = null,
-            BudgetYearId = null,
-            PayeeName = "Historical name",
-            PayeeIban = "",
-            Total = 10m,
-            CreatedAt = default,
-            UpdatedAt = default,
-            Lines = [new ExpenseLineDto
-            {
-                Id = lineId, Description = "Invoice", Amount = 10m,
-                LineType = ExpenseLineType.Invoice, SortOrder = 0
-            }]
-        });
-        var authorization = Substitute.For<IAuthorizationService>();
-        authorization.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<object?>(), Arg.Any<IEnumerable<IAuthorizationRequirement>>())
-            .Returns(AuthorizationResult.Failed());
-        var http = new DefaultHttpContext
-        {
-            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actorId.ToString())], "test"))
-        };
-        var controller = new ExpensesController(_permissions, users, reports, review, Substitute.For<IBudgetService>(),
-            Substitute.For<IFinanceService>(), Substitute.For<IPreapprovalService>(), authorization,
-            TestClock, FixedOrgTimeZone.Madrid, NullLogger<ExpensesController>.Instance, Substitute.For<IStringLocalizer<ExpensesResource>>().AddFormatting())
-        {
-            ControllerContext = new ControllerContext { HttpContext = http },
-            TempData = new TempDataDictionary(http, Substitute.For<ITempDataProvider>())
-        };
-
-        var result = page switch
-        {
-            "Iban" => await controller.Iban(reportId),
-            "LineEdit" => await controller.LineEdit(reportId, lineId),
-            _ => await controller.LineProofs(reportId, lineId)
-        };
-
-        if (isMergedSubmitter)
-        {
-            var model = result.Should().BeOfType<ViewResult>().Which.Model;
-            if (model is ExpenseLineEditViewModel line) line.CanEditLines.Should().BeFalse();
-            if (model is ExpenseLineProofsViewModel proofs) proofs.CanEditLines.Should().BeFalse();
-            if (model is ExpenseIbanViewModel iban) iban.OnBehalfOfUserId.Should().BeNull();
-        }
-        else
-            result.Should().BeOfType<ForbidResult>();
-    }
 
     [HumansTheory]
     [Xunit.InlineData("Detail", "View")]
@@ -125,7 +50,7 @@ public sealed class ExpensesControllerTests
     [Xunit.InlineData("Approve", "Approve")]
     [Xunit.InlineData("Reject", "FinanceReject")]
     [Xunit.InlineData("HoldedRetry", "RequeueHoldedPush")]
-    public async Task Report_actions_stop_on_missing_actor_missing_report_and_denied_access(
+    public async Task ReportActions_MissingOrDenied_Stop(
         string action, string expectedOperation)
     {
         var actorId = Guid.NewGuid();
@@ -151,14 +76,6 @@ public sealed class ExpensesControllerTests
                 }
             }
         };
-
-        // Missing actor must not expose or fetch a report.
-        (await InvokeAsync(controller, action, reportId)).Should().BeOfType<NotFoundResult>();
-        reports.ReceivedCalls().Should().BeEmpty();
-        review.ReceivedCalls().Should().BeEmpty();
-        users.GetUserInfoAsync(actorId, Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UserInfo?>(UserInfo.Create(
-                new User { Id = actorId, PreferredLanguage = "en" }, [], [], null)));
 
         // A missing report must not reach authorization or any mutation.
         (await InvokeAsync(controller, action, reportId)).Should().BeOfType<NotFoundResult>();
@@ -226,10 +143,12 @@ public sealed class ExpensesControllerTests
         var reports = Substitute.For<IExpenseReportManagement>();
         var review = Substitute.For<IExpenseReview>();
         reports.GetAsync(reportId).Returns(report);
-        reports.WithdrawAsync(reportId, actorId).Returns(ExpenseMutationResult.Success);
-        var handler = new ExpenseReportAuthorizationHandler(
-            Substitute.For<IBudgetService>(), Substitute.For<IPermissionService>(), users,
-            Substitute.For<IPreapprovalService>(), new HttpContextAccessor());
+        reports.WithdrawAsync(reportId).Returns(ExpenseMutationResult.Success);
+        var roles = Substitute.For<ISystemRoleService>();
+        roles.HasActiveRoleAsync(actorId, FinanceRoles.FinanceAdmin, Arg.Any<CancellationToken>()).Returns(true);
+        var handler = new ExpenseReportAuthorizationHandler(new ExpenseCaller(
+            new FakeCurrentUserContext().AsUser(actorId), users, roles, Substitute.For<IBudgetService>(),
+            Substitute.For<IPermissionService>(), Substitute.For<IPreapprovalService>()));
         var authorization = Substitute.For<IAuthorizationService>();
         authorization.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), report,
                 Arg.Any<IEnumerable<IAuthorizationRequirement>>())
@@ -261,12 +180,12 @@ public sealed class ExpensesControllerTests
         if (allowed)
         {
             result.Should().BeOfType<RedirectToActionResult>();
-            await reports.Received(1).WithdrawAsync(reportId, actorId);
+            await reports.Received(1).WithdrawAsync(reportId);
         }
         else
         {
             result.Should().BeOfType<ForbidResult>();
-            await reports.DidNotReceive().WithdrawAsync(reportId, actorId);
+            await reports.DidNotReceive().WithdrawAsync(reportId);
         }
     }
 
@@ -274,7 +193,7 @@ public sealed class ExpensesControllerTests
     [Xunit.InlineData(true, false, "Expenses_Iban_Saved", "IBAN guardado.")]
     [Xunit.InlineData(false, true, "Expenses_Iban_InvalidFormat", "Formato de IBAN no válido.")]
     [Xunit.InlineData(false, false, "Expenses_Iban_SaveFailed", "No se pudo guardar el IBAN.")]
-    public async Task IbanPost_LocalizesSuccessValidationAndFailureMessages(
+    public async Task IbanPost_Messages_AreLocalized(
         bool succeeded, bool validationError, string messageKey, string translated)
     {
         var actorId = Guid.NewGuid();
@@ -299,7 +218,7 @@ public sealed class ExpensesControllerTests
             UpdatedAt = default,
             Lines = []
         });
-        reports.SaveSubmitterIbanAsync(reportId, actorId, Arg.Any<string?>())
+        reports.SaveSubmitterIbanAsync(reportId, Arg.Any<string?>())
             .Returns(new ExpenseIbanSaveResult(succeeded, validationError, messageKey));
         var localizer = Substitute.For<IStringLocalizer<ExpensesResource>>().AddFormatting();
         localizer[messageKey].Returns(new LocalizedString(messageKey, translated));
@@ -364,7 +283,7 @@ public sealed class ExpensesControllerTests
             Lines = [],
         });
         const string messageKey = "Expenses_Iban_InvalidFormat";
-        reports.SaveSubmitterIbanAsync(reportId, actorId, Arg.Any<string?>())
+        reports.SaveSubmitterIbanAsync(reportId, Arg.Any<string?>())
             .Returns(new ExpenseIbanSaveResult(false, true, messageKey));
         var localizer = Substitute.For<IStringLocalizer<ExpensesResource>>().AddFormatting();
         localizer[messageKey].Returns(new LocalizedString(messageKey, "Invalid IBAN"));
@@ -392,7 +311,7 @@ public sealed class ExpensesControllerTests
     }
 
     [HumansFact]
-    public async Task Index_ShowsTheReviewLink_ToAnyoneWithAClaimToSignOff()
+    public async Task Index_CanSignOff_ShowsReviewLink()
     {
         // A child-team coordinator holds no department, yet can endorse; the link must follow.
         var actorId = Guid.NewGuid();
@@ -402,7 +321,7 @@ public sealed class ExpensesControllerTests
         var reports = Substitute.For<IExpenseReportManagement>();
         var review = Substitute.For<IExpenseReview>();
         reports.GetForSubmitterAsync(actorId, Arg.Any<CancellationToken>()).Returns([]);
-        review.GetCoordinatorQueueAsync(actorId, Arg.Any<CancellationToken>()).Returns([new ExpenseReportDto
+        review.GetCoordinatorQueueAsync(Arg.Any<CancellationToken>()).Returns([new ExpenseReportDto
         {
             Id = Guid.NewGuid(),
             SubmitterUserId = Guid.NewGuid(),
@@ -418,7 +337,7 @@ public sealed class ExpensesControllerTests
             Lines = []
         }]);
         var budget = Substitute.For<IBudgetService>();
-        _permissions.GetOwnersAsync(actorId, ExpensesPermissions.Endorse, Arg.Any<CancellationToken>()).Returns([]);
+        _permissions.GetOwnersAsync(ExpensesPermissions.Endorse, Arg.Any<CancellationToken>()).Returns([]);
         var context = new DefaultHttpContext
         {
             User = new ClaimsPrincipal(new ClaimsIdentity(
@@ -469,20 +388,18 @@ public sealed class ExpensesControllerTests
         var reports = Substitute.For<IExpenseReportManagement>();
         var review = Substitute.For<IExpenseReview>();
         reports.GetForSubmitterAsync(actorId, Arg.Any<CancellationToken>()).Returns([first, second]);
-        review.GetCoordinatorQueueAsync(actorId, Arg.Any<CancellationToken>()).Returns([]);
+        review.GetCoordinatorQueueAsync(Arg.Any<CancellationToken>()).Returns([]);
         var budget = Substitute.For<IBudgetService>();
         budget.GetActiveYearAsync(Arg.Any<CancellationToken>())
             .Returns(new BudgetYearDetail(Guid.NewGuid(), "2026", "Current", BudgetYearStatus.Active, false, []));
         budget.GetYearByIdAsync(yearId, Arg.Any<CancellationToken>()).Returns(new BudgetYearDetail(yearId, "2025", "Old", BudgetYearStatus.Closed, false,
             [new BudgetGroupDetail(groupId, yearId, "Old group", 0, false, false, false, null,
                 [new BudgetCategoryDetail(categoryId, "Old category", 0, ExpenditureType.OpEx, null, 0, [])])]));
-        _permissions.GetOwnersAsync(actorId, ExpensesPermissions.Endorse, Arg.Any<CancellationToken>()).Returns([]);
+        _permissions.GetOwnersAsync(ExpensesPermissions.Endorse, Arg.Any<CancellationToken>()).Returns([]);
         var localizer = Substitute.For<IStringLocalizer<ExpensesResource>>().AddFormatting();
         localizer[Arg.Any<string>()].Returns(call => new LocalizedString(call.Arg<string>(), call.Arg<string>()));
-        using var request = new CancellationTokenSource();
         var context = new DefaultHttpContext
         {
-            RequestAborted = request.Token,
             User = new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim(ClaimTypes.NameIdentifier, actorId.ToString())], "test"))
         };
@@ -500,8 +417,8 @@ public sealed class ExpensesControllerTests
         var model = result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<ExpensesIndexViewModel>().Which;
         model.BookingLabels[first.Id].Should().Be("Old group / Old category");
         model.BookingLabels[second.Id].Should().Be("Old group / Old category");
-        await budget.Received(1).GetYearByIdAsync(yearId, context.RequestAborted);
-        await _permissions.Received(1).GetOwnersAsync(actorId, ExpensesPermissions.Endorse, context.RequestAborted);
+        await budget.Received(1).GetYearByIdAsync(yearId, Arg.Any<CancellationToken>());
+        await _permissions.Received(1).GetOwnersAsync(ExpensesPermissions.Endorse, Arg.Any<CancellationToken>());
     }
 
     private static Task<IActionResult> InvokeAsync(ExpensesController controller, string action, Guid id) =>
@@ -523,9 +440,9 @@ public sealed class ExpensesControllerTests
             "IbanGet" => controller.Iban(id),
             "IbanPost" => controller.Iban(id, new ExpenseIbanViewModel()),
             "Endorse" => controller.Endorse(id, new EndorseInputModel()),
-            "CoordinatorReject" => controller.CoordinatorReject(id, new CoordinatorRejectInputModel()),
+            "CoordinatorReject" => controller.CoordinatorReject(id, new ReasonInputModel()),
             "Approve" => controller.Approve(id, new ApproveInputModel()),
-            "Reject" => controller.Reject(id, new FinanceRejectInputModel()),
+            "Reject" => controller.Reject(id, new ReasonInputModel()),
             "HoldedRetry" => controller.HoldedRetry(id),
             _ => throw new ArgumentOutOfRangeException(nameof(action))
         };

@@ -1,4 +1,3 @@
-using Humans.Base.Interfaces;
 using Humans.Consent.Jobs;
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -11,7 +10,7 @@ using Humans.Consent.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using AwesomeAssertions;
 using Humans.Notifications.Contracts;
 using Microsoft.EntityFrameworkCore;
@@ -81,6 +80,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             Notifier,
             _teamService,
             _userService,
+            TestConsentCaller.Create(new FakeCurrentUserContext().AsUser(_actorUserId)),
             _cache,
             _audit,
             Options.Create(new GitHubSettings
@@ -111,7 +111,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         var error = await Xunit.Record.ExceptionAsync(async () =>
         {
             if (scheduled) await _service.SyncAllDocumentsAsync(shutdown.Token);
-            else await _service.SyncLegalDocumentAsync(first.Id, _actorUserId, shutdown.Token);
+            else await _service.SyncLegalDocumentAsync(first.Id, shutdown.Token);
         });
 
         if (scheduled) error.Should().BeAssignableTo<OperationCanceledException>();
@@ -120,8 +120,8 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             .Should().ContainSingle().Which.GetArguments();
         notice[^1].Should().Be(CancellationToken.None);
         await _gitHub.DidNotReceive().DiscoverLanguageFilesAsync("next/", Arg.Any<CancellationToken>());
-        await using var verify = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
-        (await verify.DocumentVersions.CountAsync(Xunit.TestContext.Current.CancellationToken)).Should().Be(1);
+        await using var verify = await LegalDbFactory.CreateDbContextAsync();
+        (await verify.DocumentVersions.CountAsync()).Should().Be(1);
     }
 
     [HumansTheory]
@@ -133,7 +133,6 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData("publish")]
     public async Task LegalWrite_LostSaveAcknowledgement_DiscardsStaleSnapshot(string operation)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "old-sha");
         var versionId = Guid.NewGuid();
         LegalDb.DocumentVersions.Add(new DocumentVersion
@@ -147,14 +146,14 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             CreatedAt = Clock.GetCurrentInstant(),
             ChangesSummary = "old"
         });
-        await SaveAllAsync(ct);
+        await SaveAllAsync(CancellationToken.None);
         var services = new ServiceCollection();
         services.AddKeyedScoped<ILegalDocumentSyncManagement>(CachingLegalDocumentSyncService.InnerServiceKey,
             (_, _) => _service);
         var cache = new CachingLegalDocumentSyncService(
             services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), Clock,
             NullLogger<CachingLegalDocumentSyncService>.Instance);
-        (await cache.GetActiveRequiredDocumentsForTeamsAsync(null, ct)).Should().ContainSingle();
+        (await cache.GetActiveRequiredDocumentsForTeamsAsync(null)).Should().ContainSingle();
 
         var failure = new IOException("Persistence acknowledgement failed");
         var options = new DbContextOptionsBuilder<LegalDbContext>(
@@ -162,28 +161,29 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             .AddInterceptors(new LostLegalSaveAcknowledgement(failure)).Options;
         var writer = new LegalDocumentSyncService(
             new LegalDocumentRepository(new TestDbContextFactory<LegalDbContext>(options)),
-            _gitHub, Notifier, _teamService, _userService, cache, _audit,
+            _gitHub, Notifier, _teamService, _userService,
+            TestConsentCaller.Create(new FakeCurrentUserContext().AsUser(_actorUserId)), cache, _audit,
             Options.Create(new GitHubSettings()), Clock, NullLogger<LegalDocumentSyncService>.Instance);
         var request = new AdminLegalDocumentUpsertRequest("Revised", _team.Id, true, true, 14, null);
         Clock.Advance(Duration.FromHours(1));
         StubGitHubFolder("privacy/", "new", string.Equals(operation, "touch", StringComparison.Ordinal) ? "old-sha" : "new-sha", "new summary");
         Func<Task> write = operation switch
         {
-            "create" => async () => { await writer.CreateLegalDocumentWithInitialSyncAsync(request, _actorUserId, ct); }
+            "create" => async () => { await writer.CreateLegalDocumentWithInitialSyncAsync(request); }
             ,
-            "update" => async () => { await writer.UpdateLegalDocumentAsync(document.Id, request, _actorUserId, ct); }
+            "update" => async () => { await writer.UpdateLegalDocumentAsync(document.Id, request); }
             ,
-            "archive" => async () => { await writer.ArchiveLegalDocumentAsync(document.Id, _actorUserId, ct); }
+            "archive" => async () => { await writer.ArchiveLegalDocumentAsync(document.Id); }
             ,
-            "summary" => async () => { await writer.UpdateVersionSummaryAsync(document.Id, versionId, "revised summary", _actorUserId, ct); }
+            "summary" => async () => { await writer.UpdateVersionSummaryAsync(document.Id, versionId, "revised summary"); }
             ,
-            _ => async () => { await writer.SyncLegalDocumentAsync(document.Id, _actorUserId, ct); }
+            _ => async () => { await writer.SyncLegalDocumentAsync(document.Id); }
         };
 
         (await write.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
 
         cache.BulkInvalidations.Should().Be(1);
-        var refreshed = await cache.GetActiveRequiredDocumentsForTeamsAsync(null, ct);
+        var refreshed = await cache.GetActiveRequiredDocumentsForTeamsAsync(null);
         switch (operation)
         {
             case "create":
@@ -203,8 +203,8 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                     .And.Contain(v => v.Content["es"] == "new");
                 break;
             case "touch":
-                await using (var verify = await LegalDbFactory.CreateDbContextAsync(ct))
-                    (await verify.LegalDocuments.SingleAsync(ct)).LastSyncedAt.Should().Be(Clock.GetCurrentInstant());
+                await using (var verify = await LegalDbFactory.CreateDbContextAsync())
+                    (await verify.LegalDocuments.SingleAsync()).LastSyncedAt.Should().Be(Clock.GetCurrentInstant());
                 break;
         }
         _audit.ReceivedCalls().Should().BeEmpty();
@@ -220,9 +220,8 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task SyncAndNotify_RetainsBatchAcrossFailureAndRestartWithoutAnotherGitHubChange(bool completionFails)
+    public async Task SyncAndNotify_FailureThenRestart_KeepsBatch(bool completionFails)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var first = await SeedDocumentAsync("Privacy", folderPath: "privacy/");
         var second = await SeedDocumentAsync("Code", folderPath: "code/");
         StubGitHubFolder("privacy/", "Privacy content", "sha-privacy", "Privacy update");
@@ -234,7 +233,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         _teamService.GetTeamAsync(_team.Id, Arg.Any<CancellationToken>()).Returns(_team with
         {
             Members = new[] { person, reached }.Select(user => new TeamMemberInfo(
-                Guid.NewGuid(), user.Id, user.BurnerName, user.Email, null, TeamMemberRole.Member, default)).ToList()
+                Guid.NewGuid(), user.Id, user.BurnerName, user.Email, TeamMemberRole.Member, default)).ToList()
         });
         _userService.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, UserInfo> { [person.Id] = person, [reached.Id] = reached });
@@ -256,22 +255,22 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         var runner = new LegalDocumentSyncRunner(_service, email, Infrastructure.TestConsentEmails.Create(),
             _teamService, _userService, consents, pendingRepository, NullLogger<LegalDocumentSyncRunner>.Instance);
 
-        var failedRun = () => runner.SyncAsync(ct);
+        var failedRun = () => runner.SyncAsync();
         await failedRun.Should().ThrowAsync<AggregateException>();
         var firstMessages = email.ReceivedCalls().Select(call => (EmailMessage)call.GetArguments()[0]!).ToList();
         firstMessages.Select(message => message.UserId).Should().BeEquivalentTo(new Guid?[] { person.Id, reached.Id });
         firstMessages.Select(message => message.DeliveryId).Distinct().Should().HaveCount(2);
-        var pending = (await _repository.GetDocumentsAsync(null, ct)).SelectMany(document => document.Versions).ToList();
+        var pending = (await _repository.GetDocumentsAsync(null)).SelectMany(document => document.Versions).ToList();
         pending.Should().HaveCount(2).And.OnlyContain(version => version.PendingReConsentBatchId.HasValue);
         pending.Select(version => version.PendingReConsentBatchId).Distinct().Should().ContainSingle();
-        (await _repository.GetByIdAsync(first.Id, ct))!.Versions.Should().ContainSingle();
-        (await _repository.GetByIdAsync(second.Id, ct))!.Versions.Should().ContainSingle();
+        (await _repository.GetByIdAsync(first.Id))!.Versions.Should().ContainSingle();
+        (await _repository.GetByIdAsync(second.Id))!.Versions.Should().ContainSingle();
         recovered = true;
         email.ClearReceivedCalls();
 
         runner = new LegalDocumentSyncRunner(_service, email, Infrastructure.TestConsentEmails.Create(),
             _teamService, _userService, consents, pendingRepository, NullLogger<LegalDocumentSyncRunner>.Instance);
-        await runner.SyncAsync(ct);
+        await runner.SyncAsync();
 
         var retried = email.ReceivedCalls().Select(call => (EmailMessage)call.GetArguments()[0]!).ToList();
         retried.Should().HaveCount(2);
@@ -280,10 +279,10 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             message.HtmlBody.Should().Contain("Privacy").And.Contain("Code");
             message.DeliveryId.Should().NotBeNull().And.Be(firstMessages.Single(firstMessage => firstMessage.UserId == message.UserId).DeliveryId);
         }
-        (await _repository.GetDocumentsAsync(null, ct)).SelectMany(document => document.Versions)
+        (await _repository.GetDocumentsAsync(null)).SelectMany(document => document.Versions)
             .Should().OnlyContain(version => version.PendingReConsentBatchId == null);
         email.ClearReceivedCalls();
-        await runner.SyncAsync(ct);
+        await runner.SyncAsync();
         email.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -293,7 +292,6 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData("unexpected")]
     public async Task ScheduledSync_ReportsDocumentFailuresAfterDrainingSuccessfulUpdates(string kind)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var broken = await SeedDocumentAsync("Broken", folderPath: "broken/");
         var good = await SeedDocumentAsync("Good", folderPath: "good/");
         StubGitHubFolder("good/", "Good content", "good-sha", "Good update");
@@ -307,7 +305,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             [], [], UserFixtures.Profile());
         _teamService.GetTeamAsync(_team.Id, Arg.Any<CancellationToken>()).Returns(_team with
         {
-            Members = [new TeamMemberInfo(Guid.NewGuid(), person.Id, person.BurnerName, person.Email, null, TeamMemberRole.Member, default)]
+            Members = [new TeamMemberInfo(Guid.NewGuid(), person.Id, person.BurnerName, person.Email, TeamMemberRole.Member, default)]
         });
         _userService.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, UserInfo> { [person.Id] = person });
@@ -317,10 +315,9 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         var email = Substitute.For<IEmailService>();
         var runner = new LegalDocumentSyncRunner(_service, email, Infrastructure.TestConsentEmails.Create(),
             _teamService, _userService, consents, _repository, NullLogger<LegalDocumentSyncRunner>.Instance);
-        var metrics = Substitute.For<IHumansMetrics>();
-        var job = new SyncLegalDocumentsJob(runner, metrics, NullLogger<SyncLegalDocumentsJob>.Instance, Clock);
+        var job = new SyncLegalDocumentsJob(runner, NullLogger<SyncLegalDocumentsJob>.Instance, Clock);
 
-        var run = () => job.ExecuteAsync(ct);
+        var run = () => job.ExecuteAsync();
         var error = await run.Should().ThrowAsync<AggregateException>();
 
         var reported = error.Which.Flatten().InnerExceptions.Should().ContainSingle().Subject;
@@ -333,11 +330,9 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         error.Which.ToString().Should().NotContain("PRIVATE_GITHUB_BODY");
         var message = email.ReceivedCalls().Should().ContainSingle().Subject.GetArguments()[0].Should().BeOfType<EmailMessage>().Subject;
         message.HtmlBody.Should().Contain("Good").And.NotContain("Broken");
-        (await _repository.GetByIdAsync(good.Id, ct))!.Versions.Should().ContainSingle()
+        (await _repository.GetByIdAsync(good.Id))!.Versions.Should().ContainSingle()
             .Which.PendingReConsentBatchId.Should().BeNull();
-        (await _repository.GetByIdAsync(broken.Id, ct))!.Versions.Should().BeEmpty();
-        metrics.Received(1).RecordJobRun("sync_legal_documents", "failure");
-        metrics.DidNotReceive().RecordJobRun("sync_legal_documents", "success");
+        (await _repository.GetByIdAsync(broken.Id))!.Versions.Should().BeEmpty();
     }
 
     [HumansFact]
@@ -359,14 +354,10 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansTheory]
-    [Xunit.InlineData(false, false)]
-    [Xunit.InlineData(true, false)]
-    [Xunit.InlineData(false, true)]
-    [Xunit.InlineData(true, true)]
-    public async Task RequiredVersionReads_SelectLatestEffectiveVersion_AndOmitFutureOnlyDocuments(
-        bool forTeam, bool cached)
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task RequiredVersionReads_FutureOnlyDocument_IsOmitted(bool cached)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var document = await SeedDocumentAsync("Privacy");
         var futureOnly = await SeedDocumentAsync("Future agreement");
         var now = Clock.GetCurrentInstant();
@@ -390,7 +381,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 Content = new Dictionary<string, string>(StringComparer.Ordinal) { ["es"] = "Agreement" }
             });
         }
-        await SaveAllAsync(ct);
+        await SaveAllAsync(CancellationToken.None);
 
         using var provider = new ServiceCollection()
             .AddKeyedScoped<ILegalDocumentSyncManagement>(
@@ -401,17 +392,14 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 provider.GetRequiredService<IServiceScopeFactory>(), Clock,
                 NullLogger<CachingLegalDocumentSyncService>.Instance)
             : _service;
-        var versions = forTeam
-            ? await reader.GetRequiredDocumentVersionsForTeamAsync(_team.Id, ct)
-            : await reader.GetRequiredVersionsAsync(ct);
+        var versions = await reader.GetRequiredDocumentVersionsForTeamAsync(_team.Id);
 
         versions.Should().ContainSingle().Which.Id.Should().Be(currentId);
     }
 
     [HumansFact]
-    public async Task RequiredDocumentCache_WarmsFromEnrichedInnerSnapshot_AndFiltersTeams()
+    public async Task RequiredDocumentCache_Warmed_FiltersTeams()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var document = await SeedDocumentAsync("Privacy");
         var other = await SeedDocumentAsync("Other team");
         other.TeamId = Guid.NewGuid();
@@ -430,7 +418,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             CreatedAt = now
         };
         LegalDb.DocumentVersions.Add(version);
-        await SaveAllAsync(ct);
+        await SaveAllAsync(CancellationToken.None);
 
         using var provider = new ServiceCollection()
             .AddKeyedScoped<ILegalDocumentSyncManagement>(
@@ -440,21 +428,20 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             provider.GetRequiredService<IServiceScopeFactory>(), Clock,
             NullLogger<CachingLegalDocumentSyncService>.Instance);
 
-        var all = await cache.GetActiveRequiredDocumentsForTeamsAsync(null, ct);
+        var all = await cache.GetActiveRequiredDocumentsForTeamsAsync(null);
         all.Select(d => d.Id).Should().BeEquivalentTo([document.Id, other.Id]);
-        var required = (await cache.GetActiveRequiredDocumentsForTeamsAsync([_team.Id], ct))
+        var required = (await cache.GetActiveRequiredDocumentsForTeamsAsync([_team.Id]))
             .Should().ContainSingle().Subject;
         required.TeamName.Should().Be(_team.Name);
         required.Versions.Should().ContainSingle().Which.Id.Should().Be(version.Id);
-        (await cache.GetActiveRequiredDocumentsForTeamsAsync([], ct)).Should().BeEmpty();
-        (await cache.GetVersionByIdAsync(version.Id, ct))!.Id.Should().Be(version.Id);
-        (await cache.GetRequiredVersionsAsync(ct)).Should().ContainSingle().Which.Id.Should().Be(version.Id);
+        (await cache.GetActiveRequiredDocumentsForTeamsAsync([])).Should().BeEmpty();
+        (await cache.GetVersionByIdAsync(version.Id))!.Id.Should().Be(version.Id);
+        (await cache.GetRequiredDocumentVersionsForTeamAsync(_team.Id)).Should().ContainSingle().Which.Id.Should().Be(version.Id);
     }
 
     [HumansFact]
-    public async Task GetLegalDocumentWithVersionsAsync_CurrentVersionIsLatestAlreadyEffective()
+    public async Task GetLegalDocumentWithVersionsAsync_Current_IsLatestEffective()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var document = await SeedDocumentAsync("Privacy");
         var now = Clock.GetCurrentInstant();
         foreach (var (number, effectiveFrom) in new[]
@@ -474,9 +461,9 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 CreatedAt = now
             });
         }
-        await SaveAllAsync(ct);
+        await SaveAllAsync(CancellationToken.None);
 
-        var detail = await _service.GetLegalDocumentWithVersionsAsync(document.Id, ct);
+        var detail = await _service.GetLegalDocumentWithVersionsAsync(document.Id);
 
         detail!.CurrentVersion.Should().Be("v2");
         detail.Versions.Should().HaveCount(3);
@@ -508,7 +495,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData("GracePeriodDays", false)]
     [Xunit.InlineData(null, false)]
     [Xunit.InlineData(null, true)]
-    public async Task AdminDocumentForms_require_explicit_consent_policy_before_editing(string? omitted, bool enabled)
+    public async Task AdminDocumentForms_NoConsentPolicy_AreRefused(string? omitted, bool enabled)
     {
         _userService.GetUserInfoAsync(_actorUserId, Arg.Any<CancellationToken>())
             .Returns(UserInfo.Create(new User { Id = _actorUserId }, [], [], null));
@@ -516,7 +503,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         document.IsRequired = false;
         document.IsActive = false;
         document.GracePeriodDays = 30;
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync(CancellationToken.None);
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, TeamInfo> { [_team.Id] = _team });
         var registrations = new ServiceCollection().AddLogging();
@@ -560,8 +547,8 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
 
         var result = await controller.EditLegalDocument(document.Id, model);
 
-        await using var verify = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
-        var stored = await verify.LegalDocuments.AsNoTracking().SingleAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verify = await LegalDbFactory.CreateDbContextAsync();
+        var stored = await verify.LegalDocuments.AsNoTracking().SingleAsync();
         if (omitted is not null)
         {
             result.Should().BeOfType<ViewResult>().Which.Model.Should().BeSameAs(model);
@@ -590,7 +577,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData(false, true)]
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(true, true)]
-    public async Task AdminDocumentWrites_reject_missing_teams_before_persistence_or_sync(bool edit, bool empty)
+    public async Task AdminDocumentWrites_MissingTeam_AreRejected(bool edit, bool empty)
     {
         _userService.GetUserInfoAsync(_actorUserId, Arg.Any<CancellationToken>())
             .Returns(UserInfo.Create(new User { Id = _actorUserId }, [], [], null));
@@ -622,8 +609,8 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             : await controller.CreateLegalDocument(model);
 
         result.Should().BeOfType<NotFoundResult>();
-        await using var verify = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
-        var stored = await verify.LegalDocuments.AsNoTracking().ToListAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verify = await LegalDbFactory.CreateDbContextAsync();
+        var stored = await verify.LegalDocuments.AsNoTracking().ToListAsync();
         stored.Should().ContainSingle().Which.Name.Should().Be("Existing document");
         stored[0].TeamId.Should().Be(_team.Id);
         _cache.BulkInvalidations.Should().Be(0);
@@ -633,24 +620,24 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact(Timeout = 10000)]
-    public async Task CreateLegalDocumentWithInitialSyncAsync_PersistsAndReturnsDocument()
+    public async Task CreateLegalDocumentWithInitialSyncAsync_Valid_ReturnsDocument()
     {
         StubGitHubFolder("privacy/", "es-content", "sha-1", "Initial commit");
         var request = new AdminLegalDocumentUpsertRequest(
             "Privacy Policy", _team.Id, true, true, 7, "privacy/");
 
         var result = await _service.CreateLegalDocumentWithInitialSyncAsync(
-            request, _actorUserId, Xunit.TestContext.Current.CancellationToken);
-        var documents = await _service.GetLegalDocumentsAsync(_team.Id, Xunit.TestContext.Current.CancellationToken);
+            request);
+        var documents = await _service.GetLegalDocumentsAsync(_team.Id);
 
         result!.Document.Name.Should().Be("Privacy Policy");
         documents.Should().ContainSingle();
         documents[0].TeamName.Should().Be("Volunteers");
-        documents[0].GitHubFolderPath.Should().Be("privacy/");
+        result.Document.GitHubFolderPath.Should().Be("privacy/");
     }
 
     [HumansFact]
-    public async Task CreateLegalDocumentWithInitialSyncAsync_SyncsWhenFolderPathIsPresent()
+    public async Task CreateLegalDocumentWithInitialSyncAsync_WithFolder_Syncs()
     {
         StubGitHubFolder("privacy/", "es-content", "sha-1", "Initial commit");
 
@@ -658,7 +645,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             "Privacy Policy", _team.Id, true, true, 7, "privacy/");
 
         var result = await _service.CreateLegalDocumentWithInitialSyncAsync(
-            request, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            request);
 
         await _audit.Received(1).LogAsync(ConsentAuditActions.LegalDocumentCreated, "LegalDocument", result!.Document.Id,
             Arg.Is<string>(text => text.Contains("grace period 7 days", StringComparison.Ordinal)), _actorUserId);
@@ -673,30 +660,30 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task CreateLegalDocumentWithInitialSyncAsync_SkipsSyncWithoutFolderPath()
+    public async Task CreateLegalDocumentWithInitialSyncAsync_NoFolder_SkipsSync()
     {
         var request = new AdminLegalDocumentUpsertRequest(
             "Privacy Policy", _team.Id, true, true, 7, null);
 
         var result = await _service.CreateLegalDocumentWithInitialSyncAsync(
-            request, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            request);
 
         result!.InitialSyncStatus.Should().Be(AdminLegalDocumentInitialSyncStatus.NoGitHubFolderPath);
         _cache.BulkInvalidations.Should().Be(1); // create only, no sync attempted
     }
 
     [HumansFact]
-    public async Task CreateLegalDocumentWithInitialSyncAsync_FailedSyncKeepsCreationAudit()
+    public async Task CreateLegalDocumentWithInitialSyncAsync_SyncFails_KeepsAudit()
     {
         var request = new AdminLegalDocumentUpsertRequest("Privacy", _team.Id, true, true, 7, "missing/");
         _gitHub.DiscoverLanguageFilesAsync("missing/", Arg.Any<CancellationToken>())
             .Returns(new Dictionary<string, string>(StringComparer.Ordinal));
 
         var result = await _service.CreateLegalDocumentWithInitialSyncAsync(
-            request, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            request);
 
         result!.InitialSyncStatus.Should().Be(AdminLegalDocumentInitialSyncStatus.Failed);
-        (await _repository.GetByIdAsync(result.Document.Id, Xunit.TestContext.Current.CancellationToken))
+        (await _repository.GetByIdAsync(result.Document.Id))
             .Should().NotBeNull();
         await _audit.Received(1).LogAsync(ConsentAuditActions.LegalDocumentCreated, "LegalDocument", result.Document.Id,
             Arg.Any<string>(), _actorUserId);
@@ -704,7 +691,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task UpdateLegalDocumentAsync_UpdatesAndEvictsCache()
+    public async Task UpdateLegalDocumentAsync_Found_EvictsCache()
     {
         var document = await SeedDocumentAsync("Code of Conduct");
 
@@ -712,7 +699,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             "Code of Conduct v2", _team.Id, true, true, 14, document.GitHubFolderPath);
 
         var updated = await _service.UpdateLegalDocumentAsync(
-            document.Id, request, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            document.Id, request);
 
         updated.Should().NotBeNull();
         updated.Name.Should().Be("Code of Conduct v2");
@@ -722,12 +709,12 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task UpdateLegalDocumentAsync_ReturnsNull_WhenNotFound_DoesNotInvalidate()
+    public async Task UpdateLegalDocumentAsync_NotFound_ReturnsNull()
     {
         var request = new AdminLegalDocumentUpsertRequest("Missing", _team.Id, true, true, 7, null);
 
         var updated = await _service.UpdateLegalDocumentAsync(
-            Guid.NewGuid(), request, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            Guid.NewGuid(), request);
 
         updated.Should().BeNull();
         _cache.BulkInvalidations.Should().Be(0);
@@ -735,12 +722,12 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task ArchiveLegalDocumentAsync_ArchivesAndEvictsCache()
+    public async Task ArchiveLegalDocumentAsync_Found_EvictsCache()
     {
         var document = await SeedDocumentAsync("Code of Conduct");
 
         var archived = await _service.ArchiveLegalDocumentAsync(
-            document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            document.Id);
 
         archived.Should().NotBeNull();
         archived.IsActive.Should().BeFalse();
@@ -750,10 +737,10 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task ArchiveLegalDocumentAsync_ReturnsNull_WhenNotFound_DoesNotInvalidate()
+    public async Task ArchiveLegalDocumentAsync_NotFound_ReturnsNull()
     {
         var archived = await _service.ArchiveLegalDocumentAsync(
-            Guid.NewGuid(), _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            Guid.NewGuid());
 
         archived.Should().BeNull();
         _cache.BulkInvalidations.Should().Be(0);
@@ -766,7 +753,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData(2001)]
     [Xunit.InlineData(-1)]
     [Xunit.InlineData(-2)]
-    public async Task UpdateVersionSummaryAsync_ValidatesTrimmedLengthBeforePersistenceAndInvalidation(int length)
+    public async Task UpdateVersionSummaryAsync_TooLongTrimmed_IsRefused(int length)
     {
         var document = await SeedDocumentAsync("Code of Conduct");
         var versionId = Guid.NewGuid();
@@ -781,7 +768,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             EffectiveFrom = Clock.GetCurrentInstant(),
             CreatedAt = Clock.GetCurrentInstant()
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync(CancellationToken.None);
 
         var summary = length switch
         {
@@ -791,15 +778,15 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             _ => $"  {new string('x', length)}  "
         };
         var updated = await _service.UpdateVersionSummaryAsync(
-            document.Id, versionId, summary, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            document.Id, versionId, summary);
 
         // Repository created its own DbContext via the factory; read the
         // refreshed value through a fresh context rather than the test's
         // change-tracker-polluted one.
-        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync();
         var version = await verifyCtx.DocumentVersions
             .AsNoTracking()
-            .FirstOrDefaultAsync(v => v.Id == versionId, Xunit.TestContext.Current.CancellationToken);
+            .FirstOrDefaultAsync(v => v.Id == versionId);
 
         if (length > 2000)
         {
@@ -822,12 +809,12 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task UpdateVersionSummaryAsync_ReturnsNotFound_WhenVersionNotFound_DoesNotInvalidate()
+    public async Task UpdateVersionSummaryAsync_VersionNotFound_ReturnsNotFound()
     {
         var document = await SeedDocumentAsync("Code of Conduct");
 
         var updated = await _service.UpdateVersionSummaryAsync(
-            document.Id, Guid.NewGuid(), "Anything", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            document.Id, Guid.NewGuid(), "Anything");
 
         updated.Should().Be(VersionSummaryUpdateResult.NotFound);
         _cache.BulkInvalidations.Should().Be(0);
@@ -841,7 +828,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         StubGitHubFolder("privacy/", "new-content", "new-sha", "Updated content");
 
         var result = await _service.SyncLegalDocumentAsync(
-            document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            document.Id);
 
         await _audit.Received(1).LogAsync(ConsentAuditActions.LegalDocumentVersionPublished, "LegalDocument", document.Id,
             Arg.Is<string>(text => text.Contains("new-sha", StringComparison.Ordinal)), _actorUserId,
@@ -851,12 +838,12 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task SyncLegalDocumentAsync_AlreadyCurrent_TouchesAndEvictsCache()
+    public async Task SyncLegalDocumentAsync_AlreadyCurrent_EvictsCache()
     {
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "same-sha");
         StubGitHubFolder("privacy/", "es-content", "same-sha", "No-op commit");
 
-        var result = await _service.SyncLegalDocumentAsync(document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.SyncLegalDocumentAsync(document.Id);
 
         result.Should().BeNull();
         _cache.BulkInvalidations.Should().Be(1);
@@ -868,7 +855,6 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData(true)]
     public async Task SyncLegalDocumentAsync_LongNamesDispatchFullNoticeCopy(bool update)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         StubActiveUser();
         var prefixLength = update ? 0 : "New legal document published: ".Length;
         var name = new string('x', 198 - prefixLength) + "😀" + new string('x', 256 - (198 - prefixLength) - 2);
@@ -885,11 +871,11 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 EffectiveFrom = Clock.GetCurrentInstant(),
                 CreatedAt = Clock.GetCurrentInstant()
             });
-            await SaveAllAsync(ct);
+            await SaveAllAsync(CancellationToken.None);
         }
         StubGitHubFolder("privacy/", "new-es-content", "sha-2", "Updated wording");
 
-        await _service.SyncLegalDocumentAsync(document.Id, _actorUserId, ct);
+        await _service.SyncLegalDocumentAsync(document.Id);
 
         var args = Notifier.ReceivedCalls().Single().GetArguments();
         args[3].Should().Be(update ? $"{name} has been updated — re-consent required" : $"New legal document published: {name}");
@@ -903,7 +889,6 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     {
         // A recipient following the notice must find the new version, so the writer
         // evicts before it fans out, not after it returns.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         StubActiveUser();
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "sha-1");
         StubGitHubFolder("privacy/", "new-es-content", "sha-2", "Initial");
@@ -914,7 +899,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 Arg.Any<string?>(), Arg.Any<CancellationToken>()))
             .Do(_ => evictionsAtFanout ??= _cache.BulkInvalidations);
 
-        await _service.SyncLegalDocumentAsync(document.Id, _actorUserId, ct);
+        await _service.SyncLegalDocumentAsync(document.Id);
 
         evictionsAtFanout.Should().Be(1);
     }
@@ -925,7 +910,6 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     [Xunit.InlineData(false, true)]
     public async Task SyncLegalDocumentAsync_LocalizesFanoutByActiveRecipientLanguage(bool update, bool deliveryFailure)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var spanishIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
         var englishIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
         var inactiveId = Guid.NewGuid();
@@ -954,7 +938,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 EffectiveFrom = Clock.GetCurrentInstant(),
                 CreatedAt = Clock.GetCurrentInstant()
             });
-            await SaveAllAsync(ct);
+            await SaveAllAsync(CancellationToken.None);
         }
         StubGitHubFolder("privacy/", "new-es-content", "sha-2", "Updated wording");
         var source = update ? ConsentNotificationSources.ReConsentRequired : ConsentNotificationSources.LegalDocumentPublished;
@@ -964,7 +948,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromException(new IOException("First language group unavailable")), Task.CompletedTask);
 
-        var result = await _service.SyncLegalDocumentAsync(document.Id, _actorUserId, ct);
+        var result = await _service.SyncLegalDocumentAsync(document.Id);
 
         result.Should().Contain(update ? "v2.0" : "v1.0");
         var notices = Notifier.ReceivedCalls().Where(call => call.GetArguments()[0] is NotificationSourceDefinition value && value == source)
@@ -985,7 +969,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task SyncLegalDocumentAsync_FirstVersion_DoesNotRequireReConsent_AndEmitsPublished()
+    public async Task SyncLegalDocumentAsync_FirstVersion_NeedsNoReConsent()
     {
         StubActiveUser();
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "old-sha");
@@ -993,14 +977,14 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         _gitHub.GetFileContentAsync("privacy/doc.md", Arg.Any<CancellationToken>())
             .Returns(new GitHubFileContent("es-content", "sha-1", "commit-sha-1"), new GitHubFileContent("later-content", "sha-2", "commit-2"));
 
-        var result = await _service.SyncLegalDocumentAsync(document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.SyncLegalDocumentAsync(document.Id);
 
         result.Should().Contain("v1.0");
 
-        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync();
         var version = await verifyCtx.DocumentVersions
             .AsNoTracking()
-            .SingleAsync(v => v.LegalDocumentId == document.Id, Xunit.TestContext.Current.CancellationToken);
+            .SingleAsync(v => v.LegalDocumentId == document.Id);
         version.RequiresReConsent.Should().BeFalse(
             because: "the first synced version never invalidates prior consent — there is none");
         version.CommitSha.Should().Be("sha-1");
@@ -1021,18 +1005,18 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "old-sha");
         StubGitHubFolder("privacy/", "es-content", "sha-1", "Initial commit");
 
-        await _service.SyncAllDocumentsAsync(Xunit.TestContext.Current.CancellationToken);
+        await _service.SyncAllDocumentsAsync();
 
-        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync();
         var version = await verifyCtx.DocumentVersions
             .AsNoTracking()
-            .SingleAsync(v => v.LegalDocumentId == document.Id, Xunit.TestContext.Current.CancellationToken);
+            .SingleAsync(v => v.LegalDocumentId == document.Id);
         await _audit.Received(1).LogAsync(ConsentAuditActions.LegalDocumentVersionPublished, "LegalDocument", document.Id,
             Arg.Any<string>(), nameof(LegalDocumentSyncService), version.Id, "DocumentVersion");
     }
 
     [HumansFact]
-    public async Task SyncLegalDocumentAsync_ShaChanged_CreatesReConsentVersion_AndEmitsReConsentRequired()
+    public async Task SyncLegalDocumentAsync_ShaChanged_CreatesReConsentVersion()
     {
         StubActiveUser();
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "sha-1");
@@ -1047,17 +1031,17 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
             RequiresReConsent = false,
             CreatedAt = Clock.GetCurrentInstant().Minus(Duration.FromDays(30))
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync(CancellationToken.None);
         StubGitHubFolder("privacy/", "new-es-content", "sha-2", "Tightened wording");
 
-        var result = await _service.SyncLegalDocumentAsync(document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.SyncLegalDocumentAsync(document.Id);
 
         result.Should().Contain("v2.0");
 
-        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync();
         var newVersion = await verifyCtx.DocumentVersions
             .AsNoTracking()
-            .SingleAsync(v => v.CommitSha == "sha-2", Xunit.TestContext.Current.CancellationToken);
+            .SingleAsync(v => v.CommitSha == "sha-2");
         newVersion.RequiresReConsent.Should().BeTrue(
             because: "every non-initial version invalidates prior consent");
 
@@ -1066,7 +1050,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     }
 
     [HumansFact]
-    public async Task SyncLegalDocumentAsync_NoCanonicalSpanishFile_Throws_AndPersistsNoVersion()
+    public async Task SyncLegalDocumentAsync_NoSpanishFile_Throws()
     {
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/");
         _gitHub.DiscoverLanguageFilesAsync("privacy/", Arg.Any<CancellationToken>())
@@ -1075,15 +1059,15 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
                 ["en"] = "privacy/doc-en.md"
             });
 
-        var act = () => _service.SyncLegalDocumentAsync(document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var act = () => _service.SyncLegalDocumentAsync(document.Id);
 
         await act.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*No canonical Spanish file*");
 
-        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
+        await using var verifyCtx = await LegalDbFactory.CreateDbContextAsync();
         (await verifyCtx.DocumentVersions
                 .AsNoTracking()
-                .AnyAsync(v => v.LegalDocumentId == document.Id, Xunit.TestContext.Current.CancellationToken))
+                .AnyAsync(v => v.LegalDocumentId == document.Id))
             .Should().BeFalse(because: "a sync refused for a missing Spanish canonical must not persist a version");
         _audit.ReceivedCalls().Should().BeEmpty();
     }
@@ -1095,12 +1079,12 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
     {
         var document = await SeedDocumentAsync("Privacy", folderPath: "privacy/", currentCommitSha: "old-sha");
         StubGitHubFolder("privacy/", content, "new-sha", "Empty canonical file");
-        Func<Task> sync = () => _service.SyncLegalDocumentAsync(document.Id, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        Func<Task> sync = () => _service.SyncLegalDocumentAsync(document.Id);
 
         await sync.Should().ThrowAsync<InvalidOperationException>().WithMessage("*canonical Spanish content*");
-        await using var verify = await LegalDbFactory.CreateDbContextAsync(Xunit.TestContext.Current.CancellationToken);
-        (await verify.DocumentVersions.CountAsync(Xunit.TestContext.Current.CancellationToken)).Should().Be(0);
-        (await verify.LegalDocuments.SingleAsync(d => d.Id == document.Id, Xunit.TestContext.Current.CancellationToken))
+        await using var verify = await LegalDbFactory.CreateDbContextAsync();
+        (await verify.DocumentVersions.CountAsync()).Should().Be(0);
+        (await verify.LegalDocuments.SingleAsync(d => d.Id == document.Id))
             .CurrentCommitSha.Should().Be("old-sha");
         _audit.ReceivedCalls().Should().BeEmpty();
         _cache.BulkInvalidations.Should().Be(0);
@@ -1150,7 +1134,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         _teamService.GetTeamAsync(_team.Id, Arg.Any<CancellationToken>()).Returns(_team with
         {
             Members = members.Select(u => new TeamMemberInfo(
-                Guid.NewGuid(), u.Id, "Member", u.Email, null, TeamMemberRole.Member, default)).ToList()
+                Guid.NewGuid(), u.Id, "Member", u.Email, TeamMemberRole.Member, default)).ToList()
         });
         var everyone = members.Concat(outsiders).ToDictionary(u => u.Id);
         _userService.GetUserInfosAsync(Arg.Any<IEnumerable<Guid>>(), Arg.Any<CancellationToken>())
@@ -1187,7 +1171,7 @@ public sealed class LegalDocumentSyncServiceTests : ConsentTestHarness
         };
 
         LegalDb.LegalDocuments.Add(document);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync(CancellationToken.None);
         return document;
     }
 }

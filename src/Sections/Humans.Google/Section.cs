@@ -24,20 +24,22 @@ using Microsoft.Extensions.Configuration;
 using Humans.Notifications.Contracts;
 using Humans.Permissions.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Models;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
+using Humans.Google.Controllers;
 
 [assembly: NoDemoStory("Mirrors Google Workspace: demo people must never reach real Google.")]
 
 namespace Humans.Google;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     ISectionAccessMatrix,
     ISectionHelp,
     ISectionAdminNav,
+    ISectionChrome,
     ISectionConfiguration,
     ISectionHealthChecks,
     ISectionJobs,
@@ -45,6 +47,9 @@ public sealed class Section :
     ISectionSettings,
     IUserPart
 {
+    IEnumerable<ChromeComponent> ISectionChrome.Components() =>
+        [new("community-latest", typeof(CommunityGoogleActivityViewComponent), Weight: 30)];
+
     IReadOnlyList<AccessMatrixData> ISectionAccessMatrix.AccessMatrices =>
     [
         new()
@@ -66,9 +71,9 @@ public sealed class Section :
     private static readonly IReadOnlyList<SectionHelpEntry> HelpEntries =
         [SectionHelpEntry.FromEmbeddedMarkdown(typeof(Section).Assembly, "GoogleSync", 84)];
 
-    public IReadOnlyList<string> FormerNames => ["GoogleIntegration"];
+    public override IReadOnlyList<string> FormerNames => ["GoogleIntegration"];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         EnumBadgeMap.Register(new Dictionary<Enum, string>
         {
@@ -83,7 +88,6 @@ public sealed class Section :
 
         services.AddSingleton<IAuditActionContributor, GoogleAuditActions>();
         services.AddSingleton<INotificationSourceContributor, GoogleNotificationSources>();
-        services.AddScoped<INotificationMeterContributor, GoogleNotificationMeters>();
         services.Configure<GoogleWorkspaceSettings>(configuration.GetSection(GoogleWorkspaceSettings.SectionName));
         services.Configure<GoogleWorkspaceOptions>(configuration.GetSection(GoogleWorkspaceOptions.SectionName));
 
@@ -110,8 +114,7 @@ public sealed class Section :
         services.AddScoped<IGoogleSyncLogService>(sp => sp.GetRequiredService<GoogleSyncLogService>());
         services.AddScoped<IGoogleSyncLogViewer>(sp => sp.GetRequiredService<GoogleSyncLogService>());
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<GoogleSyncLogService>());
-        // Temporary: backs /Google/Admin/SyncHistoryMigration; remove with the six Google columns on audit_log.
-        services.AddScoped<IGoogleSyncHistoryMigrationService, GoogleSyncHistoryMigrationService>();
+        services.AddScoped<IRetentionPeriodContributor>(sp => sp.GetRequiredService<GoogleSyncLogService>());
         services.AddKeyedScoped<ISyncSettingsService, SyncSettingsService>(CachingSyncSettingsService.InnerServiceKey);
         services.AddSingleton<CachingSyncSettingsService>();
         services.AddSingleton<ISyncSettingsService>(sp => sp.GetRequiredService<CachingSyncSettingsService>());
@@ -133,6 +136,7 @@ public sealed class Section :
             return opts;
         });
 
+        services.AddScoped<GoogleCaller>();
         services.AddScoped<ITeamResourceManagement, TeamResourceService>();
         services.AddScoped<ITeamResourceService>(sp => sp.GetRequiredService<ITeamResourceManagement>());
         services.AddScoped<IAuthorizationHandler, TeamResourceAuthorizationHandler>();
@@ -182,9 +186,10 @@ public sealed class Section :
         }
 
         services.AddScoped<IGoogleSyncOutboxProcessor, GoogleSyncOutboxProcessor>();
-        services.AddScoped<IGoogleGroupSyncScheduler, HangfireGoogleGroupSyncScheduler>();
-        services.AddScoped<IGoogleGroupSync, GoogleGroupSyncService>();
-        services.AddScoped<IGoogleDriveAccessSyncScheduler, HangfireGoogleDriveAccessSyncScheduler>();
+        services.AddScoped<IGoogleGroupSyncScheduler, CronGoogleGroupSyncScheduler>();
+        services.AddScoped<IGoogleGroupSyncManagement, GoogleGroupSyncService>();
+        services.AddScoped<IGoogleGroupSync>(sp => sp.GetRequiredService<IGoogleGroupSyncManagement>());
+        services.AddScoped<IGoogleDriveAccessSyncScheduler, CronGoogleDriveAccessSyncScheduler>();
 
         services.AddScoped<GoogleResourceReconciliationJob>();
         services.AddScoped<ProcessGoogleSyncOutboxJob>();
@@ -195,19 +200,17 @@ public sealed class Section :
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Google", [
-            new("Overview",              "Google", "Index",        null, null, "fa-brands fa-google",           PolicyNames.AdminOnly),
-            new("Resource sync",         "Google", "Sync",         null, null, "fa-solid fa-arrows-rotate",     TeamsPolicies.Read),
-            new("All domain groups",     "Google", "AllGroups",    null, null, "fa-solid fa-globe",             PolicyNames.AdminOnly),
-            new("Workspace accounts",    "Google", "Accounts",     null, null, "fa-solid fa-at",                PolicyNames.AdminOnly),
-            new("Sync outbox",           "Google", "SyncOutbox",   null, null, "fa-solid fa-clock-rotate-left", PolicyNames.AdminOnly),
-            new("Sync results",          "Google", "SyncResults",  null, null, "fa-solid fa-list-check",        PolicyNames.AdminOnly),
-            new("Activity Log",          "Google", "ActivityLog",  null, null, "fa-solid fa-scroll", PolicyNames.AdminOnly),
-            new("Group settings",        "Google", "GroupSettingsResults", null, null, "fa-solid fa-gears",     PolicyNames.AdminOnly),
-            new("Email renames",         "Google", "EmailRenames", null, null, "fa-solid fa-right-left",        PolicyNames.AdminOnly),
-            new("Email flag violations", "Google", "EmailFlagViolations", null, null, "fa-solid fa-triangle-exclamation", PolicyNames.AdminOnly),
-            new("Sync history migration", "GoogleSyncHistoryMigrationAdmin", "Index", null, null,
-                "fa-solid fa-arrow-right-arrow-left", PolicyNames.AdminOnly)
+        AdminGroup([
+            AdminLink<GoogleController>("Overview", nameof(GoogleController.Index), "fa-brands fa-google", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Resource sync", nameof(GoogleController.Sync), "fa-solid fa-arrows-rotate", TeamsPolicies.Read),
+            AdminLink<GoogleController>("All domain groups", nameof(GoogleController.AllGroups), "fa-solid fa-globe", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Workspace accounts", nameof(GoogleController.Accounts), "fa-solid fa-at", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Sync outbox", nameof(GoogleController.SyncOutbox), "fa-solid fa-clock-rotate-left", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Sync results", nameof(GoogleController.SyncResults), "fa-solid fa-list-check", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Activity Log", nameof(GoogleController.ActivityLog), "fa-solid fa-scroll", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Group settings", nameof(GoogleController.GroupSettingsResults), "fa-solid fa-gears", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Email renames", nameof(GoogleController.EmailRenames), "fa-solid fa-right-left", PolicyNames.AdminOnly),
+            AdminLink<GoogleController>("Email flag violations", nameof(GoogleController.EmailFlagViolations), "fa-solid fa-triangle-exclamation", PolicyNames.AdminOnly)
         ])
     ];
 
@@ -236,10 +239,20 @@ public sealed class Section :
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            "google-resource-reconciliation", typeof(GoogleResourceReconciliationJob), "0 3 * * *");
+            "google-resource-reconciliation", typeof(GoogleResourceReconciliationJob), "30 2 * * *",
+            "Compares every Google group and shared drive with who should have access, and fixes the differences.");
 
         yield return new RecurringJobDescriptor(
-            "google-sync-outbox-process", typeof(ProcessGoogleSyncOutboxJob), "*/10 * * * *");
+            "google-sync-outbox-process", typeof(ProcessGoogleSyncOutboxJob), "*/10 * * * *",
+            "Carries out queued Google changes: adding and removing people in groups and shared drives.");
+
+        yield return new RecurringJobDescriptor(
+            CronGoogleGroupSyncScheduler.JobId, typeof(IGoogleGroupSyncManagement), "",
+            "Brings one Google group's members in line with Humans, when something changes who belongs in it. After a Google failure it tries again 15 minutes later, up to 5 times.");
+
+        yield return new RecurringJobDescriptor(
+            CronGoogleDriveAccessSyncScheduler.JobId, typeof(IGoogleDriveSync), "",
+            "Brings one shared drive folder's access in line with Humans, when an admin asks for it.");
     }
 
     IEnumerable<SettingsTab> ISectionSettings.Tabs() =>

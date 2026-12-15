@@ -29,18 +29,13 @@ internal sealed class DashboardShiftsViewComponent(
             return Content(string.Empty);
         }
 
-        var ct = HttpContext.RequestAborted;
-        var isVolunteerMember = (await teamService.GetTeamAsync(SystemTeamIds.Volunteers, ct))
+        var isVolunteerMember = (await teamService.GetTeamAsync(SystemTeamIds.Volunteers))
             is { IsActive: true } volunteers && volunteers.Members.Any(m => m.UserId == userId);
 
         BurnSettingsInfo? activeEvent = null;
         try
         {
-            activeEvent = await burnSettings.GetActiveAsync(ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
+            activeEvent = await burnSettings.GetActiveAsync();
         }
         catch (Exception ex)
         {
@@ -50,24 +45,20 @@ internal sealed class DashboardShiftsViewComponent(
         var isOffSeason = settingsService.GetActiveEventSettings()?.IsOffSeason ?? false;
         var isShiftBrowsingOpen = !isOffSeason && activeEvent is not null && activeEvent.IsShiftBrowsingOpen;
         var urgentShifts = isShiftBrowsingOpen
-            ? await UrgentShiftsAsync(activeEvent!.Id, ct)
+            ? await UrgentShiftsAsync(activeEvent!.Id)
             : [];
         var hasUpcomingShifts = isShiftBrowsingOpen
-            && await HasUpcomingShiftsAsync(userId, activeEvent!.Id, ct);
+            && await HasUpcomingShiftsAsync(userId, activeEvent!.Id);
 
         return View(new DashboardShiftsViewModel(
             userId, isVolunteerMember, isShiftBrowsingOpen, urgentShifts, hasUpcomingShifts, isOffSeason));
     }
 
-    private async Task<IReadOnlyList<UrgentShiftInfo>> UrgentShiftsAsync(Guid eventSettingsId, CancellationToken ct)
+    private async Task<IReadOnlyList<UrgentShiftInfo>> UrgentShiftsAsync(Guid eventSettingsId)
     {
         try
         {
-            return await shiftMgmt.GetUrgentShiftsAsync(eventSettingsId, limit: 3, ct: ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
+            return await shiftMgmt.GetUrgentShiftsAsync(eventSettingsId, limit: 3);
         }
         catch (Exception ex)
         {
@@ -76,19 +67,15 @@ internal sealed class DashboardShiftsViewComponent(
         }
     }
 
-    private async Task<bool> HasUpcomingShiftsAsync(Guid userId, Guid eventSettingsId, CancellationToken ct)
+    private async Task<bool> HasUpcomingShiftsAsync(Guid userId, Guid eventSettingsId)
     {
         try
         {
             var now = clock.GetCurrentInstant();
-            var userView = await shiftView.GetUserAsync(userId, ct);
+            var userView = await shiftView.GetUserAsync(userId);
             return userView.Signups.Any(s => s.EventSettingsId == eventSettingsId
                 && (s.Status == SignupStatus.Pending
                     || (s.Status == SignupStatus.Confirmed && s.AbsoluteEnd > now)));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception ex)
         {

@@ -28,13 +28,17 @@ internal static class SurveyResultsBuilder
             Respondents = view.IdentifiedRespondents
                 .OrderBy(respondent => respondent.SubmittedAt)
                 .ThenBy(respondent => respondent.ResponseId)
-                .Select(r => BuildRespondent(r, zone)).ToList(),
+                .Select(r => new SurveyResultsRespondentViewModel
+                {
+                    UserId = r.UserId,
+                    SubmittedAt = r.SubmittedAt is { } submittedAt ? submittedAt.ToDateTime(zone) : "—",
+                    Answers = r.Answers,
+                }).ToList(),
             IsEmbargoed = scoped.IsEmbargoed,
             RankedQuestions = scoped.RankedQuestions ?? new Dictionary<Guid, RankedQuestionResult>(),
             IsAsociadoVote = scoped.IsAsociadoVote,
-            UnattributedBallots = (scoped.UnattributedBallots ?? [])
-                .Select(ballot => new SurveyResultsBallotViewModel { Answers = ballot.Answers })
-                .ToList(),
+            UnattributedBallots = scoped.UnattributedBallots ?? [],
+            IsShared = scoped.IsShared,
         };
     }
 
@@ -43,7 +47,22 @@ internal static class SurveyResultsBuilder
     {
         var all = aggregates
             .OrderBy(q => q.PageNumber).ThenBy(q => q.Order)
-            .Select((q, index) => BuildQuestion(q, index + 1))
+            .Select((q, index) => new SurveyResultsQuestionViewModel
+            {
+                Number = index + 1,
+                HelpText = q.HelpText,
+                FollowUpOf = q.FollowUpOf,
+                AskedWhen = q.AskedWhen,
+                FreeTextByParentChoice = q.FreeTextByParentChoice,
+                QuestionId = q.QuestionId,
+                Prompt = q.Prompt,
+                Type = q.Type,
+                OptionCounts = q.OptionCounts.OrderBy(option => option.Order).ToList(),
+                Grid = q.Grid,
+                RatingDistribution = q.RatingDistribution,
+                RatingAverage = q.RatingAverage is { } avg ? avg.ToString("0.0", CultureInfo.CurrentUICulture) : null,
+                FreeTextAnswers = q.FreeTextAnswers,
+            })
             .ToList();
         var byId = all.ToDictionary(q => q.QuestionId);
         var top = new List<SurveyResultsQuestionViewModel>();
@@ -56,33 +75,6 @@ internal static class SurveyResultsBuilder
         }
         return top;
     }
-
-    private static SurveyResultsQuestionViewModel BuildQuestion(QuestionAggregate q, int number) => new()
-    {
-        Number = number,
-        HelpText = q.HelpText,
-        FollowUpOf = q.FollowUpOf,
-        AskedWhen = q.AskedWhen,
-        FreeTextByParentChoice = q.FreeTextByParentChoice,
-        QuestionId = q.QuestionId,
-        Prompt = q.Prompt,
-        Type = q.Type,
-        OptionCounts = q.OptionCounts.OrderBy(option => option.Order).ToList(),
-        Grid = q.Grid,
-        RatingDistribution = q.RatingDistribution,
-        RatingAverage = q.RatingAverage is { } avg ? avg.ToString("0.0", CultureInfo.CurrentUICulture) : null,
-        FreeTextAnswers = q.FreeTextAnswers,
-    };
-
-    private static SurveyResultsRespondentViewModel BuildRespondent(RespondentDetail r, DateTimeZone zone) => new()
-    {
-        UserId = r.UserId,
-        SubmittedAt = FormatInstant(r.SubmittedAt, zone),
-        Answers = r.Answers,
-    };
-
-    private static string FormatInstant(Instant? instant, DateTimeZone zone) =>
-        instant is null ? "—" : instant.Value.ToDateTime(zone);
 }
 
 internal sealed class SurveyResultsViewModel
@@ -101,11 +93,14 @@ internal sealed class SurveyResultsViewModel
     public int SelectedResponseCount { get; init; }
     public IReadOnlyList<SurveyResultsQuestionViewModel> Questions { get; init; } = [];
     public IReadOnlyList<SurveyResultsRespondentViewModel> Respondents { get; init; } = [];
-    public bool ShowIdentifiedRespondents => !IsAsociadoVote && Scope != SurveyResultsScope.Anonymous;
-    public bool ShowUnattributedBallots => IsAsociadoVote && !IsEmbargoed;
+    public bool ShowIdentifiedRespondents => !IsShared && !IsAsociadoVote && Scope != SurveyResultsScope.Anonymous;
+    public bool ShowUnattributedBallots => !IsShared && IsAsociadoVote && !IsEmbargoed;
+
+    /// <summary>The shared summary of a closed survey: counts only, one scope, no downloads.</summary>
+    public bool IsShared { get; init; }
     public bool IsEmbargoed { get; init; }
     public bool IsAsociadoVote { get; init; }
-    public IReadOnlyList<SurveyResultsBallotViewModel> UnattributedBallots { get; init; } = [];
+    public IReadOnlyList<UnattributedBallotDetail> UnattributedBallots { get; init; } = [];
     public IReadOnlyDictionary<Guid, RankedQuestionResult> RankedQuestions { get; init; }
         = new Dictionary<Guid, RankedQuestionResult>();
 
@@ -158,11 +153,5 @@ internal sealed class SurveyResultsRespondentViewModel
 {
     public Guid UserId { get; init; }
     public string SubmittedAt { get; init; } = "—";
-    public IReadOnlyList<RespondentAnswer> Answers { get; init; } = [];
-}
-
-/// <summary>Deliberately without identity or timestamp.</summary>
-internal sealed class SurveyResultsBallotViewModel
-{
     public IReadOnlyList<RespondentAnswer> Answers { get; init; } = [];
 }

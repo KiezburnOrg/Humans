@@ -2,8 +2,7 @@ using AwesomeAssertions;
 using Microsoft.Extensions.Hosting;
 using Humans.Base.Data;
 using Npgsql;
-using Humans.AuditLog.Contracts;
-using Humans.Auth.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Tickets.Contracts;
 using Humans.Users.Contracts;
@@ -20,7 +19,7 @@ public class ShiftManagementArchitectureTests
 {
     /// <summary>Resolved from the production <c>Section.Register</c>, not a test-built mirror of it.</summary>
     [HumansFact]
-    public void IShiftManagement_And_IShiftManagementService_ResolveToSameInstance()
+    public void ShiftManagement_BothInterfaces_ResolveToSameInstance()
     {
         using var provider = BuildProvider();
         using var scope = provider.CreateScope();
@@ -34,7 +33,7 @@ public class ShiftManagementArchitectureTests
 
     /// <summary>Resolved from the production <c>Section.Register</c>, not a test-built mirror of it.</summary>
     [HumansFact]
-    public void IVolunteerTrackingManagement_And_IVolunteerTrackingService_ResolveToSameInstance()
+    public void VolunteerTracking_BothInterfaces_ResolveToSameInstance()
     {
         using var provider = BuildProvider();
         using var scope = provider.CreateScope();
@@ -54,7 +53,6 @@ public class ShiftManagementArchitectureTests
         services.AddSingleton(Substitute.For<IClock>());
         services.AddSingleton(Substitute.For<ISettingsService>());
         services.AddSingleton(Substitute.For<IAuditLogService>());
-        services.AddSingleton(Substitute.For<IAdminAuthorizationService>());
         services.AddSingleton(Substitute.For<IUserService>());
         services.AddSingleton(Substitute.For<ITicketService>());
         // Only constructed, never connected: the repositories build their contexts lazily.

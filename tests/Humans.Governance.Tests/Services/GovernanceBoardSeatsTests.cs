@@ -1,12 +1,10 @@
-using Humans.Testing;
 using System.Security.Claims;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Auth.Contracts;
 using Humans.Governance.Data;
 using Humans.Google.Contracts;
 using Humans.Governance.Domain;
-using Microsoft.EntityFrameworkCore;
 using Humans.Base.Authorization;
 using Humans.Base.Constants;
 using Humans.Governance.Controllers;
@@ -31,7 +29,7 @@ public sealed class GovernanceBoardSeatsTests
     private readonly IUserService _users = Substitute.For<IUserService>();
 
     private readonly GovernanceBodyRepository _repo = new(new TestDbContextFactory<GovernanceDbContext>(
-        new DbContextOptionsBuilder<GovernanceDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options));
+        TestDbOptions.InMemory<GovernanceDbContext>()));
 
     private readonly IGoogleGroupSync _groupSync = Substitute.For<IGoogleGroupSync>();
 
@@ -103,9 +101,9 @@ public sealed class GovernanceBoardSeatsTests
     {
         var (from, to, other) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         await _repo.SetBoardPositionAsync(BoardPosition.Secretary, from, Now);
-        await Seats().ReassignAsync(from, to, Guid.NewGuid(), Now, Xunit.TestContext.Current.CancellationToken);
+        await Seats().ReassignAsync(from, to, Guid.NewGuid(), Now, CancellationToken.None);
         await _repo.SetBoardPositionAsync(BoardPosition.Treasurer, other, Now);
-        await Seats().ReassignAsync(other, to, Guid.NewGuid(), Now, Xunit.TestContext.Current.CancellationToken);
+        await Seats().ReassignAsync(other, to, Guid.NewGuid(), Now, CancellationToken.None);
 
         (await _repo.GetBoardPositionsAsync()).Select(p => (p.Position, p.UserId))
             .Should().BeEquivalentTo([(BoardPosition.Secretary, to)]);
@@ -120,7 +118,7 @@ public sealed class GovernanceBoardSeatsTests
         _write.AssignRoleAsync(userId, RoleNames.Board, Arg.Any<Guid>(), null, Arg.Any<CancellationToken>())
             .Returns(new SystemRoleResult(false, "UserUnavailable"));
 
-        var result = await Seats().AddAsync(userId, Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await Seats().AddAsync(userId, Guid.NewGuid());
 
         result.ErrorKey.Should().Be(GovernanceBoardSeats.InactiveAccount);
         _groupSync.ReceivedCalls().Should().BeEmpty();
@@ -136,7 +134,7 @@ public sealed class GovernanceBoardSeatsTests
     }
 
     private static SystemRoleSummarySnapshot Row(Guid userId, string role, Instant? validTo = null) =>
-        new(Guid.NewGuid(), userId, null, "Member", role, Now - Duration.FromDays(30), validTo, null, Guid.NewGuid(), null);
+        new(Guid.NewGuid(), userId, null, role, Now - Duration.FromDays(30), validTo, null, Guid.NewGuid());
 
     [HumansFact]
     public async Task End_ends_only_the_active_Board_seat()
@@ -177,8 +175,9 @@ public sealed class GovernanceBoardSeatsTests
         authorization.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), RoleNames.Board, PolicyNames.SystemRoleManage)
             .Returns(AuthorizationResult.Failed());
         var controller = new GovernanceController(users, Substitute.For<IGovernanceIndexService>(), Seats(),
-            new GovernanceBodyLinksService(_repo, Substitute.For<Humans.Teams.Contracts.ITeamService>(), Substitute.For<ITeamResourceService>(),
+            new GovernanceBodyLinksService(_repo, Substitute.For<ITeamResourceService>(),
                 _audit, new GovernanceBodySync(_repo, _groupSync, Substitute.For<IGoogleSyncWrite>()), new FakeClock(Now)),
+            Substitute.For<IAssemblyVoteService>(),
             authorization,
             Substitute.For<IStringLocalizer<GovernanceResource>>().AddFormatting())
         {

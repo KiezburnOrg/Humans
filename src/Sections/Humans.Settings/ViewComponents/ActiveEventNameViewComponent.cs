@@ -14,7 +14,7 @@ internal sealed class ActiveEventNameViewComponent(SectionSwitches activeEvent) 
         if (User.Identity?.IsAuthenticated != true)
             return Content(string.Empty);
 
-        var name = await activeEvent.GetActiveEventNameAsync(HttpContext.RequestAborted);
+        var name = await activeEvent.GetActiveEventNameAsync();
 
         // Named view: a lone string argument would be taken as the view name.
         return string.IsNullOrWhiteSpace(name) ? Content(string.Empty) : View("Default", name);

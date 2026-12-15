@@ -37,10 +37,10 @@ public sealed class TasksAccessTests
 
     private static TasksAccess Access(Who who) => who switch
     {
-        Who.Manager => new TasksAccess(Me, SeesAll: false, new HashSet<Guid> { Production }),
-        Who.ManagerOfOtherTeam => new TasksAccess(Me, SeesAll: false, new HashSet<Guid> { Art }),
-        Who.SeesAll => new TasksAccess(Me, SeesAll: true, new HashSet<Guid>()),
-        _ => new TasksAccess(Me, SeesAll: false, new HashSet<Guid>()),
+        Who.Manager => new TasksAccess(Me, SeesAll: false, new HashSet<Guid> { Production }, IsActive: true),
+        Who.ManagerOfOtherTeam => new TasksAccess(Me, SeesAll: false, new HashSet<Guid> { Art }, IsActive: true),
+        Who.SeesAll => new TasksAccess(Me, SeesAll: true, new HashSet<Guid>(), IsActive: true),
+        _ => new TasksAccess(Me, SeesAll: false, new HashSet<Guid>(), IsActive: true),
     };
 
     private static TaskInfo Task(Who who, bool hidden = false, bool teamHidden = false) => new(
@@ -52,7 +52,7 @@ public sealed class TasksAccessTests
             Who.RequestedOnly => [new TaskAssignmentInfo(Me, IsConfirmed: false, Instant.MinValue)],
             _ => [],
         },
-        [], Instant.MinValue, Instant.MinValue);
+        []);
 
     [HumansTheory]
     [InlineData(Who.Human, false, false, true)]
@@ -89,16 +89,6 @@ public sealed class TasksAccessTests
     [InlineData(Who.Manager, true)]
     public void Manages_OnlyHoldersOfTheTeamsPermission(Who who, bool expected) =>
         Access(who).Manages(Task(who)).Should().Be(expected);
-
-    [HumansFact]
-    public void CanMove_NeedsTheManagePermissionOnBothTeams()
-    {
-        var task = Task(Who.Manager);
-
-        new TasksAccess(Me, false, new HashSet<Guid> { Production, Art }).CanMove(task, Art).Should().BeTrue();
-        new TasksAccess(Me, false, new HashSet<Guid> { Production }).CanMove(task, Art).Should().BeFalse();
-        new TasksAccess(Me, false, new HashSet<Guid> { Art }).CanMove(task, Art).Should().BeFalse();
-    }
 
     [HumansFact]
     public void Manages_IgnoresOtherOwnerKinds()
@@ -149,6 +139,10 @@ public sealed class TasksAccessTests
         Access(Who.Human).CanClaim(full).Should().BeFalse();
         Access(Who.Human).CanClaim(onlyRequested).Should().BeTrue();
     }
+
+    [HumansFact]
+    public void CanClaim_InactiveAccount_IsFalse() =>
+        (Access(Who.Human) with { IsActive = false }).CanClaim(Task(Who.Human)).Should().BeFalse();
 
     [HumansTheory]
     [InlineData(Who.Human, false)]

@@ -7,6 +7,7 @@
   src/Sections/Humans.Holded/Services/HoldedTransport.cs
   src/Sections/Humans.Holded/Services/HoldedJson.cs
   src/Sections/Humans.Holded/Services/HoldedCallLog.cs
+  src/Humans.Base/Http/ApiClientBase.cs
 -->
 
 # Holded — Connector Invariants
@@ -49,7 +50,8 @@ section** it belongs to (ledger mirror, sync, `/Holded` admin screen) has its ow
 - Contact creation accepts no custom user id: Holded v2 cannot write it. Finance keeps the user-to-contact binding locally.
 - Purchase detail reads parse only approval time, notes and payment details. Identity, document number, totals, balances and tags come from the list mirror where needed; unused detail metadata cannot fail approval, note sync or payment-reference reads. Other connector reads omit unused sales status, bank origin, per-line purchase amounts and secondary usage metadata.
 - Every HTTP send goes through `HoldedTransport`, which owns Bearer authorization, retry, the
-  cursor page walk, the call-meter record and the timed-operation log. The metered endpoint name is
+  call-meter record and the timed-operation log. It derives from Base's `ApiClientBase`, which
+  supplies lazy base-address setup, send-failure classification and the cursor page walk. The metered endpoint name is
   the operation's method name.
 - An error message never carries an IBAN: 4xx bodies and the preview of a page without `items`
   are masked (JSON strings decoded first, plain text through the same IBAN formatter) before
@@ -86,6 +88,9 @@ section** it belongs to (ledger mirror, sync, `/Holded` admin screen) has its ow
   as `Checked`, false when absent. `doc_description` and `tags` are not read.
 - `ledger-entries` dates arrive as `DD/MM/YYYY` (parsed via `HoldedLedgerDatePattern` in
   `DateFormattingExtensions`); purchases/contacts dates are ISO. Decimals arrive as strings.
+- A purchase document's `approved_at` is ISO with or without a UTC offset: with one it is that
+  instant; without one it is Europe/Madrid local time. Null or empty reads as not approved; any
+  other unparsable value fails the read with `HoldedPermanentException`.
 - The live `ledger-entries` API's `end_date` is **exclusive** — an entry dated `end_date` itself
   is never returned. `ListLedgerEntriesAsync` requests `end_date = to + 1 day` so its own `to`
   parameter stays inclusive for callers; without this, same-day entries never reach the ledger
@@ -103,9 +108,13 @@ section** it belongs to (ledger mirror, sync, `/Holded` admin screen) has its ow
   7.5% is `s_iva_75`.
 - Post-issuance corrections are a *factura rectificativa* in Holded, never a mutation of the
   issued document — the same reason there is no doc-update endpoint below.
-- Contacts are **create-only**: `CreateContactAsync` POSTs and never PUTs. v2's contact PUT is a
-  full replacement (every omitted field, `supplier_record` included, resets), so a partial update
-  mints the contact a second creditor account ([`holded-contact-put-is-full-replacement`](../../../../memory/code/holded-contact-put-is-full-replacement.md)).
+- `CreateContactAsync` POSTs and never PUTs. v2's contact PUT is a full replacement (every omitted
+  field, `supplier_record` included, resets), so a partial update mints the contact a second creditor
+  account ([`holded-contact-put-is-full-replacement`](../../../../memory/code/holded-contact-put-is-full-replacement.md)).
+  The one PUT is `UpdateContactIdentityAsync`'s read-merge-write: `GET /api/v2/contacts/{id}`, refuse
+  (nothing written) when the body is not a JSON object or its `supplier_record.num` is not the caller's
+  expected account, set `name` / `iban`, and `PUT` the object back with every other field verbatim,
+  unknown ones included.
 - There is **no tag/doc-update endpoint in v2**; recategorizing a pushed doc is done inside
   Holded (reclassify the line) and the ledger mirror picks the correction up.
 - The deletes are `DELETE /api/v2/purchases/{id}` and `DELETE /api/v2/contacts/{id}`. A 404

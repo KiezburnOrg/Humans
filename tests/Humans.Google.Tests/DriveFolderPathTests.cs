@@ -26,7 +26,7 @@ public sealed class DriveFolderPathTests
     }
 
     [HumansFact]
-    public async Task ResolveAsync_DriveRootWhoseNameLookupFails_IsUnresolvedNotThePlaceholder()
+    public async Task ResolveAsync_RootNameLookupFails_IsUnresolved()
     {
         StubFile(DriveId, "Drive", parents: null, driveId: DriveId);
         _drive.GetSharedDriveAsync(DriveId, Arg.Any<CancellationToken>())
@@ -36,7 +36,7 @@ public sealed class DriveFolderPathTests
     }
 
     [HumansFact]
-    public async Task ResolveAsync_FolderUnderDriveWhoseNameLookupFails_IsUnresolvedNotPrefixedWithThePlaceholder()
+    public async Task ResolveAsync_ParentDriveLookupFails_IsUnresolved()
     {
         StubFile("child", "Finance", parents: [DriveId], driveId: DriveId);
         StubFile(DriveId, "Drive", parents: null, driveId: DriveId);
@@ -47,7 +47,7 @@ public sealed class DriveFolderPathTests
     }
 
     [HumansFact]
-    public async Task ResolveAsync_DriveRootThatOmitsItsOwnDriveId_AsTarget_IsStillNamedByTheDrive()
+    public async Task ResolveAsync_RootWithoutDriveId_IsNamedByDrive()
     {
         StubFile(DriveId, "Drive", parents: null, driveId: null);
         StubDriveName("Nobodies");
@@ -56,7 +56,7 @@ public sealed class DriveFolderPathTests
     }
 
     [HumansFact]
-    public async Task ResolveAsync_DriveRootThatOmitsItsOwnDriveId_UnderAFolder_IsRecognisedFromTheChild()
+    public async Task ResolveAsync_RootWithoutDriveIdAbove_IsRecognised()
     {
         StubFile("child", "Finance", parents: [DriveId], driveId: DriveId);
         StubFile(DriveId, "Drive", parents: null, driveId: null);
@@ -66,7 +66,7 @@ public sealed class DriveFolderPathTests
     }
 
     [HumansFact]
-    public async Task ResolveAsync_ParentlessFolderThatIsNoDrive_KeepsItsOwnName()
+    public async Task ResolveAsync_ParentlessFolder_KeepsOwnName()
     {
         StubFile("orphan", "Lonely", parents: null, driveId: null);
         _drive.GetSharedDriveAsync("orphan", Arg.Any<CancellationToken>())
@@ -88,11 +88,11 @@ public sealed class DriveFolderPathTests
     }
 
     private Task<string?> ResolveAsync(string fileId) =>
-        DriveFolderPath.ResolveAsync(_drive, fileId, NullLogger.Instance, TestContext.Current.CancellationToken);
+        DriveFolderPath.ResolveAsync(_drive, fileId, NullLogger.Instance, CancellationToken.None);
 
     private void StubFile(string id, string name, string[]? parents, string? driveId) =>
         _drive.GetFileAsync(id, Arg.Any<CancellationToken>())
-            .Returns(new DriveFileMetadataResult(new DriveFileMetadata(id, name, parents, driveId, null), null));
+            .Returns(new DriveFileMetadataResult(new DriveFileMetadata(name, parents, driveId, null), null));
 
     private void StubDriveName(string name) =>
         _drive.GetSharedDriveAsync(DriveId, Arg.Any<CancellationToken>())

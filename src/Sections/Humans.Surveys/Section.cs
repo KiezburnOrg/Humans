@@ -1,30 +1,32 @@
+using System.Globalization;
 using Humans.Base.Authorization;
 using Humans.Base.Constants;
 using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
 using Humans.Base.Models.Tables;
 using Humans.Email.Contracts;
-using Humans.Teams.Contracts;
-using Humans.Governance.Contracts;
-using Humans.Tickets.Contracts;
-using Humans.Shifts.Contracts;
 using Humans.Gdpr.Contracts;
+using Humans.Permissions.Contracts;
 using Humans.Surveys.Authorization;
 using Humans.Surveys.Contracts;
 using Humans.Surveys.Data;
 using Humans.Surveys.Jobs;
 using Humans.Surveys.Services;
+using Humans.Surveys.Services.WordingCheck;
 using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Microsoft.Extensions.Localization;
+using Humans.Audit.Contracts;
+using Humans.Surveys.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Surveys;
 
-public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectionPolicies, ISectionJobs
+public sealed class Section : SectionBase, ISectionRoles, ISectionAdminNav, ISectionPolicies, ISectionJobs,
+    ISectionThingsToDo, ISectionPermissions
 {
     IReadOnlyList<RoleDefinition> ISectionRoles.Roles { get; } =
     [
@@ -33,7 +35,17 @@ public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectio
             "fa-solid fa-square-poll-vertical"),
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    IReadOnlyList<Permission> ISectionPermissions.Permissions { get; } =
+    [
+        new(SurveysPermissions.Run, "Surveys_Permission_Run_Title", "Surveys_Permission_Run_Blurb",
+            [SurveysPermissions.WorkgroupKind], TopLevelOnly: false, AdminRoles: [SurveysRoles.SurveysAdmin],
+            typeof(SurveysResource)),
+        new(SurveysPermissions.Results, "Surveys_Permission_Results_Title", "Surveys_Permission_Results_Blurb",
+            [SurveysPermissions.WorkgroupKind], TopLevelOnly: false, AdminRoles: [SurveysRoles.SurveysAdmin],
+            typeof(SurveysResource)),
+    ];
+
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, SurveysAuditActions>();
 
@@ -49,10 +61,8 @@ public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectio
         services.AddSingleton<ISurveyRepository, SurveyRepository>();   // IDbContextFactory ⇒ Singleton-safe
         services.AddScoped<SurveyService>();
         services.AddScoped<ISurveyService>(sp => sp.GetRequiredService<SurveyService>());
-        services.AddScoped(sp => new SurveyAudience(
-            sp.GetRequiredService<ITeamService>(), sp.GetRequiredService<IUserService>(),
-            sp.GetRequiredService<IGovernanceService>(), sp.GetRequiredService<ITicketService>(),
-            sp.GetRequiredService<IShiftView>(), sp.GetRequiredService<ILogger<SurveyService>>()));
+        services.AddScoped<SurveyAudience>();
+        services.AddScoped<ISurveyWordingCheck, SurveyWordingCheck>();
         services.AddScoped<SurveyInvitationDelivery>();
         services.AddScoped<ISurveyInvitations>(sp => sp.GetRequiredService<SurveyInvitationDelivery>());
         services.AddScoped<ISurveyResponses, SurveyResponseService>();
@@ -69,7 +79,8 @@ public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectio
         services.AddScoped<SurveysEmails>();
         services.AddScoped<IEmailPreviewContributor, SurveysEmailPreviews>();
 
-        services.AddSingleton<IAuthorizationHandler, SurveyAuthorizationHandler>();
+        services.AddScoped<SurveysCaller>();
+        services.AddScoped<IAuthorizationHandler, SurveyAuthorizationHandler>();
     }
 
     void ISectionPolicies.AddPolicies(AuthorizationOptions options)
@@ -82,19 +93,48 @@ public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectio
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Surveys", [
+        AdminGroup([
             // App access, not Board: authoring is self-service and the index is scoped to what the viewer authored,
             // so a Board gate would leave authors with a page they may use and no way to reach it.
-            new("Surveys", "SurveyAdmin", "Index", null, null, "fa-solid fa-square-poll-vertical", PolicyNames.AppAccess),
-            new("Approvals", "SurveyAdmin", "Queue", null, null, "fa-solid fa-square-poll-vertical", SurveysPolicies.Read,
-                PillCount: PillCounts.PendingApprovalQueueAsync)
+            AdminLink<SurveyAdminController>("Surveys", nameof(SurveyAdminController.Index), "fa-solid fa-square-poll-vertical", PolicyNames.AppAccess),
+            AdminLink<SurveyAdminController>("Approvals", nameof(SurveyAdminController.Queue), "fa-solid fa-square-poll-vertical", SurveysPolicies.Read,
+                pillCount: PillCounts.PendingApprovalQueueAsync)
         ])
     ];
 
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            "surveys-reminder", typeof(SendSurveyReminderJob), "0 9 * * *");
+            "surveys-reminder", typeof(SendSurveyReminderJob), "0 9 * * *",
+            "Sends the one 7-day reminder to survey invitees who haven't finished.");
+    }
+
+    async ValueTask<IEnumerable<ThingsToDoEntry>> ISectionThingsToDo.EntriesAsync(
+        IServiceProvider services, CancellationToken ct)
+    {
+        if (services.GetRequiredService<ICurrentUserContext>().UserId is not { } userId)
+        {
+            return [];
+        }
+
+        var surveys = await services.GetRequiredService<ISurveyService>()
+            .GetUnansweredAsync(userId, CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, ct);
+        var localizer = services.GetRequiredService<IStringLocalizer<SurveysResource>>();
+
+        return surveys
+            .Select(s => new ThingsToDoEntry(
+                $"survey-{s.SurveyId}",
+                localizer["Surveys_Todo_Title"].Value,
+                "fa-solid fa-square-poll-vertical",
+                RawHref: s.Link.InvitationToken is { } token
+                    ? $"/Survey/Answer?t={Uri.EscapeDataString(token)}"
+                    : $"/Survey/{Uri.EscapeDataString(s.Link.PublicSlug!)}",
+                Weight: 30)
+            {
+                Description = localizer["Surveys_Todo_Pending", s.Title].Value,
+                ActionText = localizer["Surveys_Todo_Action"].Value,
+            })
+            .ToList();
     }
 }
 

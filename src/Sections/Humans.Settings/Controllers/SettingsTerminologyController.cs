@@ -23,9 +23,6 @@ internal sealed class SettingsTerminologyController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Save(string culture, CancellationToken ct = default)
     {
-        var actor = await GetCurrentUserInfoAsync(ct);
-        if (actor is null) return Challenge();
-
         // Read as posted, not model-bound: the rows are parallel fields and must stay aligned when one is empty.
         var form = Request.Form;
         var result = await editor.SaveAsync(
@@ -34,42 +31,28 @@ internal sealed class SettingsTerminologyController(
             Rows(form["keyName"], form["keyText"]),
             [.. form["namedTerm"].Zip(form["namedForm"], form["namedText"])
                 .Select(field => new TerminologyNamedInput(field.First, field.Second, field.Third))],
-            actor.Id, ct);
+            ct);
 
         return BackToTab(culture, result, "Terminology saved.");
     }
 
     [HttpPost("{culture}/Reset")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Reset(string culture, CancellationToken ct = default)
-    {
-        var actor = await GetCurrentUserInfoAsync(ct);
-        if (actor is null) return Challenge();
-
-        return BackToTab(culture, await editor.ResetAsync(culture, actor.Id, ct), "Edits removed.");
-    }
+    public async Task<IActionResult> Reset(string culture, CancellationToken ct = default) =>
+        BackToTab(culture, await editor.ResetAsync(culture, ct), "Edits removed.");
 
     [HttpPost("Addresses")]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> SaveAddresses(CancellationToken ct = default)
     {
-        var actor = await GetCurrentUserInfoAsync(ct);
-        if (actor is null) return Challenge();
-
         var form = Request.Form;
-        return BackToTab(
-            "", await editor.SavePathsAsync(Rows(form["pathFrom"], form["pathTo"]), actor.Id, ct), "Addresses saved.");
+        return BackToTab("", await editor.SavePathsAsync(Rows(form["pathFrom"], form["pathTo"]), ct), "Addresses saved.");
     }
 
     [HttpPost("Addresses/Reset")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> ResetAddresses(CancellationToken ct = default)
-    {
-        var actor = await GetCurrentUserInfoAsync(ct);
-        if (actor is null) return Challenge();
-
-        return BackToTab("", await editor.ResetPathsAsync(actor.Id, ct), "Address edits removed.");
-    }
+    public async Task<IActionResult> ResetAddresses(CancellationToken ct = default) =>
+        BackToTab("", await editor.ResetPathsAsync(ct), "Address edits removed.");
 
     private IActionResult BackToTab(string culture, EventSettingsSaveResult result, string success)
     {

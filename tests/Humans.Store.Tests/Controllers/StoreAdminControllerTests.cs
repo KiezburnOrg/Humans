@@ -6,7 +6,6 @@ using System.Security.Claims;
 using Humans.Base.Constants;
 using Humans.Store.Controllers;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -22,7 +21,7 @@ public sealed class StoreAdminControllerTests
     [InlineData(FinanceRoles.FinanceAdmin, true)]
     [InlineData(RoleNames.Admin, true)]
     [InlineData(StoreRoles.StoreAdmin + "x", false)]
-    public async Task Admin_controller_reads_for_store_admin_roles_and_Board(string? role, bool allowed)
+    public async Task AdminReads_StoreAdminRolesOrBoard_AreAllowed(string? role, bool allowed)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -42,13 +41,4 @@ public sealed class StoreAdminControllerTests
         result.Succeeded.Should().Be(allowed);
     }
 
-    [HumansFact]
-    public void RepairOrderYears_requires_post_and_antiforgery()
-    {
-        var method = typeof(StoreAdminController).GetMethod(nameof(StoreAdminController.RepairOrderYears));
-
-        method.Should().NotBeNull();
-        method.GetCustomAttributes(typeof(HttpPostAttribute), inherit: false).Should().ContainSingle();
-        method.GetCustomAttributes(typeof(ValidateAntiForgeryTokenAttribute), inherit: false).Should().ContainSingle();
-    }
 }

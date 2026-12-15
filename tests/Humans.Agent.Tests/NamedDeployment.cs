@@ -36,6 +36,8 @@ internal sealed class ActiveEventSettings(string? eventName) : ISettingsService
     public Task<string> GetTimeZoneIdAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult("Europe/Berlin");
 
+    public Task<int> GetRetentionDaysAsync(CancellationToken cancellationToken = default) => Task.FromResult(365);
+
     public Task<EventSettingsInfo?> GetEventSettingsByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
         Task.FromResult<EventSettingsInfo?>(null);
 

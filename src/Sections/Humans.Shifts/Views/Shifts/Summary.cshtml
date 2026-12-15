@@ -2,22 +2,24 @@
 
 @{
     ViewData["Title"] = Html.Terms("Shift summary by camp");
+    var summary = Model.Summary;
 
     string Hours(double h) => h.ToString("0.#", System.Globalization.CultureInfo.CurrentCulture);
-    var noCamp = Html.Terms("(no camp)");
+    var freeCamping = SharedLocalizer["Settings_TabFreeCamping"].Value;
+    const string noVisibleCamping = "—";
 }
 
 <div class="container-fluid py-3">
     <page-header title="@Html.Terms("Shift summary by camp")">
         <page-header-subtitle>
-            @if (Model.Scope == ShiftSummaryScope.Team)
+            @if (summary.Scope == ShiftSummaryScope.Team)
             {
-                <a asp-action="Summary">All teams</a><text> › </text><span>@Model.TeamName</span>
+                <a asp-action="Summary">All teams</a><text> › </text><span>@summary.TeamName</span>
             }
-            else if (Model.Scope == ShiftSummaryScope.Rota)
+            else if (summary.Scope == ShiftSummaryScope.Rota)
             {
                 <a asp-action="Summary">All teams</a><text> › </text>
-                <a asp-action="SummaryTeam" asp-route-teamSlug="@Model.TeamSlug">@Model.TeamName</a><text> › </text><span>@Model.RotaName</span>
+                <a asp-action="SummaryTeam" asp-route-teamSlug="@summary.TeamSlug">@summary.TeamName</a><text> › </text><span>@summary.RotaName</span>
             }
             else
             {
@@ -31,23 +33,27 @@
     <div class="row g-4">
         <div class="col-xl-6">
             <h2 class="h5">By human</h2>
-            @if (Model.Humans.Count == 0)
+            @if (summary.Humans.Count == 0)
             {
                 <div class="alert alert-light border">No confirmed signups yet.</div>
             }
             else
             {
                 Func<ShiftSummaryHumanRow, IHtmlContent> campCell = @<text>
-                    @if (item.CampId is null)
+                    @if (item.IsFreeCamping)
                     {
-                        <span class="text-muted">@noCamp</span>
+                        @freeCamping
+                    }
+                    else if (item.CampId is null)
+                    {
+                        <span class="text-muted">@noVisibleCamping</span>
                     }
                     else
                     {
                         @item.CampName
                     }
                 </text>;
-                var humanTable = TableModel.For(Model.Humans)
+                var humanTable = TableModel.For(summary.Humans)
                     .Human("Human", r => r.UserId)
                     .Template(Html.Terms("Camp"), campCell)
                     .Column("Hours", r => Hours(r.Hours), c => c.End())
@@ -60,23 +66,23 @@
         <div class="col-xl-6">
             <h2 class="h5">@Html.Terms("By camp")</h2>
             @{
-                var campTable = TableModel.For(Model.Camps)
-                    .Column(Html.Terms("Camp"), r => r.CampName ?? noCamp)
+                var campTable = TableModel.For(summary.Camps)
+                    .Column(Html.Terms("Camp"), r => r.IsFreeCamping ? freeCamping : r.CampName ?? noVisibleCamping)
                     .Column("People", r => r.People, c => c.Number().End())
                     .Column("Hours", r => Hours(r.Hours), c => c.End())
                     .Column("Count", r => r.Count, c => c.Number().End())
-                    .RowCss(r => r.CampId is null ? "text-muted" : null)
+                    .RowCss(r => r.CampId is null && !r.IsFreeCamping ? "text-muted" : null)
                     .Build();
             }
             <partial name="_Table" model="campTable" />
         </div>
     </div>
 
-    @if (Model.TeamLinks.Count > 0)
+    @if (summary.TeamLinks.Count > 0)
     {
         <h2 class="h5 mt-4">Teams</h2>
         <div class="d-flex flex-wrap gap-2">
-            @foreach (var t in Model.TeamLinks)
+            @foreach (var t in summary.TeamLinks)
             {
                 <a class="btn btn-sm btn-outline-secondary"
                    asp-action="SummaryTeam" asp-route-teamSlug="@t.Slug">@t.Name</a>
@@ -84,14 +90,14 @@
         </div>
     }
 
-    @if (Model.RotaLinks.Count > 0)
+    @if (summary.RotaLinks.Count > 0)
     {
         <h2 class="h5 mt-4">@Html.Terms("Rotas")</h2>
         <div class="d-flex flex-wrap gap-2">
-            @foreach (var r in Model.RotaLinks)
+            @foreach (var r in summary.RotaLinks)
             {
                 <a class="btn btn-sm btn-outline-secondary"
-                   asp-action="SummaryRota" asp-route-teamSlug="@Model.TeamSlug" asp-route-rotaGuid="@r.RotaId">@r.Name</a>
+                   asp-action="SummaryRota" asp-route-teamSlug="@summary.TeamSlug" asp-route-rotaGuid="@r.RotaId">@r.Name</a>
             }
         </div>
     }

@@ -1,8 +1,6 @@
 using Humans.Camps.Contracts;
-using System.Linq.Expressions;
 using System.Security.Claims;
 using AwesomeAssertions;
-using Hangfire;
 using Humans.Base.Authorization;
 using Humans.Base.Interfaces;
 using Humans.Web.Extensions;
@@ -30,13 +28,13 @@ public class SectionSeamTests
         new(label, "Some", "Action", null, null, "icon", null, Weight: weight);
 
     [HumansFact]
-    public void Contributing_Nothing_Composes_Nothing()
+    public void Compose_NoContributions_ComposesNothing()
     {
         AdminNavComposition.Compose([]).Should().BeEmpty();
     }
 
     [HumansFact]
-    public void Contribution_Merges_Into_An_Existing_Group_By_Label()
+    public void Compose_SameLabel_MergesIntoGroup()
     {
         var composed = AdminNavComposition.Compose(
         [
@@ -49,7 +47,7 @@ public class SectionSeamTests
     }
 
     [HumansFact]
-    public void Groups_Order_Alphabetically_Ignoring_Case()
+    public void Compose_Groups_OrderAlphabetically()
     {
         var composed = AdminNavComposition.Compose(
         [
@@ -62,7 +60,7 @@ public class SectionSeamTests
 
     /// <summary>The sort is stable, so a group's item order survives another section merging into it.</summary>
     [HumansFact]
-    public void Weight_Places_A_Contribution_Around_The_Existing_Items()
+    public void Compose_Weight_PlacesAroundExisting()
     {
         var composed = AdminNavComposition.Compose(
         [
@@ -85,7 +83,7 @@ public class SectionSeamTests
     ]);
 
     [HumansFact]
-    public void Locate_Exact_Route_Is_The_Page_Itself()
+    public void Locate_ExactRoute_ReturnsPage()
     {
         var location = AdminNavComposition.Locate(LocateTree, "campadmin", "roles", parent: null);
 
@@ -95,7 +93,7 @@ public class SectionSeamTests
     }
 
     [HumansFact]
-    public void Locate_Subpage_Falls_Under_The_First_Item_On_Its_Controller()
+    public void Locate_Subpage_UsesFirstControllerItem()
     {
         var location = AdminNavComposition.Locate(LocateTree, "CampAdmin", "Detail", parent: null);
 
@@ -104,7 +102,7 @@ public class SectionSeamTests
     }
 
     [HumansFact]
-    public void Locate_Subpage_Honours_The_Parent_It_Names()
+    public void Locate_Subpage_HonoursNamedParent()
     {
         AdminNavComposition.Locate(LocateTree, "CampAdmin", "RoleForm", parent: "Roles")!
             .Item.Label.Should().Be("Roles");
@@ -114,7 +112,7 @@ public class SectionSeamTests
 
     /// <summary>One page per ticketing platform key: each sidebar row owns the page for its own key.</summary>
     [HumansFact]
-    public void Locate_Items_Sharing_An_Action_Are_Told_Apart_By_Route_Values()
+    public void Locate_SharedAction_UsesRouteValues()
     {
         var tree = AdminNavComposition.Compose(
         [
@@ -133,7 +131,7 @@ public class SectionSeamTests
     }
 
     [HumansFact]
-    public void Locate_Off_Nav_Controller_Is_Nowhere()
+    public void Locate_OffNavController_ReturnsNull()
     {
         AdminNavComposition.Locate(LocateTree, "Admin", "Index", parent: null).Should().BeNull();
     }
@@ -145,7 +143,7 @@ public class SectionSeamTests
     private static AuthorizeAttribute Policy(string policy) => new() { Policy = policy };
 
     [HumansFact]
-    public void A_Page_Gated_By_An_Admin_Policy_On_A_Nav_Controller_Or_The_Dashboard_Gets_The_Shell()
+    public void Layout_AdminGatedNavPage_GetsAdminShell()
     {
         IsAdminPage("CampAdmin", "Roles", Policy(CampsPolicies.Manage)).Should().BeTrue();
         IsAdminPage("CampAdmin", "Detail", Policy(PolicyNames.AppAccess), Policy(CampsPolicies.Manage)).Should().BeTrue();
@@ -154,7 +152,7 @@ public class SectionSeamTests
 
     /// <summary>A page members share keeps the member layout, even on a controller in the admin nav.</summary>
     [HumansFact]
-    public void Shared_Anonymous_And_Off_Nav_Pages_Get_The_Member_Layout()
+    public void Layout_SharedOrOffNavPage_GetsMemberLayout()
     {
         IsAdminPage("CampAdmin", "MemberFacingPage", Policy(PolicyNames.AppAccess)).Should().BeFalse();
         IsAdminPage("CampAdmin", "MemberFacingPage", new AuthorizeAttribute()).Should().BeFalse();
@@ -167,7 +165,7 @@ public class SectionSeamTests
     /// <c>Activator.CreateInstance(Type)</c> reaches <c>internal sealed</c> contributions.
     /// </summary>
     [HumansFact]
-    public void Internal_Section_Contributions_Are_Reflection_Constructible()
+    public void Activate_InternalContributions_AreConstructible()
     {
         var navs = SectionDiscoveryExtensions.DiscoverImplementations<ISectionAdminNav>();
 
@@ -177,62 +175,13 @@ public class SectionSeamTests
             "contributions stay off the section's public surface unless they ride on the Section entry point");
     }
 
-    private interface IReportingJob
-    {
-        Task<string> ExecuteAsync(CancellationToken cancellationToken);
-    }
-
-    private sealed class PlainJob : IRecurringJob
-    {
-        public Task ExecuteAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-    }
-
-    [HumansFact]
-    public void Job_Call_Is_Built_For_A_Concrete_Job()
-    {
-        var execute = typeof(PlainJob).GetMethod(nameof(IRecurringJob.ExecuteAsync), [typeof(CancellationToken)])!;
-
-        Expression<Func<PlainJob, Task>> call = RecurringJobExtensions.BuildCall<PlainJob>(execute);
-
-        call.Body.Should().BeAssignableTo<MethodCallExpression>()
-            .Which.Method.Name.Should().Be(nameof(IRecurringJob.ExecuteAsync));
-    }
-
-    /// <summary>ExecuteAsync returns a report, so the built lambda must still type as <c>Func&lt;T, Task&gt;</c>.</summary>
-    [HumansFact]
-    public void Job_Call_Is_Built_For_An_Interface_Returning_A_Report()
-    {
-        var execute = typeof(IReportingJob).GetMethod(nameof(IReportingJob.ExecuteAsync), [typeof(CancellationToken)])!;
-
-        Expression<Func<IReportingJob, Task>> call = RecurringJobExtensions.BuildCall<IReportingJob>(execute);
-
-        call.ReturnType.Should().Be(typeof(Task));
-    }
-
-    private sealed class NotAJob;
-
-    /// <summary>
-    /// The roll-call is built outside the per-job try/catch, so a type with no ExecuteAsync must not throw there: it
-    /// would stop the app booting.
-    /// </summary>
-    [HumansFact]
-    public void Malformed_Job_Descriptor_Fails_At_Schedule_Time_Not_While_Listing()
-    {
-        var listing = () => RecurringJobExtensions.ToScheduledJob(
-            new RecurringJobDescriptor("bad-job", typeof(NotAJob), "* * * * *"));
-
-        listing.Should().NotThrow();
-        listing().Invoking(job => job.Schedule(Substitute.For<IRecurringJobManager>()))
-            .Should().Throw<InvalidOperationException>();
-    }
-
     private sealed class MemberNav(params MemberNavItem[] items) : ISectionNav
     {
         public IEnumerable<MemberNavItem> Items() => items;
     }
 
     [HumansFact]
-    public async Task Dropdown_Children_Are_Gated_Like_Top_Level_Items()
+    public async Task Compose_DropdownChildren_AreGated()
     {
         var model = await ComposeNavAsync(new MemberNavItem("Parent", Children:
         [
@@ -249,7 +198,7 @@ public class SectionSeamTests
     /// neither has a tie-break.
     /// </summary>
     [HumansFact]
-    public async Task Top_Level_Items_Order_By_Weight_And_Keep_Declared_Order()
+    public async Task Compose_TopLevelItems_OrderByWeight()
     {
         var model = await ComposeNavAsync(
             new MemberNavItem("zulu"),
@@ -260,7 +209,7 @@ public class SectionSeamTests
     }
 
     [HumansFact]
-    public async Task Dropdown_Children_Order_By_Weight()
+    public async Task Compose_DropdownChildren_OrderByWeight()
     {
         var model = await ComposeNavAsync(new MemberNavItem("Parent", Children:
         [
@@ -275,7 +224,7 @@ public class SectionSeamTests
     }
 
     [HumansFact]
-    public async Task Dropdown_With_No_Visible_Children_Is_Dropped()
+    public async Task Compose_DropdownWithoutVisibleChildren_IsDropped()
     {
         var model = await ComposeNavAsync(new MemberNavItem("Parent", Children:
             [new MemberNavItem("Denied", Policy: "denied")]));
@@ -312,7 +261,7 @@ public class SectionSeamTests
     /// discovery at startup: <c>Activator.CreateInstance(Type)</c> finds only public constructors.
     /// </summary>
     [HumansFact]
-    public void Internal_Contribution_With_An_Implicit_Constructor_Activates()
+    public void Activate_ImplicitConstructor_Activates()
     {
         typeof(InternalNavContribution).IsPublic.Should().BeFalse();
         typeof(InternalNavContribution).GetConstructor(Type.EmptyTypes)!.IsPublic.Should().BeTrue();

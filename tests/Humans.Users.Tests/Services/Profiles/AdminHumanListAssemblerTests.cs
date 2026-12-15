@@ -1,4 +1,7 @@
 using AwesomeAssertions;
+using Humans.Base.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Humans.Users.Contracts;
 using NodaTime;
 using Xunit;
@@ -38,6 +41,34 @@ public class AdminHumanListAssemblerTests
         AdminHumanListAssembler.Assemble([u], NoEmails, null, statusFilter: null)
             .Single().State;
 
+    [HumansFact]
+    public async Task Tiles_RejectedProfile_ExcludesItFromActiveHumans()
+    {
+        var users = Substitute.For<IUserService>();
+        var clock = Substitute.For<IClock>();
+        clock.GetCurrentInstant().Returns(Instant.FromUtc(2026, 1, 2, 0, 1));
+        users.GetAllUserInfosAsync(Arg.Any<CancellationToken>()).Returns([
+            Build() with { CreatedAt = Instant.FromUtc(2026, 1, 1, 0, 1) }, Build(UserState.Rejected)]);
+        using var services = new ServiceCollection().AddSingleton(users).AddSingleton(clock).BuildServiceProvider();
+        var tile = ((ISectionAdminTiles)new Section()).Tiles()
+            .Single(t => string.Equals(t.Policy, UsersPolicies.Read, StringComparison.Ordinal));
+
+        var value = await tile.Value!(services, CancellationToken.None);
+
+        value!.Display.Should().Be("1");
+        value.Secondary.Should().Be("1 new account in 24h");
+    }
+
+    [HumansFact]
+    public void Tiles_HumansTools_CarryTheirDestinationPolicies()
+    {
+        var tile = ((ISectionAdminTiles)new Section()).Tiles().Single(t => string.Equals(t.Key, "users.profiles", StringComparison.Ordinal));
+
+        tile.Tools.Select(tool => (tool.Label, tool.Controller, tool.Action, tool.Policy)).Should().Equal(
+            ("Find a human", "UsersAdmin", "AdminList", UsersPolicies.Read),
+            ("Roles", "SystemRoles", "Roles", UsersPolicies.Read));
+    }
+
     [HumansTheory]
     [InlineData(UserState.Bare)]
     [InlineData(UserState.Active)]
@@ -47,7 +78,7 @@ public class AdminHumanListAssemblerTests
     [InlineData(UserState.DeletePending)]
     [InlineData(UserState.Merged)]
     [InlineData(UserState.Deleted)]
-    public void Row_state_comes_from_user_state(UserState state)
+    public void Assemble_Row_TakesStateFromUser(UserState state)
         => StateOf(Build(state)).Should().Be(state);
 
     [HumansTheory]
@@ -61,7 +92,7 @@ public class AdminHumanListAssemblerTests
     [InlineData("deletepending", UserState.DeletePending)]
     [InlineData("merged", UserState.Merged)]
     [InlineData("deleted", UserState.Deleted)]
-    public void Status_filter_matches_user_state(string filter, UserState state)
+    public void Assemble_StatusFilter_MatchesUserState(string filter, UserState state)
     {
         var keep = Build(state);
         var drop = Build(UserState.Active == state ? UserState.Bare : UserState.Active);
@@ -74,7 +105,7 @@ public class AdminHumanListAssemblerTests
     }
 
     [HumansFact]
-    public void Null_filter_returns_all_candidates()
+    public void Assemble_NullFilter_ReturnsAllCandidates()
     {
         var users = new[] { Build(), Build(UserState.Bare), Build(UserState.Rejected) };
 
@@ -84,7 +115,7 @@ public class AdminHumanListAssemblerTests
     }
 
     [HumansFact]
-    public void SearchUserIds_prefilters_before_status()
+    public void Assemble_SearchUserIds_FilterBeforeStatus()
     {
         var keep = Build();
         var drop = Build();

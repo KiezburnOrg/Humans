@@ -7,7 +7,7 @@ public interface IAccountProvisioningService
 {
     /// <summary>
     /// Matches on <c>User.Email</c> and every <c>UserEmail</c> row. A blank <paramref name="displayName"/> falls
-    /// back to the email prefix.
+    /// back to the email prefix. An unmatched address of an erased account creates nothing (null user id).
     /// </summary>
     Task<AccountProvisioningResult> FindOrCreateUserByEmailAsync(
         string email, string? displayName, ContactSource source,
@@ -16,6 +16,7 @@ public interface IAccountProvisioningService
     /// <summary>
     /// Replaces the planned unverified, unlinked email row and provisions its contact account atomically. Refuses
     /// stale plans; a metadata or commit failure keeps the original row. Best-effort success audits follow the commit.
+    /// An erased address keeps the original row and creates nothing (null user id).
     /// </summary>
     Task<AccountProvisioningResult> ReplaceUnverifiedEmailAsync(
         Guid userId, Guid emailId, string email, string? displayName, ContactSource source,
@@ -23,13 +24,15 @@ public interface IAccountProvisioningService
 
     /// <summary>
     /// After Auth has verified the token. A double submit signs in the existing owner; otherwise creates the user,
-    /// its verified email and a stub profile, rolling back the user if the email row fails.
+    /// its verified email and a stub profile, rolling back the user if the email row fails. A new account starts in
+    /// <paramref name="language"/> when it is supported; an existing account keeps its own.
     /// </summary>
     Task<SignInLinkSignupResult> CompleteSignInLinkSignupAsync(
         string email,
         string burnerName,
         string firstName,
         string lastName,
+        string language,
         CancellationToken ct = default);
 
     /// <summary>
@@ -41,9 +44,10 @@ public interface IAccountProvisioningService
         Guid userId, string burnerName, Instant createdAt, Instant? lastSignInAt = null);
 }
 
-public record AccountProvisioningResult(Guid UserId, bool Created);
+/// <summary><paramref name="UserId"/> is null when the address belongs to an erased account and nothing was created.</summary>
+public record AccountProvisioningResult(Guid? UserId, bool Created);
 
-/// <summary><paramref name="UserId"/> is null when <paramref name="Outcome"/> is <see cref="SignInLinkSignupOutcome.Failed"/>.</summary>
+/// <summary><paramref name="UserId"/> is null unless <paramref name="Outcome"/> is <see cref="SignInLinkSignupOutcome.Created"/> or <see cref="SignInLinkSignupOutcome.ExistingUser"/>.</summary>
 public sealed record SignInLinkSignupResult(
     SignInLinkSignupOutcome Outcome,
     Guid? UserId);
@@ -52,5 +56,8 @@ public enum SignInLinkSignupOutcome
 {
     Created,
     ExistingUser,
-    Failed
+    Failed,
+
+    /// <summary>The address belongs to an erased account; nothing was created.</summary>
+    ErasedAddress,
 }

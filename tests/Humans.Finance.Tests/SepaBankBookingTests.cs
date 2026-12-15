@@ -1,6 +1,7 @@
+using System.Globalization;
 using Humans.Base.Caching;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Budget.Contracts;
 using Humans.Expenses.Contracts;
 using Humans.Finance.Contracts;
@@ -58,10 +59,10 @@ public class SepaBankBookingTests
     private Service MakeService() => MakeService(NullLogger<Service>.Instance);
 
     private Service MakeService(ILogger<Service> logger) => new(
-        FixedOrgTimeZone.Madrid, _repo, _budget, _holded, _write, Substitute.For<IExpenseHoldedBookingService>(), _clock, _audit,
+        FixedOrgTimeZone.Madrid, _repo, _budget, _holded, _write, Substitute.For<IExpenseHoldedBookingService>(), _clock, _audit, Substitute.For<IAuditViewerService>(),
         Substitute.For<IUserService>(), Substitute.For<IEmailService>(),
         TestFinanceEmails.Create(), Options.Create(_sepa), _bookingState,
-        Substitute.For<IPaymentDetailsManagement>(), logger);
+        Substitute.For<IPaymentDetailsManagement>(), TestFinanceCaller.Create(new()), logger);
 
     public SepaBankBookingTests()
     {
@@ -91,7 +92,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_TwentyFiveDocs_PaysThemAll_AndStampsTheRow()
+    public async Task Booking_TwentyFiveDocs_PaysThemAll()
     {
         // 25 ids, past the ~20 an earlier bounded column overflowed at: every id must be on the
         // row for the sweep to re-issue the reconcile from.
@@ -99,7 +100,7 @@ public class SepaBankBookingTests
         SeedRows(Row(TransferId, _userId, amount: 250m));
         SeedMovements(Movement(amount: -250m));
         SeedOwed(250m);
-        SeedOpenDocs(Enumerable.Range(1, 25).Select(i => Doc("d" + i, 10m, i)).ToArray());
+        SeedOpenDocs(Enumerable.Range(1, 25).Select(i => Doc("d" + i.ToString(CultureInfo.InvariantCulture), 10m, i)).ToArray());
 
         var result = await MakeService().BookSepaTransferAsync(TransferId, MovementId, Guid.NewGuid());
 
@@ -116,7 +117,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_RetriedAfterTheJournalEntryFailed_ResumesFromTheSavedPayment()
+    public async Task Booking_RetryAfterJournalFailure_ResumesFromSavedPayment()
     {
         // Run 1: the €10 document payment lands, the €20 journal entry is refused. Nothing is
         // stamped, the money that did move is audited, and its payment id is written to the row.
@@ -156,7 +157,7 @@ public class SepaBankBookingTests
 
         second.Succeeded.Should().BeTrue();
         await _write.DidNotReceiveWithAnyArgs().PayPurchaseDocumentAsync(
-            default!, default, default, default, default!);
+            default!, default, default, default, default);
         await _write.Received(1).PostJournalEntryAsync(
             LineDate, Account, 57200001, 20m, Tag, Arg.Any<CancellationToken>());
         await _repo.Received(1).SaveSepaTransferBookingAsync(
@@ -165,7 +166,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_StoppedAndThePaymentIdsCannotBeSaved_SaysSettleByHand()
+    public async Task Booking_PaymentIdsUnsaved_SaysSettleByHand()
     {
         // Without the ids the retry could not see the payment and would post it again.
         SeedOpenDocs(Doc("d1", 10m, 1));
@@ -206,18 +207,18 @@ public class SepaBankBookingTests
         result.Succeeded.Should().BeFalse();
         result.Message.Should().Contain(reason);
         await _write.DidNotReceiveWithAnyArgs().PayPurchaseDocumentAsync(
-            default!, default, default, default, default!);
+            default!, default, default, default, default);
         await _write.DidNotReceiveWithAnyArgs().PostJournalEntryAsync(
             default, default, default, default, default!);
     }
 
     [HumansFact]
-    public async Task Page_TransferWithAnUnconfirmedPayment_IsNotOffered_AndSaysWhy()
+    public async Task Page_TransferWithUnconfirmedPayment_IsNotOffered()
     {
         SeedRows(Row(TransferId, _userId, paymentRefs: "pay-d1,unconfirmed:d2"));
         SeedContacts(_userId);
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         var row = rows.Should().ContainSingle().Subject;
         row.CanBook.Should().BeFalse();
@@ -225,7 +226,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_ResumedWhenEverythingIsAlreadyPosted_PostsNothing_AndStampsBooked()
+    public async Task Booking_ResumeAllPosted_PostsNothing()
     {
         // A run that crashed after the last posting: Holded already holds the whole €30 under this
         // transfer's tag. The retry posts nothing and just finishes the bookkeeping.
@@ -237,7 +238,7 @@ public class SepaBankBookingTests
 
         result.Succeeded.Should().BeTrue();
         await _write.DidNotReceiveWithAnyArgs().PayPurchaseDocumentAsync(
-            default!, default, default, default, default!);
+            default!, default, default, default, default);
         await _write.DidNotReceiveWithAnyArgs().PostJournalEntryAsync(
             default, default, default, default, default!);
         await _repo.Received(1).SaveSepaTransferBookingAsync(
@@ -250,7 +251,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_LiveBalanceOwesLessThanTheTransfer_BooksTheWholeTransfer_AndAuditsTheOverpayment()
+    public async Task Booking_OwesLessThanTransfer_AuditsOverpayment()
     {
         // Two files generated from one balance, or documents hand-paid in Holded in between. The
         // file went to the bank and the money left, so the whole €30 is booked regardless: the one
@@ -305,7 +306,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_ReconcilesTheBankLine_AgainstThePaymentIds_NeverTheDocuments()
+    public async Task Booking_Reconcile_UsesPaymentIds()
     {
         // Production 2026-10-17: reconciling with the purchase document ids made Holded mint a
         // second payment for the whole line on the first document (a 75.00 line, 150.00 of debits).
@@ -347,7 +348,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_PaidEntirelyByDocuments_StampsWhenHoldedAcceptsTheReconcile()
+    public async Task Booking_PaidByDocuments_StampsOnAcceptedReconcile()
     {
         SeedOpenDocs(Doc("d1", 10m, 1), Doc("d2", 20m, 2));
 
@@ -367,7 +368,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_WithAHundredPayments_SendsTheReconcileInOneCall_AndStampsOnAcceptance()
+    public async Task Booking_HundredPayments_ReconcilesInOneCall()
     {
         // Nothing about the endpoint has been exercised above a handful of ids, so the one-call form
         // goes first; when Holded takes it, acceptance is the reconcile as for any short list.
@@ -375,7 +376,7 @@ public class SepaBankBookingTests
         SeedRows(Row(TransferId, _userId, amount: 1000m));
         SeedMovements(Movement(amount: -1000m));
         SeedOwed(1000m);
-        SeedOpenDocs(Enumerable.Range(1, 100).Select(i => Doc("d" + i, 10m, i)).ToArray());
+        SeedOpenDocs(Enumerable.Range(1, 100).Select(i => Doc("d" + i.ToString(CultureInfo.InvariantCulture), 10m, i)).ToArray());
 
         var result = await MakeService().BookSepaTransferAsync(TransferId, MovementId, Guid.NewGuid());
 
@@ -390,7 +391,7 @@ public class SepaBankBookingTests
     [HumansTheory]
     [InlineData("reconciled", true)]
     [InlineData("partial", false)]
-    public async Task Booking_LongListHoldedRefuses_FallsBackToChunks_AndStampsOnlyWhenTheLineReadsReconciled(
+    public async Task Booking_LongListRefused_FallsBackToChunks(
         string statusAfter, bool stamped)
     {
         // Holded 4xxs the 120-id call. A refusal links nothing, so the same ids go again in chunks of
@@ -398,7 +399,7 @@ public class SepaBankBookingTests
         SeedTransfer(1200m);
         SeedRows(Row(TransferId, _userId, amount: 1200m));
         SeedOwed(1200m);
-        SeedOpenDocs(Enumerable.Range(1, 120).Select(i => Doc("d" + i, 10m, i)).ToArray());
+        SeedOpenDocs(Enumerable.Range(1, 120).Select(i => Doc("d" + i.ToString(CultureInfo.InvariantCulture), 10m, i)).ToArray());
         var reads = 0;
         _feed.ListBankMovementsAsync(
                 Arg.Any<string>(), Arg.Any<LocalDate>(), Arg.Any<LocalDate>(),
@@ -422,7 +423,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_AChunkIsRefused_TheRestStillGo_AndTheRefusedIdsAreAHumans()
+    public async Task Booking_ChunkRefused_RestStillGo()
     {
         // 110 payments → one call (refused), then chunks of 50, 50, 10. Chunk 2 is refused; chunk 3
         // still goes, so one bad id strands nothing behind it. The chunks through left the line
@@ -431,7 +432,7 @@ public class SepaBankBookingTests
         SeedTransfer(1100m);
         SeedRows(Row(TransferId, _userId, amount: 1100m));
         SeedOwed(1100m);
-        SeedOpenDocs(Enumerable.Range(1, 110).Select(i => Doc("d" + i, 10m, i)).ToArray());
+        SeedOpenDocs(Enumerable.Range(1, 110).Select(i => Doc("d" + i.ToString(CultureInfo.InvariantCulture), 10m, i)).ToArray());
         var reads = 0;
         _feed.ListBankMovementsAsync(
                 Arg.Any<string>(), Arg.Any<LocalDate>(), Arg.Any<LocalDate>(),
@@ -464,22 +465,22 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_LineLeftPartialByARefusedChunk_IsNotReissued()
+    public async Task Sweep_LinePartialAfterRefusedChunk_IsNotReissued()
     {
         // The row a refused chunk left behind: booked, refs recorded, line `partial`. The sweep reads
         // the line and leaves it alone — re-sending ids Holded already linked is not a re-issue.
-        var refs = string.Join(",", Enumerable.Range(1, 110).Select(i => "pay-" + i));
+        var refs = string.Join(',', Enumerable.Range(1, 110).Select(i => "pay-" + i.ToString(CultureInfo.InvariantCulture)));
         SeedRows(Row(TransferId, _userId, amount: 1100m, bookedAt: FixedNow, movementId: MovementId, paymentRefs: refs));
         SeedMovements(Movement(amount: -1100m, status: "partial"));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _write.DidNotReceiveWithAnyArgs().ReconcileBankMovementAsync(default!, default!, default!);
         await _repo.DidNotReceiveWithAnyArgs().MarkSepaTransferReconciledAsync(default, default);
     }
 
     [HumansFact]
-    public async Task Booking_LineStillPartialAfterEveryPaymentWasNamed_IsLoggedAsAWarning()
+    public async Task Booking_LineStillPartial_LogsWarning()
     {
         // No remainder, no sentinel: every euro of the line was named, and Holded still reads the
         // line `partial`. That is a real finding, not a known limit — a Warning naming the line,
@@ -487,7 +488,7 @@ public class SepaBankBookingTests
         SeedTransfer(600m);
         SeedRows(Row(TransferId, _userId, amount: 600m));
         SeedOwed(600m);
-        SeedOpenDocs(Enumerable.Range(1, 60).Select(i => Doc("d" + i, 10m, i)).ToArray());
+        SeedOpenDocs(Enumerable.Range(1, 60).Select(i => Doc("d" + i.ToString(CultureInfo.InvariantCulture), 10m, i)).ToArray());
         var reads = 0;
         _feed.ListBankMovementsAsync(
                 Arg.Any<string>(), Arg.Any<LocalDate>(), Arg.Any<LocalDate>(),
@@ -516,10 +517,10 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_shutdown_finishes_started_reconcile_chunks_and_their_stamp()
+    public async Task Sweep_ShutdownDuringChunks_FinishesThem()
     {
         using var shutdown = new CancellationTokenSource();
-        var refs = string.Join(",", Enumerable.Range(1, 70).Select(i => "pay-" + i));
+        var refs = string.Join(',', Enumerable.Range(1, 70).Select(i => "pay-" + i.ToString(CultureInfo.InvariantCulture)));
         SeedRows(Row(TransferId, _userId, amount: 700m, bookedAt: FixedNow, movementId: MovementId, paymentRefs: refs));
         var reads = 0;
         _feed.ListBankMovementsAsync(Arg.Any<string>(), Arg.Any<LocalDate>(), Arg.Any<LocalDate>(),
@@ -546,7 +547,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_shutdown_finishes_one_reconciled_group_before_stopping_the_next()
+    public async Task Sweep_ShutdownDuringGroup_FinishesIt()
     {
         using var shutdown = new CancellationTokenSource();
         var second = Guid.NewGuid();
@@ -569,7 +570,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_shutdown_after_feed_selection_does_not_start_booking()
+    public async Task Sweep_ShutdownAfterFeedSelection_StartsNoBooking()
     {
         using var shutdown = new CancellationTokenSource();
         _feed.ListBankMovementsAsync(Arg.Any<string>(), Arg.Any<LocalDate>(), Arg.Any<LocalDate>(),
@@ -583,7 +584,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_shutdown_finishes_a_started_booking_before_stopping_the_next()
+    public async Task Sweep_ShutdownDuringBooking_FinishesIt()
     {
         using var shutdown = new CancellationTokenSource();
         var second = Guid.NewGuid();
@@ -613,7 +614,7 @@ public class SepaBankBookingTests
     [InlineData(SweepUnitFailure.ReconcileWrite)]
     [InlineData(SweepUnitFailure.ReconcileStamp)]
     [InlineData(SweepUnitFailure.Booking)]
-    public async Task Sweep_detached_unit_cancellation_is_a_failure(SweepUnitFailure stage)
+    public async Task Sweep_DetachedUnitCancelled_IsFailure(SweepUnitFailure stage)
     {
         using var shutdown = new CancellationTokenSource();
         var canceled = new OperationCanceledException("Detached unit failed");
@@ -637,7 +638,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_feed_cancellation_remains_caller_cancellation()
+    public async Task Sweep_FeedCancelled_IsCallerCancellation()
     {
         using var shutdown = new CancellationTokenSource();
         var canceled = new OperationCanceledException(shutdown.Token);
@@ -651,11 +652,11 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_ReconcilePendingRow_WithALongList_ReissuesThroughTheSameChunkedPath()
+    public async Task Sweep_PendingRowWithLongList_ReissuesInChunks()
     {
         // The sweep's re-issue is the same call as the booking's: one call first, chunks when Holded
         // refuses the long list, stamp only on `reconciled`.
-        var refs = string.Join(",", Enumerable.Range(1, 70).Select(i => "pay-" + i));
+        var refs = string.Join(',', Enumerable.Range(1, 70).Select(i => "pay-" + i.ToString(CultureInfo.InvariantCulture)));
         SeedRows(Row(TransferId, _userId, amount: 700m, bookedAt: FixedNow, movementId: MovementId, paymentRefs: refs));
         var reads = 0;
         _feed.ListBankMovementsAsync(
@@ -671,7 +672,7 @@ public class SepaBankBookingTests
                 ? Task.FromException(new HoldedPermanentException(400, "too many", "Holded refused"))
                 : Task.CompletedTask);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         sent.Should().Equal(70, 50, 20);
         await _repo.Received(1).MarkSepaTransferReconciledAsync(TransferId, FixedNow, Arg.Any<CancellationToken>());
@@ -683,7 +684,7 @@ public class SepaBankBookingTests
         SeedRows(Row(TransferId, _userId, bookedAt: FixedNow, movementId: MovementId, paymentRefs: "pay-1,entry:20.00"));
         SeedMovements(Movement());
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _write.Received(1).ReconcileBankMovementAsync(
             "treasury-1", MovementId,
@@ -693,7 +694,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public void Row_JournalEntryAmount_ReadsTheEntryToken_AndIsNullWithoutOne()
+    public void Row_JournalEntryAmount_ReadsEntryToken()
     {
         Row(TransferId, _userId, bookedAt: FixedNow, movementId: MovementId, paymentRefs: "pay-1,entry:20.00")
             .JournalEntryAmount.Should().Be(20.00m);
@@ -703,7 +704,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_WithAJournalRemainder_StampsOnlyWhenHoldedThenReadsReconciled()
+    public async Task Booking_JournalRemainder_StampsOnceReconciled()
     {
         // Same booking as above, with Holded reporting the line fully reconciled afterwards (a human
         // linked the entry in the GUI between the call and the re-read) — the only thing that may
@@ -726,7 +727,7 @@ public class SepaBankBookingTests
     [HumansTheory]
     [InlineData("partial", false)]
     [InlineData("reconciled", true)]
-    public async Task Booking_PaymentRefUnconfirmed_IsLeftOutOfTheReconcile_NeverReplacedByTheDocumentId(
+    public async Task Booking_PaymentRefUnconfirmed_LeftOutOfReconcile(
         string statusAfter, bool stamped)
     {
         SeedOpenDocs(Doc("d1", 10m, 1), Doc("d2", 20m, 2));
@@ -758,7 +759,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_EveryPaymentRefUnconfirmed_SendsNoReconcile_AndStaysPending()
+    public async Task Booking_AllPaymentRefsUnconfirmed_StaysPending()
     {
         SeedOpenDocs(Doc("d1", 30m, 1));
         _write.PayPurchaseDocumentAsync(
@@ -776,7 +777,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_ReconcileFailsPermanently_StillBooks_AndLeavesReconcilePending()
+    public async Task Booking_ReconcileFailsPermanently_StillBooks()
     {
         SeedOpenDocs(Doc("d1", 10m, 1));
         _write.ReconcileBankMovementAsync(
@@ -799,7 +800,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_PartialPayout_PaysOldestDocsFully_OneDocPartly_RestUntouched()
+    public async Task Booking_PartialPayout_PaysOldestDocsFirst()
     {
         SeedOpenDocs(Doc("newest", 50m, 20), Doc("oldest", 12m, 1), Doc("middle", 40m, 10));
 
@@ -829,7 +830,7 @@ public class SepaBankBookingTests
 
         result.Succeeded.Should().BeTrue();
         await _write.DidNotReceiveWithAnyArgs().PayPurchaseDocumentAsync(
-            default!, default, default, default, default!);
+            default!, default, default, default, default);
         await _write.Received(1).PostJournalEntryAsync(
             LineDate, Account, 57200001, 30m, Tag, Arg.Any<CancellationToken>());
     }
@@ -847,7 +848,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_AuditEntry_CarriesEveryHoldedId_AndMasksTheIban()
+    public async Task Booking_AuditEntry_CarriesEveryHoldedId()
     {
         SeedOpenDocs(Doc("d1", 10m, 1));
         var actor = Guid.NewGuid();
@@ -866,7 +867,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_StampsBankMovementId_AndThePaymentIds()
+    public async Task Booking_Booked_StampsMovementWithPaymentIds()
     {
         // The bank line is the record of what paid the transfer; the payment ids are what the
         // reconcile — now or the sweep's re-issue — names to Holded.
@@ -887,18 +888,18 @@ public class SepaBankBookingTests
         SeedRows(Row(TransferId, _userId, amount: 99m));
         SeedTransfer(99m);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
     }
 
     [HumansFact]
-    public async Task Sweep_TwoUnbookedTransfersMatchOneLine_IsAmbiguous_PostsNothing()
+    public async Task Sweep_TwoTransfersOneLine_PostsNothing()
     {
         var other = Guid.NewGuid();
         SeedRows(Row(TransferId, _userId), Row(other, Guid.NewGuid()));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
     }
@@ -908,7 +909,7 @@ public class SepaBankBookingTests
     {
         SeedMovements(Movement(description: "TRANSF 40000099 - NCA - OTRO"));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
     }
@@ -953,7 +954,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_BooksEveryMatchedTransfer_AndKeepsGoingPastOneRefusal()
+    public async Task Sweep_OneRefusal_KeepsGoing()
     {
         // The first line's member lost their Holded binding; the second books normally.
         var second = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -968,7 +969,7 @@ public class SepaBankBookingTests
             Movement(id: "mov-2", amount: -45m, description: "TRANSF 40000007 - NCA - BO"));
         SeedOwed(30m, (40000007, 45m));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _repo.DidNotReceive().SaveSepaTransferBookingAsync(
             TransferId, Arg.Any<Instant>(), Arg.Any<Guid?>(), Arg.Any<string>(), Arg.Any<Instant?>(), Arg.Any<string?>(),
@@ -978,12 +979,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_ReconcilePendingRow_WhoseLineHoldedNowReportsReconciled_IsStamped()
+    public async Task Sweep_PendingRowNowReconciled_IsStamped()
     {
         SeedRows(Row(TransferId, _userId, bookedAt: FixedNow, movementId: MovementId));
         SeedMovements(Movement(status: "reconciled"));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _repo.Received(1).MarkSepaTransferReconciledAsync(
             TransferId, FixedNow, Arg.Any<CancellationToken>());
@@ -997,7 +998,7 @@ public class SepaBankBookingTests
     [HumansTheory]
     [InlineData("reconciled", true)]
     [InlineData("partial", false)]
-    public async Task Sweep_ReconcilePendingRow_ReissuesTheReconcile_FromItsPaymentIds(
+    public async Task Sweep_PendingRow_ReissuesReconcile(
         string statusAfter, bool stamped)
     {
         // Booked while the token could only read the bank feed: the reconcile 403'd, the row has
@@ -1011,7 +1012,7 @@ public class SepaBankBookingTests
             .Returns(_ =>
                 [Movement(status: reads++ == 0 ? "pending" : statusAfter)]);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _write.Received(1).ReconcileBankMovementAsync(
             "treasury-1", MovementId,
@@ -1030,7 +1031,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_ReconcilePendingRowsOfOneProcessedFile_AreReissuedTogether()
+    public async Task Sweep_PendingRowsOfOneFile_ReissuedTogether()
     {
         var second = Guid.NewGuid();
         SeedRows(
@@ -1043,7 +1044,7 @@ public class SepaBankBookingTests
             .Returns(_ =>
                 [Movement(amount: -60m, status: reads++ == 0 ? "pending" : "reconciled")]);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _write.Received(1).ReconcileBankMovementAsync(
             "treasury-1", MovementId,
@@ -1057,7 +1058,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_ReconcilePendingRowOfAHalfProcessedFile_IsNotReissued()
+    public async Task Sweep_PendingRowOfHalfProcessedFile_IsNotReissued()
     {
         // Process booked one transfer of the file and stopped before the other. Linking that one
         // payment would leave the line `partial`, and the Process retry refuses a touched line —
@@ -1068,7 +1069,7 @@ public class SepaBankBookingTests
             Row(Guid.NewGuid(), Guid.NewGuid(), account: Account + 1, fileId: fileId));
         SeedMovements(Movement(amount: -60m));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _write.DidNotReceiveWithAnyArgs().ReconcileBankMovementAsync(
             default!, default!, default!);
@@ -1078,7 +1079,7 @@ public class SepaBankBookingTests
     [HumansTheory]
     [InlineData("pending", null)]
     [InlineData("partial", "pay-1")]
-    public async Task Sweep_ReconcilePendingRow_WithNothingToReissue_OnlyReadsTheLine(
+    public async Task Sweep_PendingRowNothingToReissue_OnlyReadsLine(
         string status, string? paymentRefs)
     {
         // No payment id on the row (booked before the ids were kept, or paid by a journal entry
@@ -1086,7 +1087,7 @@ public class SepaBankBookingTests
         SeedRows(Row(TransferId, _userId, bookedAt: FixedNow, movementId: MovementId, paymentRefs: paymentRefs));
         SeedMovements(Movement(status: status));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _write.DidNotReceiveWithAnyArgs().ReconcileBankMovementAsync(
             default!, default!, default!);
@@ -1094,7 +1095,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_ReconcilePendingRow_BookedDaysAfterItsLine_StillReadsBackFarEnough()
+    public async Task Sweep_PendingRowBookedDaysLater_ReadsBackFarEnough()
     {
         // Booked 11 days after the file was generated, when the reconcile failed. The feed window
         // must reach the line's own date: keyed off BookedAt it starts after the line, and
@@ -1111,14 +1112,14 @@ public class SepaBankBookingTests
                 ? [Movement(status: "reconciled", date: lineDate)]
                 : []);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _repo.Received(1).MarkSepaTransferReconciledAsync(
             TransferId, FixedNow, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Sweep_ReconcilePendingRow_OlderThanTheFeedWindow_IsStillReadBack()
+    public async Task Sweep_PendingRowOlderThanWindow_IsReadBack()
     {
         // The 90-day floor is for matching new transfers. A reconcile-pending row is already booked
         // against a known line, so the read must reach that line however old it is, or a human's
@@ -1135,24 +1136,24 @@ public class SepaBankBookingTests
                 ? [Movement(status: "reconciled", date: lineDate)]
                 : []);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _repo.Received(1).MarkSepaTransferReconciledAsync(
             TransferId, FixedNow, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Sweep_NothingUnbooked_ReadsTheFeedOnlyOnTheNightRun()
+    public async Task Sweep_NothingUnbooked_ReadsFeedOnlyAtNight()
     {
         SeedRows(Row(TransferId, _userId, bookedAt: FixedNow, movementId: MovementId,
             reconciledAt: FixedNow));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
         await _holded.DidNotReceiveWithAnyArgs().SyncBankMovementsAsync(default!, default, default);
 
         // 03:17 in Madrid: the one run a day that reads the whole window, open transfers or not.
         _clock.Reset(Instant.FromUtc(2026, 5, 2, 1, 17));
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
         await _holded.Received(1).SyncBankMovementsAsync(
             "treasury-1", new LocalDate(2026, 5, 2).PlusDays(-90 - IFinanceAdminService.DefaultSepaMatchToleranceDays),
             new LocalDate(2026, 5, 2), Arg.Any<IReadOnlySet<string>?>(), Arg.Any<CancellationToken>());
@@ -1178,11 +1179,11 @@ public class SepaBankBookingTests
     private async Task RunSweepAsync(int times)
     {
         for (var i = 0; i < times; i++)
-            await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+            await MakeService().RunSepaBookingSweepAsync();
     }
 
     [HumansFact]
-    public async Task Sweep_LineStuckForFewerThanThreeRuns_StillBlocksTheWholeFeed()
+    public async Task Sweep_LineStuckUnderThreeRuns_BlocksFeed()
     {
         SeedStuckFeed("stuck-1");
 
@@ -1195,7 +1196,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_LineStuckForThreeRuns_IsSkipped_TheRestBooks_AndItIsAudited()
+    public async Task Sweep_LineStuckThreeRuns_IsSkipped()
     {
         SeedStuckFeed("stuck-1");
 
@@ -1212,7 +1213,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_SkippedLine_IsAuditedOnce_NotOnEveryLaterRun()
+    public async Task Sweep_SkippedLine_IsAuditedOnce()
     {
         SeedStuckFeed("stuck-1");
 
@@ -1224,7 +1225,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_ReReadFailsAfterThresholdSkip_NextRunDoesNotAuditTheSkipAgain()
+    public async Task Sweep_ReReadFailsAfterSkip_AuditsSkipOnce()
     {
         SeedStuckFeed("stuck-1");
         await RunSweepAsync(2);
@@ -1276,7 +1277,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_WhileAnotherBookingOfTheSameTransferRuns_PostsNothingASecondTime()
+    public async Task Booking_SameTransferAlreadyRunning_PostsNothing()
     {
         // Two callers (a Book click while the sweep runs, or a double-submitted form) are inside the
         // same transfer at once. The second must find the row booked, not an unbooked row and a
@@ -1320,7 +1321,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_ResumesFromAPostingDatedTheClick_NotTheBankLine()
+    public async Task Booking_Resume_FindsPostingDatedTheClick()
     {
         // An older run dated its postings the day the treasurer clicked, which can be weeks off
         // the bank line. Read a window that misses it and the whole amount goes in a second time.
@@ -1342,8 +1343,26 @@ public class SepaBankBookingTests
             Arg.Any<CancellationToken>());
     }
 
+    [HumansTheory]
+    [InlineData(5, 0, 15)]
+    [InlineData(0, 5, 20)]
+    public async Task Booking_MixedPriorPostings_PaysOnlyTheGap(int taggedDebit, int taggedCredit, int gap)
+    {
+        SeedTransfer(30m, paymentRefs: "pay-d1");
+        var paidAt = LineDate.AtMidnight().InZoneLeniently(DateTimeZoneProviders.Tzdb["Europe/Madrid"]).ToInstant();
+        SeedTaggedLines(
+            TaggedLine(taggedDebit) with { Credit = taggedCredit },
+            new HoldedLedgerLineInfo(2, 1, Account, paidAt, "payment", null, 10m, 0m));
+
+        var result = await MakeService().BookSepaTransferAsync(TransferId, MovementId, Guid.NewGuid());
+
+        result.Succeeded.Should().BeTrue();
+        await _write.Received(1).PostJournalEntryAsync(
+            LineDate, Account, 57200001, gap, Tag, Arg.Any<CancellationToken>());
+    }
+
     [HumansFact]
-    public async Task Booking_ResumeBeyondWhatTheAccountOwes_PostsTheWholeGap_AndStampsBooked()
+    public async Task Booking_ResumeBeyondOwed_PostsWholeGap()
     {
         // €5 is already posted and the account now owes only €10 — someone hand-paid the documents
         // in Holded. The money left the bank all the same: the outstanding €25 is posted as one
@@ -1368,7 +1387,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_TaggedCreditOnAnotherAccount_IsNotCountedAsAlreadyPosted()
+    public async Task Booking_TaggedCreditOnOtherAccount_IsNotCounted()
     {
         // Our journal entry writes the same tag on both legs. If the account filter is ever not
         // honoured the two net to zero, "posted" reads 0, and everything is posted again.
@@ -1387,7 +1406,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_RowSaveFails_AuditsThePostingsAndLeavesTheRowUnbooked()
+    public async Task Booking_RowSaveFails_AuditsPostings()
     {
         // Real money has moved; the row does not say so. That must never be invisible.
         SeedOpenDocs(Doc("d1", 30m, 1));
@@ -1409,11 +1428,11 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_MatchedLine_OffersItOnTheRow_WithItsDateAmountAndText()
+    public async Task Page_MatchedLine_OfferedOnRow()
     {
         SeedContacts(_userId);
 
-        var (rows, _, unmatched, error, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, error, _) = await MakeService().GetSepaPayoutsAsync();
 
         error.Should().BeNull();
         unmatched.Should().BeEmpty();
@@ -1426,14 +1445,14 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_LineMatchingANotBookableTransfer_IsSurfacedInsteadOfVanishing()
+    public async Task Page_LineMatchesUnbookableTransfer_IsSurfaced()
     {
         // The row cannot be booked (the member lost their binding), so the line it matches must
         // still reach the "needs a human" panel rather than being swallowed by that row.
         _repo.GetCreditorContactsAsync(Arg.Any<CancellationToken>())
             .Returns(new List<HoldedCreditorContact>());
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().ContainSingle().Which.CandidateBankMovementId.Should().BeNull();
         unmatched.Should().ContainSingle().Which.Reason.Should()
@@ -1441,12 +1460,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_LineNamingNoCreditorAccount_AndNoTransferOfItsAmount_IsSurfacedForAHuman()
+    public async Task Page_LineMatchingNothing_IsSurfaced()
     {
         SeedContacts(_userId);
         SeedMovements(Movement(amount: -12.5m, description: "DOMICILIACION ENDESA"));
 
-        var (_, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (_, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         var line = unmatched.Should().ContainSingle().Subject;
         line.ParsedAccountNum.Should().BeNull();
@@ -1457,12 +1476,12 @@ public class SepaBankBookingTests
     private const int OtherAccount = 40000007;
 
     [HumansFact]
-    public async Task Page_TextlessLine_PairsTheOneTransferOfItsAmount_AndSaysItMatchedOnAmountOnly()
+    public async Task Page_TextlessLineOneTransfer_PairsOnAmount()
     {
         SeedContacts(_userId);
         SeedMovements(Movement(description: Textless));
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         unmatched.Should().BeEmpty();
         var row = rows.Should().ContainSingle().Subject;
@@ -1476,20 +1495,20 @@ public class SepaBankBookingTests
     {
         SeedContacts(_userId);
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().ContainSingle().Which.CandidateMatchedByText.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task Page_TextlessLine_TwoUnbookedTransfersOfItsAmount_IsFlagged_AndNeitherIsOffered()
+    public async Task Page_TextlessLineTwoTransfers_IsFlagged()
     {
         var otherUser = Guid.NewGuid();
         SeedRows(Row(TransferId, _userId), Row(Guid.NewGuid(), otherUser));
         SeedContacts(_userId, otherUser);
         SeedMovements(Movement(description: Textless));
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().OnlyContain(r => !r.CanBook);
         unmatched.Should().ContainSingle().Which.Reason.Should()
@@ -1497,7 +1516,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_TextlessLine_UniqueAmount_Books()
+    public async Task Booking_TextlessLineUniqueAmount_Books()
     {
         SeedMovements(Movement(description: Textless));
 
@@ -1509,7 +1528,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_TextlessLine_TwoUnbookedTransfersOfItsAmount_Refuses()
+    public async Task Booking_TextlessLineTwoTransfers_IsRefused()
     {
         SeedRows(Row(TransferId, _userId), Row(Guid.NewGuid(), Guid.NewGuid(), OtherAccount));
         SeedMovements(Movement(description: Textless));
@@ -1522,7 +1541,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_TextlessLine_WithASecondTextlessLineOfTheAmount_Refuses()
+    public async Task Booking_TwoTextlessLinesSameAmount_IsRefused()
     {
         SeedMovements(Movement(description: Textless), Movement("mov-2", description: Textless));
 
@@ -1534,7 +1553,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task TextlessLine_ThatIsAlsoAFilesTotal_IsTakenByNeither()
+    public async Task Page_TextlessLineIsFilesTotal_TakenByNeither()
     {
         // 10 + 20 in one file totals the 30 the default transfer pays: a textless €30 line could
         // be either, so it goes to a human — and neither path takes it.
@@ -1548,7 +1567,7 @@ public class SepaBankBookingTests
         SeedMovements(Movement(description: Textless));
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var booking = await service.BookSepaTransferAsync(TransferId, MovementId, Guid.NewGuid());
         var process = await service.BookSepaFileAsync(smallFile, MovementId, Guid.NewGuid());
 
@@ -1566,7 +1585,7 @@ public class SepaBankBookingTests
     {
         SeedMovements(Movement(description: Textless));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
     }
@@ -1575,16 +1594,16 @@ public class SepaBankBookingTests
     private static readonly LocalDate LateLineDate = new(2026, 5, 1);
 
     [HumansFact]
-    public async Task Page_TextlessLine_OutsideTheDefaultTolerance_IsNotPaired_ButIsWhenWidened()
+    public async Task Page_TextlessLineOutsideTolerance_IsNotPaired()
     {
         SeedContacts(_userId);
         SeedMovements(Movement(description: Textless, date: LateLineDate));
         var service = MakeService();
 
         var (strict, _, strictUnmatched, _, _) = await service.GetSepaPayoutsAsync(
-            ct: TestContext.Current.CancellationToken);
+);
         var (wide, _, wideUnmatched, _, _) = await service.GetSepaPayoutsAsync(
-            toleranceDays: 7, ct: TestContext.Current.CancellationToken);
+            toleranceDays: 7);
 
         strict.Should().ContainSingle().Which.CanBook.Should().BeFalse();
         strictUnmatched.Should().ContainSingle().Which.Reason.Should().Contain("no unbooked transfer is for");
@@ -1593,20 +1612,20 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_TextMatchedLine_OutsideTheDefaultTolerance_StillPairs()
+    public async Task Page_TextMatchedLineOutsideTolerance_StillPairs()
     {
         // The text ties the line to the account; only a line dated before the file is refused.
         SeedContacts(_userId);
         SeedMovements(Movement(date: LateLineDate));
 
         var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(
-            ct: TestContext.Current.CancellationToken);
+);
 
         rows.Should().ContainSingle().Which.CanBook.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task Booking_TextlessLine_OutsideThePostedTolerance_Refuses_AndBooksWhenWidened()
+    public async Task Booking_TextlessLineOutsideTolerance_IsRefused()
     {
         SeedMovements(Movement(description: Textless, date: LateLineDate));
         var service = MakeService();
@@ -1621,7 +1640,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_NamedLine_RivalledByAnAmbiguousTextlessLine_IsNotOffered()
+    public async Task Page_NamedLineWithTextlessRival_IsNotOffered()
     {
         // Two 30s on accounts A and B; one line names A, a textless one could be either. Booking
         // counts the textless line as A's rival and refuses, so the page must not offer it.
@@ -1637,7 +1656,7 @@ public class SepaBankBookingTests
         var service = MakeService();
 
         var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(
-            ct: TestContext.Current.CancellationToken);
+);
         var booking = await service.BookSepaTransferAsync(TransferId, MovementId, Guid.NewGuid());
 
         rows.Should().OnlyContain(r => !r.CanBook);
@@ -1647,7 +1666,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task TextlessLine_WhoseAmountIsTheTotalOfAFilePartlyBookedElsewhere_PairsWithTheTransfer()
+    public async Task Page_TextlessLineTotalOfPartlyBookedFile_PairsTransfer()
     {
         // 10 (booked against its own line) + 20 totals 30, but that file can no longer be a single
         // debit, so the textless €30 line is the default transfer's.
@@ -1661,7 +1680,7 @@ public class SepaBankBookingTests
         var service = MakeService();
 
         var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(
-            ct: TestContext.Current.CancellationToken);
+);
         var booking = await service.BookSepaTransferAsync(TransferId, MovementId, Guid.NewGuid());
 
         rows.Single(r => r.TransferId == TransferId).CanBook.Should().BeTrue();
@@ -1670,7 +1689,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_WidenedTolerance_ReadsTheFeedBackFarEnough_ForAFileAtTheWindowEdge()
+    public async Task Page_WidenedTolerance_ReadsFeedFurtherBack()
     {
         // Generated exactly 90 days ago, paid by a textless line 5 days earlier: within days=7, so
         // the feed read has to start that far back too.
@@ -1686,7 +1705,7 @@ public class SepaBankBookingTests
                 : []);
 
         var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(
-            toleranceDays: 7, ct: TestContext.Current.CancellationToken);
+            toleranceDays: 7);
 
         rows.Should().ContainSingle().Which.CandidateBankMovementId.Should().Be(MovementId);
     }
@@ -1717,7 +1736,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_TextlessLine_RivalledByANotBookableTransfer_IsAmbiguous_AndTheFileIsNotOffered()
+    public async Task Page_TextlessLineWithUnbookableRival_IsAmbiguous()
     {
         // File A: 30 and 45, both bookable. File B: another 45 whose member has no binding. The
         // €45 line could be either — the page must say so with the same set booking uses, or
@@ -1736,7 +1755,7 @@ public class SepaBankBookingTests
             });
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaFileMatchesAsync(MatchedFileId, Guid.NewGuid());
 
         var file = new SepaPayoutFileVm(MatchedFileId, "f.xml", FixedNow, Guid.Empty,
@@ -1754,7 +1773,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task BookFile_WithdrawnTransferInTheFile_GateIsOverTheRest_AndBooksThem()
+    public async Task BookFile_WithdrawnTransferInFile_BooksTheRest()
     {
         // The 45 was cancelled at the bank by hand and withdrawn; Sabadell debits only the 30. The
         // file is "every transfer paired" over what is left, so Book file still offers itself.
@@ -1766,7 +1785,7 @@ public class SepaBankBookingTests
         var actor = Guid.NewGuid();
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaFileMatchesAsync(MatchedFileId, actor);
 
         var file = new SepaPayoutFileVm(MatchedFileId, "f.xml", FixedNow, Guid.Empty,
@@ -1790,13 +1809,13 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_WithdrawnTransfer_IsNeverPaired_AndItsLineGoesToThePanel()
+    public async Task Page_WithdrawnTransfer_IsNeverPaired()
     {
         // The line names the account and the amount — exactly the transfer's — and still pairs with
         // nothing: the money was cancelled, so whatever this line is, it is not that payout.
         SeedRows(Row(TransferId, _userId, withdrawnAt: FixedNow));
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         var row = rows.Should().ContainSingle().Subject;
         row.IsWithdrawn.Should().BeTrue();
@@ -1807,12 +1826,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_SkipsAWithdrawnTransfer_AndPostsNothing()
+    public async Task Sweep_WithdrawnTransfer_IsSkipped()
     {
         SeedRows(Row(TransferId, _userId, withdrawnAt: FixedNow));
         SeedTransfer(30m, withdrawnAt: FixedNow);
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
         await _repo.DidNotReceiveWithAnyArgs().SaveSepaTransferBookingAsync(
@@ -1820,7 +1839,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_WithdrawnTransfer_IsRefused_EvenWithAMatchingLine()
+    public async Task Booking_WithdrawnTransfer_IsRefused()
     {
         // Defence in depth: a stale page can still POST the transfer id with a line that fits.
         SeedTransfer(30m, withdrawnAt: FixedNow);
@@ -1833,7 +1852,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task BookFile_WithEveryLiveTransferBooked_SaysSoOverTheWithdrawnOne()
+    public async Task BookFile_AllLiveTransfersBooked_SaysSo()
     {
         SeedRows(
             Row(TransferId, _userId, fileId: MatchedFileId, bookedAt: FixedNow, movementId: MovementId),
@@ -1847,7 +1866,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task BookFile_EveryTransferMatched_BooksEachAgainstItsOwnLine()
+    public async Task BookFile_AllTransfersMatched_BooksEachOnOwnLine()
     {
         SeedMatchedFile(bothLines: true);
         var actor = Guid.NewGuid();
@@ -1863,7 +1882,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task BookFile_OneTransferUnmatched_RefusesTheWholeFile_AndPostsNothing()
+    public async Task BookFile_OneTransferUnmatched_RefusesWholeFile()
     {
         SeedMatchedFile(bothLines: false);
 
@@ -1903,11 +1922,11 @@ public class SepaBankBookingTests
                 })
                 .ToList());
         SeedOwed(30m, (OtherAccount, 30m), (40000009, 30m));
-        SeedMovements(Enumerable.Range(1, lines).Select(i => Movement("mov-" + i, description: Textless)).ToArray());
+        SeedMovements(Enumerable.Range(1, lines).Select(i => Movement("mov-" + i.ToString(CultureInfo.InvariantCulture), description: Textless)).ToArray());
     }
 
     [HumansFact]
-    public async Task Page_TwoTextlessLines_TwoTransfersOfTheAmountInOneFile_PairAsASet_AndTheFileBooks()
+    public async Task Page_TwoTextlessLinesOneFile_PairAsSet()
     {
         // Which €30 line paid which €30 transfer is unknowable and does not matter: each transfer
         // books its own creditor account, and the lines carry no text. Line by id, transfer by account.
@@ -1915,7 +1934,7 @@ public class SepaBankBookingTests
         var actor = Guid.NewGuid();
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaFileMatchesAsync(MatchedFileId, actor);
 
         unmatched.Should().BeEmpty();
@@ -1931,7 +1950,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Booking_TextlessSetLine_AgainstTheOtherTransferOfTheSet_Refuses()
+    public async Task Booking_SetLineOnOtherTransfer_IsRefused()
     {
         SeedEqualAmountSet(lines: 2, transfers: 2);
 
@@ -1948,7 +1967,7 @@ public class SepaBankBookingTests
         SeedEqualAmountSet(lines: 2, transfers: 3);
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaTransferAsync(TransferId, "mov-1", Guid.NewGuid());
 
         rows.Should().OnlyContain(r => !r.CanBook);
@@ -1959,12 +1978,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task OneTextlessLine_TwoTransfersOfTheAmountInOneFile_StaysAmbiguous()
+    public async Task Page_OneTextlessLineTwoTransfers_StaysAmbiguous()
     {
         SeedEqualAmountSet(lines: 1, transfers: 2);
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaTransferAsync(TransferId, "mov-1", Guid.NewGuid());
 
         rows.Should().OnlyContain(r => !r.CanBook);
@@ -1974,12 +1993,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task TwoTextlessLines_TwoTransfersOfTheAmountInTwoFiles_StayAmbiguous()
+    public async Task Page_TwoTextlessLinesTwoFiles_StayAmbiguous()
     {
         SeedEqualAmountSet(lines: 2, transfers: 2, secondFileId: Guid.NewGuid());
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaTransferAsync(TransferId, "mov-1", Guid.NewGuid());
 
         rows.Should().OnlyContain(r => !r.CanBook);
@@ -1989,12 +2008,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_TextlessSet_WithANotBookableTransfer_StaysOnThePanel_AndTheFileIsNotOffered()
+    public async Task Page_TextlessSetWithUnbookableTransfer_StaysOnPanel()
     {
         SeedEqualAmountSet(lines: 2, transfers: 2, unboundSecond: true);
         var service = MakeService();
 
-        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await service.GetSepaPayoutsAsync();
         var result = await service.BookSepaFileMatchesAsync(MatchedFileId, Guid.NewGuid());
 
         rows.Should().OnlyContain(r => !r.CanBook);
@@ -2006,7 +2025,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task BookFile_FeedUnreadable_RefusesAndPostsNothing()
+    public async Task BookFile_FeedUnreadable_IsRefused()
     {
         SeedMatchedFile(bothLines: true);
         _feed.ListBankMovementsAsync(
@@ -2022,7 +2041,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_BankFeedNeverSynced_StillListsTheRows_AndSaysSoOnce()
+    public async Task Page_BankFeedNeverSynced_StillListsRows()
     {
         // The page reads the mirror only; one that has never synced is unreadable, never an empty feed.
         SeedContacts(_userId);
@@ -2031,7 +2050,7 @@ public class SepaBankBookingTests
             .Returns(new HoldedBankMovementMirror(null, []));
 
         var (rows, unavailable, unmatched, error, syncedAt) =
-            await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+            await MakeService().GetSepaPayoutsAsync();
 
         unavailable.Should().BeNull();
         syncedAt.Should().BeNull();
@@ -2042,7 +2061,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_StaleUnbookedTransfer_DoesNotBlockANewerOne_AndSaysWhyItself()
+    public async Task Page_StaleUnbookedTransfer_DoesNotBlockNewer()
     {
         // Same account, same amount, from a file generated outside the feed window: it must not make
         // every later transfer of that amount permanently ambiguous.
@@ -2052,7 +2071,7 @@ public class SepaBankBookingTests
             Row(stale, _userId, generatedAt: FixedNow - Duration.FromDays(200)));
         SeedContacts(_userId);
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         unmatched.Should().BeEmpty();
         rows.Single(r => r.TransferId == TransferId).CandidateBankMovementId.Should().Be(MovementId);
@@ -2075,12 +2094,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_LineDatedBeforeTheFileWasGenerated_IsSurfacedForAHuman()
+    public async Task Page_LineDatedBeforeFile_IsSurfaced()
     {
         SeedContacts(_userId);
         SeedMovements(Movement(date: new LocalDate(2026, 4, 20)));
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().ContainSingle().Which.CandidateBankMovementId.Should().BeNull();
         unmatched.Should().ContainSingle().Which.Reason.Should().Contain("no unbooked transfer");
@@ -2105,7 +2124,7 @@ public class SepaBankBookingTests
         SeedContacts(_userId);
         SeedMovements(Movement(status: "partial"));
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().ContainSingle().Which.CandidateBankMovementId.Should().BeNull();
     }
@@ -2123,12 +2142,12 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_TwoLinesMatchingOneTransfer_AreBothSurfaced_AndNeitherIsOffered()
+    public async Task Page_TwoLinesOneTransfer_AreBothSurfaced()
     {
         SeedContacts(_userId);
         SeedMovements(Movement(), Movement(id: "mov-2"));
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().ContainSingle().Which.CandidateBankMovementId.Should().BeNull();
         unmatched.Should().HaveCount(2);
@@ -2136,11 +2155,11 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Sweep_TwoLinesCouldEachHavePaidTheTransfer_BooksNeither()
+    public async Task Sweep_TwoLinesOneTransfer_BooksNeither()
     {
         SeedMovements(Movement(), Movement(id: "mov-2"));
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
     }
@@ -2148,7 +2167,7 @@ public class SepaBankBookingTests
     [HumansTheory]
     [InlineData("partial", false)]
     [InlineData("reconciled", true)]
-    public async Task Booking_JournalEntryUnconfirmed_StampsOnlyWhenHoldedThenReadsReconciled(
+    public async Task Booking_JournalEntryUnconfirmed_StampsOnceReconciled(
         string statusAfter, bool stamped)
     {
         // The journal outcome is unconfirmed; the reconcile carries the payment alone either way, and
@@ -2186,24 +2205,24 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_TransferGeneratedAtTheWindowEdge_MatchesALineDatedInTheSlackBeforeIt()
+    public async Task Page_TransferAtWindowEdge_MatchesEarlierLine()
     {
         // Generated exactly FeedWindowDays (90) ago, paid by a line GenerationSlackDays (2) earlier:
         // matching accepts that line, so the feed read has to reach it.
         SeedWindowEdgeTransfer();
         SeedContacts(_userId);
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows.Should().ContainSingle().Which.CandidateBankMovementId.Should().Be(MovementId);
     }
 
     [HumansFact]
-    public async Task Sweep_TransferGeneratedAtTheWindowEdge_BooksALineDatedInTheSlackBeforeIt()
+    public async Task Sweep_TransferAtWindowEdge_BooksEarlierLine()
     {
         SeedWindowEdgeTransfer();
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await _repo.Received(1).SaveSepaTransferBookingAsync(
             TransferId, FixedNow, null, MovementId, Arg.Any<Instant?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
@@ -2246,23 +2265,23 @@ public class SepaBankBookingTests
                 t.Id, t.User, t.Account, t.Amount, fileId: BatchFileId,
                 bookedAt: t.Id == bookedFirst ? FixedNow : null,
                 movementId: t.Id == bookedFirst ? BatchMovementId : null,
-                contactId: "c-" + t.Account))
+                contactId: "c-" + t.Account.ToString(CultureInfo.InvariantCulture)))
             .ToArray());
         foreach (var t in Batch)
         {
-            SeedTransfer(t.Amount, t.Id, t.User, t.Account, contactId: "c-" + t.Account);
-            SeedBinding(t.User, t.Account, contactId: "c-" + t.Account);
+            SeedTransfer(t.Amount, t.Id, t.User, t.Account, contactId: "c-" + t.Account.ToString(CultureInfo.InvariantCulture));
+            SeedBinding(t.User, t.Account, contactId: "c-" + t.Account.ToString(CultureInfo.InvariantCulture));
         }
         _repo.GetCreditorContactsAsync(Arg.Any<CancellationToken>()).Returns(
             Batch.Select(t => new HoldedCreditorContact
             {
                 UserId = t.User,
-                HoldedContactId = "c-" + t.Account,
+                HoldedContactId = "c-" + t.Account.ToString(CultureInfo.InvariantCulture),
                 SupplierAccountNum = t.Account,
                 Source = CreditorContactSource.Auto,
             }).ToList());
         if (withDocs)
-            SeedOpenDocs(Batch.Select(t => Doc("d-" + t.Account, t.Amount, 1, "c-" + t.Account)).ToArray());
+            SeedOpenDocs(Batch.Select(t => Doc("d-" + t.Account.ToString(CultureInfo.InvariantCulture), t.Amount, 1, "c-" + t.Account.ToString(CultureInfo.InvariantCulture))).ToArray());
         SeedOwed(0m, Batch.Select(t => (t.Account, t.Amount)).ToArray());
         SeedMovements(Movement(BatchMovementId, -100m, description));
         _write.PostJournalEntryAsync(
@@ -2272,11 +2291,11 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_LineForTheWholeFile_IsOfferedOnThatFile_NotInThePanel()
+    public async Task Page_LineForWholeFile_OfferedOnFile()
     {
         SeedBatch();
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         unmatched.Should().BeEmpty();
         rows.Should().HaveCount(4).And.OnlyContain(r => r.BatchLine != null && !r.CanBook);
@@ -2292,13 +2311,13 @@ public class SepaBankBookingTests
     {
         SeedBatch("TRANSF SEPA M" + BatchFileId.ToString("N").ToUpperInvariant());
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows[0].BatchLine!.QuotesFileReference.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task Page_TwoFilesWithTheLinesTotal_OffersNeither_AndSurfacesTheLine()
+    public async Task Page_TwoFilesWithLinesTotal_OffersNeither()
     {
         SeedBatch();
         var otherFile = Guid.NewGuid();
@@ -2310,21 +2329,21 @@ public class SepaBankBookingTests
             .ToArray();
         SeedRows(rows);
 
-        var (result, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (result, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         result.Should().OnlyContain(r => r.BatchLine == null);
         unmatched.Should().ContainSingle().Which.Reason.Should().Contain("2 payout files total 100.00 EUR");
     }
 
     [HumansFact]
-    public async Task TwoLinesWithTheFilesTotal_NeitherIsOffered_AndProcessRefuses()
+    public async Task Page_TwoLinesWithFilesTotal_NeitherIsOffered()
     {
         SeedBatch();
         SeedMovements(
             Movement(BatchMovementId, -100m, "TRANSFERENCIAS SEPA"),
             Movement("mov-batch-2", -100m, "TRANSFERENCIAS SEPA"));
 
-        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, unmatched, _, _) = await MakeService().GetSepaPayoutsAsync();
         var result = await MakeService().BookSepaFileAsync(BatchFileId, BatchMovementId, Guid.NewGuid());
 
         rows.Should().OnlyContain(r => r.BatchLine == null);
@@ -2336,7 +2355,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task ATransferWithALineOfItsOwn_TheFileIsNotOffered_AndProcessRefuses()
+    public async Task Page_TransferHasOwnLine_FileIsNotOffered()
     {
         // The bank debited per transfer after all; a €100 line on the same feed is another payment.
         SeedBatch();
@@ -2344,7 +2363,7 @@ public class SepaBankBookingTests
             Movement(BatchMovementId, -100m, "TRANSFERENCIAS SEPA"),
             Movement("mov-own", -10m, "TRANSF 40000011 - NCA - ANA RUIZ"));
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
         var result = await MakeService().BookSepaFileAsync(BatchFileId, BatchMovementId, Guid.NewGuid());
 
         rows.Should().OnlyContain(r => r.BatchLine == null);
@@ -2355,25 +2374,25 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Page_FileWithAnUnboundTransfer_SaysWhyItCannotBeProcessed()
+    public async Task Page_FileWithUnboundTransfer_SaysWhy()
     {
         SeedBatch();
         _repo.GetCreditorContactsAsync(Arg.Any<CancellationToken>()).Returns(
             Batch.Skip(1).Select(t => new HoldedCreditorContact
             {
                 UserId = t.User,
-                HoldedContactId = "c-" + t.Account,
+                HoldedContactId = "c-" + t.Account.ToString(CultureInfo.InvariantCulture),
                 SupplierAccountNum = t.Account,
                 Source = CreditorContactSource.Auto,
             }).ToList());
 
-        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync(ct: TestContext.Current.CancellationToken);
+        var (rows, _, _, _, _) = await MakeService().GetSepaPayoutsAsync();
 
         rows[0].BatchLine!.NotProcessableReason.Should().Contain("40000011").And.Contain("no Holded contact binding");
     }
 
     [HumansFact]
-    public async Task Process_BooksEveryTransferAgainstTheLine_AndReconcilesItOnce()
+    public async Task Process_File_ReconcilesLineOnce()
     {
         SeedBatch(withDocs: true);
         var actor = Guid.NewGuid();
@@ -2384,10 +2403,10 @@ public class SepaBankBookingTests
         foreach (var t in Batch)
         {
             await _write.Received(1).PayPurchaseDocumentAsync(
-                "d-" + t.Account, t.Amount, "treasury-1", LineDate, "SEPA payout E" + t.Id.ToString("N"),
+                "d-" + t.Account.ToString(CultureInfo.InvariantCulture), t.Amount, "treasury-1", LineDate, "SEPA payout E" + t.Id.ToString("N"),
                 Arg.Any<CancellationToken>());
             await _repo.Received(1).SaveSepaTransferBookingAsync(
-                t.Id, FixedNow, actor, BatchMovementId, null, "pay-d-" + t.Account, Arg.Any<CancellationToken>());
+                t.Id, FixedNow, actor, BatchMovementId, null, "pay-d-" + t.Account.ToString(CultureInfo.InvariantCulture), Arg.Any<CancellationToken>());
             await _repo.Received(1).MarkSepaTransferReconciledAsync(
                 t.Id, FixedNow, Arg.Any<CancellationToken>());
         }
@@ -2395,13 +2414,13 @@ public class SepaBankBookingTests
             "treasury-1", BatchMovementId,
             Arg.Is<IReadOnlyList<HoldedReconcileDocumentRef>>(d =>
                 d.Count == 4
-                && d.Select(x => x.DocumentId).SequenceEqual(Batch.Select(t => "pay-d-" + t.Account))
+                && d.Select(x => x.DocumentId).SequenceEqual(Batch.Select(t => "pay-d-" + t.Account.ToString(CultureInfo.InvariantCulture)))
                 && d.All(x => string.Equals(x.DocumentType, HoldedReconcileDocumentType.Payment, StringComparison.Ordinal))),
             Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Process_PaidByJournalEntriesAlone_BooksButCannotReconcile_AndSaysSo()
+    public async Task Process_PaidByJournalEntriesOnly_CannotReconcile()
     {
         // Holded cannot link a bank line to a ledger entry, so there is nothing to reconcile with:
         // the file is booked, the line is a human's to reconcile, and every row says so.
@@ -2417,7 +2436,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Process_LineIsNotTheFilesTotal_RefusesAndPostsNothing()
+    public async Task Process_LineIsNotFilesTotal_IsRefused()
     {
         SeedBatch();
         SeedMovements(Movement(BatchMovementId, -90m, "TRANSFERENCIAS SEPA"));
@@ -2437,7 +2456,7 @@ public class SepaBankBookingTests
             Batch.Take(3).Select(t => new HoldedCreditorContact
             {
                 UserId = t.User,
-                HoldedContactId = "c-" + t.Account,
+                HoldedContactId = "c-" + t.Account.ToString(CultureInfo.InvariantCulture),
                 SupplierAccountNum = t.Account,
                 Source = CreditorContactSource.Auto,
             }).ToList());
@@ -2450,7 +2469,7 @@ public class SepaBankBookingTests
     }
 
     [HumansFact]
-    public async Task Process_AfterAPartialRun_BooksOnlyTheRest_AndStampsOnlyWhenHoldedSaysReconciled()
+    public async Task Process_AfterPartialRun_BooksOnlyTheRest()
     {
         SeedBatch(bookedFirst: Batch[0].Id, withDocs: true);
         var reads = 0;
@@ -2478,7 +2497,7 @@ public class SepaBankBookingTests
     {
         SeedBatch();
 
-        await MakeService().RunSepaBookingSweepAsync(TestContext.Current.CancellationToken);
+        await MakeService().RunSepaBookingSweepAsync();
 
         await AssertNothingPostedAsync();
     }
@@ -2486,7 +2505,7 @@ public class SepaBankBookingTests
     private async Task AssertNothingPostedAsync()
     {
         await _write.DidNotReceiveWithAnyArgs().PayPurchaseDocumentAsync(
-            default!, default, default, default, default!);
+            default!, default, default, default, default);
         await _write.DidNotReceiveWithAnyArgs().PostJournalEntryAsync(
             default, default, default, default, default!);
         await _repo.DidNotReceiveWithAnyArgs().SaveSepaTransferBookingAsync(
@@ -2617,7 +2636,7 @@ public class SepaBankBookingTests
     private static HoldedPurchaseDocInfo Doc(
         string id, decimal pending, int day, string contactId = "c1") =>
         new HoldedPurchaseDocInfo(
-            id, id.ToUpperInvariant(), "Ana Ruiz", contactId, null, (Instant.FromUtc(2026, 4, 1, 0, 0) + Duration.FromDays(day - 1)).InZone(DateTimeZoneProviders.Tzdb["Europe/Madrid"]).Date, pending, pending, true, null, [], null, "", pending);
+            id, id.ToUpperInvariant(), "Ana Ruiz", contactId, null, (Instant.FromUtc(2026, 4, 1, 0, 0) + Duration.FromDays(day - 1)).InZone(DateTimeZoneProviders.Tzdb["Europe/Madrid"]).Date, pending, true, null, [], null, "", pending);
 
     /// <summary>Document-payment lines on the creditor account dated the bank line, in the ledger mirror.</summary>
     private void SeedPaymentLines(params decimal[] amounts) =>

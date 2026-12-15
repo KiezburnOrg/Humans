@@ -1,6 +1,25 @@
 # Freshness Sweep
 
-See `docs/superpowers/specs/2026-04-25-freshness-sweep-design.md` for full design.
+## Why it works this way
+
+Docs that describe code go stale when the code changes. The costliest case is the end-user guide,
+which starts telling members to click a button that has moved. Cleaning up drift in batches later
+costs more than fixing it as it lands, so the sweep keeps the docs true without anyone having to
+remember.
+
+- **One home per fact.** A doc holds purpose, intent and business rules the code doesn't make
+  clear. It never copies what the code already says, and never states a count or list a reader
+  could derive ([`no-derived-aggregates-in-docs`](../../../memory/process/no-derived-aggregates-in-docs.md)).
+  Drift in a copied fact is fixed by deleting the copy, not refreshing it.
+- **The anchor lives on production.** The fork's `main` is reset to `upstream/main` after every
+  production promotion ([`after-prod-merge-reset`](../../../memory/process/after-prod-merge-reset.md)),
+  so a sha recorded only there can vanish. `upstream/main` history is stable.
+- **Between promotions a sweep repeats the last diff.** A merged sweep reaches `upstream/main` only
+  at the next promotion, so the next sweep finds the old anchor and walks the same changes again.
+  Regenerated files already match and the docs are already fixed, so it finds nothing and stops.
+- **A person merges.** One PR per run, never merged by the sweep.
+- **Out of scope:** translation drift (the resx parity tests own it), and every row of
+  `docs/architecture/maintenance-log.md` except the sweep's own.
 
 ## Invocation
 
@@ -18,7 +37,7 @@ The maintenance dispatcher starts the sweep as an unattended run. Never merge, n
 
 1. If `git remote get-url upstream` fails, run `git remote add upstream https://github.com/nobodies-collective/Humans.git`.
 2. If peterdrier/Humans has 10 or more open PRs, don't sweep: say so in one line and stop. A skipped week is harmless; the next sweep diffs from the last anchor.
-3. Run every phase through opening the PR. If nothing needs sweeping, say so in one line and stop. Wherever a phase says to ask Peter and wait (Phase 5.5 steps 3a and 5, Phase 7.5), don't wait: list each item as a numbered one-line decision under `## Needs Peter` in the PR body and leave the affected content unchanged.
+3. Run every phase through opening the PR. If nothing needs sweeping, say so in one line and stop. Wherever a phase says to ask Peter and wait (Phase 5.5 steps 3a and 5, Phase 7.5), don't wait: list each item as a numbered one-line decision under `## Needs Peter` in the PR body, add the `question` label to the PR ([`questions-for-peter`](../../../memory/process/questions-for-peter.md)), and leave the affected content unchanged.
 4. Once the PR exists, run the `pd:spend` skill for this session and post its report as a PR comment whose first line is `**Freshness sweep cost** (pd:spend)`.
 5. Never stall on a permission prompt: [`unattended-runs-never-prompt`](../../../memory/process/unattended-runs-never-prompt.md). Subagent output is the Agent call's returned text, never a task `.output` file.
 6. Tend the PR yourself under `.claude/steward.md`. Stop 3 hours after PR creation or after 3 review rounds, whichever comes first, then unsubscribe. Report only the PR link, the Needs Peter list, and anything that blocks.

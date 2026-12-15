@@ -4,9 +4,9 @@ using Humans.Base.Configuration;
 using Humans.Budget.Contracts;
 using Humans.Development.Services;
 using Humans.Base.Controllers;
+using Humans.Base.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Hangfire;
 using Humans.Development.Jobs;
 using Humans.Development.Services.Demo;
 
@@ -18,17 +18,15 @@ namespace Humans.Development.Controllers;
 // "Index"/"Admin" redirects are literals: AdminController is Shell's and a section cannot name it.
 // AdminNavTreeRoutingTests walks the admin table against the running app.
 [Authorize]
-[Route("dev/seed")]
+[Route("Development/Seed")]
 internal sealed class DevSeedController(
     IWebHostEnvironment environment,
     IConfiguration configuration,
     ConfigurationRegistry configRegistry,
     IServiceProvider serviceProvider,
-    IBackgroundJobClient backgroundJobs,
-    IUserService userService,
-    ILogger<DevSeedController> logger) : HumansControllerBase(userService)
+    ICronRunNow cron,
+    IUserService userService) : HumansControllerBase(userService)
 {
-    // The admin nav's landing page for the seed buttons below: the seeds are POST-only.
     [Authorize(Policy = PolicyNames.AdminOnly)]
     [HttpGet("")]
     public IActionResult Index()
@@ -45,17 +43,16 @@ internal sealed class DevSeedController(
     [Authorize(Policy = PolicyNames.AdminOnly)]
     [HttpPost("demo")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> RunDemo(bool reset, CancellationToken cancellationToken)
+    public async Task<IActionResult> RunDemo(bool reset)
     {
         if (!IsDevSeedEnabled())
         {
             return NotFound();
         }
 
-        var (errorResult, user) = await RequireCurrentUserAsync(cancellationToken);
-        if (errorResult is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return errorResult;
+            return NotFound();
         }
 
         if (!serviceProvider.GetRequiredService<DemoRunStatus>().TryStart())
@@ -64,8 +61,8 @@ internal sealed class DevSeedController(
         }
         else
         {
-            var actorId = user.Id;
-            backgroundJobs.Enqueue<DemoWorldJob>(job => job.ExecuteAsync(reset, actorId, CancellationToken.None));
+            var actorId = userId;
+            cron.Run<DemoWorldJob>(DemoWorldJob.JobId, (job, ct) => job.ExecuteAsync(reset, actorId, ct));
             SetSuccess(reset ? "Demo reset started." : "Demo build started.");
         }
 
@@ -75,29 +72,15 @@ internal sealed class DevSeedController(
     [Authorize(Policy = FinancePolicies.Manage)]
     [HttpPost("budget")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> SeedBudget(CancellationToken cancellationToken)
+    public async Task<IActionResult> SeedBudget()
     {
         if (!IsDevSeedEnabled())
         {
             return NotFound();
         }
 
-        var (errorResult, user) = await RequireCurrentUserAsync(cancellationToken);
-        if (errorResult is not null)
-        {
-            return errorResult;
-        }
-
-        try
-        {
-            var seeder = serviceProvider.GetRequiredService<IBudgetDemoSeeder>();
-            SetSuccess(await seeder.SeedAsync(user.Id, cancellationToken));
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to seed budget demo data for user {UserId}", user.Id);
-            SetError("Budget seeding failed. Check logs for details.");
-        }
+        var seeder = serviceProvider.GetRequiredService<IBudgetDemoSeeder>();
+        SetSuccess(await seeder.SeedAsync());
 
         return RedirectToAction("Index", "Admin");
     }
@@ -105,32 +88,44 @@ internal sealed class DevSeedController(
     [Authorize(Policy = CampsPolicies.Manage)]
     [HttpPost("camp-roles")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> SeedCampRoles(CancellationToken cancellationToken)
+    public async Task<IActionResult> SeedCampRoles()
     {
         if (!IsDevSeedEnabled())
         {
             return NotFound();
         }
 
-        var (errorResult, user) = await RequireCurrentUserAsync(cancellationToken);
-        if (errorResult is not null)
+        if (GetCurrentUserId() is not { } userId)
         {
-            return errorResult;
+            return NotFound();
         }
 
-        try
-        {
-            var seeder = serviceProvider.GetRequiredService<DevelopmentCampRoleSeeder>();
-            var result = await seeder.SeedAsync(user.Id, cancellationToken);
-            SetSuccess(result.SuccessMessage);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to seed camp roles for user {UserId}", user.Id);
-            SetError("Camp role seeding failed. Check logs for details.");
-        }
+        var seeder = serviceProvider.GetRequiredService<DevelopmentCampRoleSeeder>();
+        SetSuccess(await seeder.SeedAsync(userId));
 
         return RedirectToAction("Index", "Admin");
+    }
+
+    /// <summary>Blanks the contact details real people left on this host. Accounts, names and sign-in stay.</summary>
+    [Authorize(Policy = PolicyNames.AdminOnly)]
+    [HttpPost("scrub-contacts")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> ScrubContacts()
+    {
+        if (!IsDevSeedEnabled())
+        {
+            return NotFound();
+        }
+
+        if (GetCurrentUserId() is not { } userId)
+        {
+            return NotFound();
+        }
+
+        var scrubber = serviceProvider.GetRequiredService<ContactScrubber>();
+        SetSuccess(await scrubber.ScrubAsync(userId));
+
+        return RedirectToAction(nameof(Index));
     }
 
     private bool IsDevSeedEnabled()

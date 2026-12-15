@@ -149,11 +149,7 @@ internal sealed partial class GitHubLegalDocumentConnector : IGitHubLegalDocumen
             var commit = await _client.Repository.Commit.Get(_settings.Owner, _settings.Repository, sha).WaitAsync(ct);
             var message = commit.Commit.Message;
             var firstLine = message.Split('\n', 2)[0].Trim();
-            var length = Math.Min(500, firstLine.Length);
-            if (length < firstLine.Length && char.IsHighSurrogate(firstLine[length - 1])
-                && char.IsLowSurrogate(firstLine[length]))
-                length--;
-            return firstLine[..length];
+            return firstLine.Truncate(500);
         }
         catch (ApiException ex)
         {
@@ -175,49 +171,43 @@ internal sealed partial class GitHubLegalDocumentConnector : IGitHubLegalDocumen
         using var _ = _logger.TimeOperation();
         try
         {
-            return await FetchFolderContentByPrefixAsync(folderPath, filePrefix, ct);
+            var files = await _client.Repository.Content.GetAllContentsByRef(
+                _settings.Owner,
+                _settings.Repository,
+                folderPath,
+                _settings.Branch).WaitAsync(ct);
+
+            var content = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var file in files.Where(f =>
+                f.Name.StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase) &&
+                f.Name.EndsWith(".md", StringComparison.OrdinalIgnoreCase)))
+            {
+                var match = PrefixLanguageFilePattern().Match(file.Name);
+                if (!match.Success) continue;
+
+                var lang = match.Groups["lang"].Success
+                    ? match.Groups["lang"].Value.ToLowerInvariant()
+                    : "es";
+
+                ct.ThrowIfCancellationRequested();
+                // GetAllContents on a directory returns only metadata.
+                var fileContent = await _client.Repository.Content.GetAllContentsByRef(
+                    _settings.Owner,
+                    _settings.Repository,
+                    file.Path,
+                    _settings.Branch).WaitAsync(ct);
+
+                if (fileContent.Count > 0 && fileContent[0].Content is not null)
+                {
+                    content[lang] = fileContent[0].Content;
+                }
+            }
+
+            return content;
         }
         catch (ApiException ex)
         {
             throw Translate(ex);
         }
-    }
-
-    private async Task<IReadOnlyDictionary<string, string>> FetchFolderContentByPrefixAsync(
-        string folderPath, string filePrefix, CancellationToken ct)
-    {
-        var files = await _client.Repository.Content.GetAllContentsByRef(
-            _settings.Owner,
-            _settings.Repository,
-            folderPath,
-            _settings.Branch).WaitAsync(ct);
-
-        var content = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var file in files.Where(f =>
-            f.Name.StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase) &&
-            f.Name.EndsWith(".md", StringComparison.OrdinalIgnoreCase)))
-        {
-            var match = PrefixLanguageFilePattern().Match(file.Name);
-            if (!match.Success) continue;
-
-            var lang = match.Groups["lang"].Success
-                ? match.Groups["lang"].Value.ToLowerInvariant()
-                : "es";
-
-            ct.ThrowIfCancellationRequested();
-            // GetAllContents on a directory returns only metadata.
-            var fileContent = await _client.Repository.Content.GetAllContentsByRef(
-                _settings.Owner,
-                _settings.Repository,
-                file.Path,
-                _settings.Branch).WaitAsync(ct);
-
-            if (fileContent.Count > 0 && fileContent[0].Content is not null)
-            {
-                content[lang] = fileContent[0].Content;
-            }
-        }
-
-        return content;
     }
 }

@@ -21,20 +21,20 @@
   src/Humans.Web/Authorization/MembershipRequiredFilter.cs
 -->
 <!-- freshness:flag-on-change
-  Sign-up paths (Google OAuth, magic link), profile setup wizard, consent gate, Consent Admin clearance, and Volunteer activation. Review when onboarding services, account views, or membership filter change.
+  Sign-up paths (Google OAuth, magic link), profile setup wizard, consent gate, review annotations, app access and team sync. Review when onboarding services, account views, or membership filter change.
 -->
 
 # Onboarding
 
 ## What this section is for
 
-Onboarding is the path from signing up to becoming an active [Volunteer](Glossary.md#volunteer). It covers three things: creating your account, filling out your profile, and consenting to the required legal documents. Entering your legal name sets `UserState == Active`, which opens the app. Your legal name plus all required consents determine Volunteers-system-team provisioning for Google Workspace.
+Sign in, complete the names on your profile and sign the documents that apply to you. [Volunteer](Glossary.md#volunteer) is the default membership tier. Joining the Volunteers team is a separate step that happens automatically for eligible humans.
 
 Onboarding is about Volunteer access only. Applying for **Colaborador** or **Asociado** is a separate tier application that runs in parallel through [Board](Glossary.md#board) voting — it never blocks your Volunteer access, and is covered in the Governance guide.
 
 If you are brand new, start with [GettingStarted.md](GettingStarted.md).
 
-![TODO: screenshot — the "Things to do" checklist on the Home dashboard showing the onboarding steps (Complete your profile / Accept agreements) with a mix of completed and pending items]
+![TODO: screenshot — the "Things to do" checklist on the Home dashboard showing the onboarding steps (Complete your profile / Accept agreements); finished steps drop off the list]
 
 ## Key pages at a glance
 
@@ -48,7 +48,7 @@ If you are brand new, start with [GettingStarted.md](GettingStarted.md).
 - `/Profile/Me/Edit` — profile setup (one-shot during onboarding, then a regular edit page).
 - `/Shifts/ShiftInfo` — skills, work-style preferences, and languages used to staff shifts.
 - `/Consent` — the legal documents to read and sign.
-- `/Account/Login` — Google sign-in and the "Send me a login link" magic-link option.
+- `/Account/Login` — Google sign-in and the "Send me a sign-in link" option.
 - `/Guest` — a dashboard for accounts that never get a profile. The name gate turns those accounts away today, so in practice only a named member sees it.
 
 ## As a Volunteer
@@ -58,9 +58,9 @@ If you are brand new, start with [GettingStarted.md](GettingStarted.md).
 You have two ways to create an account:
 
 - **Google OAuth.** Click "Sign in with Google" on the login page. Your display name comes across automatically. If you already have an account with the same email — verified or not — Google sign-in links to it rather than creating a duplicate (the OAuth callback checks verified UserEmails, then unverified UserEmails, then `User.Email`).
-- **Magic link.** Enter your email and click "Send me a login link". You receive a one-time link that expires in 15 minutes. If no account exists yet, the same flow creates one (via the "Complete signup" page) and asks you for a burner name and your first and last name. To prevent email-scanner replay, the link goes to a landing page with a confirm button — clicking the button is what actually signs you in.
+- **Sign-in link.** Enter your email and click "Send me a sign-in link". You receive a one-time link that expires in 15 minutes. If no account exists yet, the same flow creates one (via the "Complete signup" page) and asks you for a burner name and your first and last name. To prevent email-scanner replay, the link goes to a landing page with a confirm button — clicking the button is what actually signs you in.
 
-If your email was imported from a mailing list, your account already exists and clicking your first magic link claims it.
+If your email was imported from a mailing list, your account already exists and clicking your first sign-in link claims it.
 
 ### 2. Work through the guided flow
 
@@ -92,27 +92,22 @@ like. It asks for your pronouns, location, bio, birthday, and any contact fields
 
 A separate step (`/Shifts/ShiftInfo`) walks you through your skills, work-style preferences, and languages. Coordinators search by skill to find the right person for a role, so a thin profile is harder to place — fill these in honestly and fully even if you're not sure what you'll end up doing.
 
-During this one-shot setup you also see a membership tier card explaining Volunteer, Colaborador and Asociado. You are a Volunteer by default; if you want to apply for Colaborador or Asociado, its link opens the tier application form in a new tab. After initial onboarding, the profile edit page shows profile fields only; the tier card does not reappear.
-
 ### 3. Sign the required legal documents
 
 The guided flow's third step shows you each required document in turn. `/Consent` is the
 same set of documents in list form, and is where you go afterwards to re-read anything you
 signed or to sign something newly required. Signatures are append-only — they cannot be
-edited or deleted. You enter the Volunteers team once you have entered your legal name and
-signed all required documents.
+edited or deleted.
 
-### 4. Become an active Volunteer
+### 4. Check your access and team membership
 
-When you enter your legal name, your stored `UserState` becomes `Active` and the app opens. When you have a legal name and all required documents are signed, the scheduled system-team sync adds you to the Volunteers Google Workspace provisioning group. A rejected signup, a suspension, or letting a required document's grace period lapse removes you from the Volunteers team.
+For a new account, save your burner name and legal first and last names to open the main app. While you finish, normal app links return you to the name form. Some help and account pages are still available.
 
-Until you enter that name the app stays shut: every page sends you back to the name form. After it, nothing is gated on your signatures — but if you let a required document's grace period lapse you are suspended to the account-status page, where your account and profile pages, consents, issue filing, notifications, tier applications and any survey you're invited to still work.
+Once you have also signed all required documents, the scheduled sync adds you to the Volunteers team for Google Workspace provisioning. A rejected signup or suspension prevents membership. Missing the deadline to sign an updated document can suspend access. Follow the account status page to review outstanding consents. A pending deletion takes you to the deletion page instead.
 
 ## As a [Coordinator](Glossary.md#coordinator)
 
 If you hold the **Consent Admin** role, your work in onboarding is reviewing the queue at `/Consent/ReviewQueue` — clearing, flagging, or rejecting new humans. Rejection records a reason and timestamp and notifies the human. That flow is documented in [LegalAndConsent.md](LegalAndConsent.md).
-
-If you hold the **Shifts Admin** role, you have read-only access to the same queue so you can assist new humans, but you cannot clear, flag, or reject — those actions all require Consent Admin (or Board / Admin).
 
 ## As a Board member / Admin (Users Admin)
 
@@ -128,5 +123,5 @@ Roles do not bypass the `UserState` access gate. Staff roles authorize staff too
 
 - [Profiles](Profiles.md) — what you fill in during step 2, and how it is used afterwards.
 - [Legal and Consent](LegalAndConsent.md) — the documents you sign and the Consent Admin review flow.
-- [Teams](Teams.md) — the Volunteers system team that makes you an active human.
+- [Teams](Teams.md) — how system teams work.
 - [Getting Started](GettingStarted.md) — a first-time walkthrough.

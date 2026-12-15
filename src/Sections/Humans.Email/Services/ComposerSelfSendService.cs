@@ -1,5 +1,4 @@
-using System.Globalization;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
 using Humans.Email.Contracts;
 using Humans.Users.Contracts;
@@ -22,7 +21,7 @@ internal sealed class ComposerSelfSendService(
         Guid userId, string? subject, string? markdownBody, CancellationToken ct = default)
     {
         var user = await userService.GetUserInfoAsync(userId, ct);
-        if (user is null || user.IsTombstone)
+        if (user is null)
         {
             logger.LogWarning("Refused composer self-test for unavailable user {UserId}", userId);
             return null;

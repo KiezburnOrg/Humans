@@ -63,6 +63,8 @@ Unknown stems return 404 (`NotFound.cshtml`). GitHub unavailability on cold cach
 
 ## Invariants
 
+- The authored handbook is English-only by decision; page titles, navigation and fallback furniture remain localized.
+
 - Public page titles, sidebar headings and links, and navigation accessibility labels follow the current UI culture in all supported languages. They use Guide resources and existing shared section labels. Authored Markdown and canonical route/cache stems remain unchanged; refresh controls remain admin-only.
 - All content above the first `## As a …` heading in a file is always visible regardless of role.
 - All content at or below a non-`As a …` `##` heading (e.g. `## Related sections`) is always visible.
@@ -83,7 +85,7 @@ Unknown stems return 404 (`NotFound.cshtml`). GitHub unavailability on cold cach
 
 - Non-Admin users **cannot** trigger `POST /Guide/Refresh`.
 - Anonymous users **cannot** see Coordinator-scoped or Board/Admin-scoped blocks.
-- A domain admin **cannot** see a Board/Admin block whose parenthetical does not name their role. Coordinator blocks are the exception: reaching any Board/Admin block on a page opens every Coordinator block on that page, by the within-file superset rule above (pinned by `GuideFilterTests.Apply_TeamsAdmin_SeesCoordinatorAndBoardOnTeamsFile`).
+- A domain admin **cannot** see a Board/Admin block whose parenthetical does not name their role. Coordinator blocks are the exception: reaching any Board/Admin block on a page opens every Coordinator block on that page, by the within-file superset rule above (pinned by `GuideFilterTests.Apply_TeamsAdminOnTeamsFile_SeesBoardBlock`).
 - A camp lead **cannot** see Coordinator blocks that do not name `Camp Lead` — leading a camp is not a general coordinator grant.
 - No user **can** author or edit guide content in-app; GitHub PR is the only authoring path.
 
@@ -97,10 +99,10 @@ Unknown stems return 404 (`NotFound.cshtml`). GitHub unavailability on cold cach
 
 ## Cross-Section Dependencies
 
-- **Users**: `GuideRoleResolver` resolves the session ID through `IUserService.GetUserInfoAsync` before membership checks, using the surviving account ID after a merge. A missing account grants no coordinator or camp-lead visibility; anonymous handling and system-role claims remain unchanged. The lookup observes request cancellation.
+- **Users**: `GuideRoleResolver` reads the signed-in caller from `ICurrentUserContext` and resolves it through `IUserService.GetUserInfoAsync`, using the surviving account ID after a merge. Nobody, a system caller or a missing account sees the anonymous guide.
 - **Teams**: `GuideRoleResolver` calls `ITeamService.GetTeamsAsync` and determines `IsTeamCoordinator` from the cached `TeamInfo` snapshot (any team where the user holds `TeamMemberRole.Coordinator`) — no direct `TeamMembers` read.
 - **Camps**: `GuideRoleResolver` calls `ICampLeadDirectory.IsLeadAnywhereAsync` for `IsCampLead` — camp lead is a role on a camp season, never a claim, so it cannot come from `IsInRole`. Visibility is "leads *some* camp", the same collapse Teams already makes for coordinators; the guide has no per-camp scope. Not `ICampService.GetCampUserInfoAsync`: that resolves the first camp where the user is an Active *member* and would miss a lead of a second camp.
-- **Auth/Roles**: `GuideRoleResolver` reads `ClaimsPrincipal.IsInRole` against every role name in Auth's `RoleCatalog` (`GuideRolePrivilegeMap.MappedRoles`) to build the `SystemRoles` set.
+- **Auth/Roles**: `GuideRoleResolver` asks `ISystemRoleService.HasActiveRoleAsync` (Auth's role cache, never claims) for every role name in Auth's `RoleCatalog` (`GuideRolePrivilegeMap.MappedRoles`) to build the `SystemRoles` set.
 - **Base (inward, publishing)**: `Section`'s `ISectionAnnotations` publishes one "Guide page" annotation per `GuideFiles.Sections` stem into `ISectionCatalog`, so `/Debug/Sections` can show which sections have help written for them (nobodies-collective/Humans#1509). Guide names no other section and no other section names Guide. Some stems match no section on purpose — `Profiles` and `LegalAndConsent` are pre-rename spellings the `docs/guide/` corpus still uses, and `Admin` is a nav holder — so they show as unmatched annotations until the guide files are renamed.
 - **Shell (inward)**: Guide has no member top-nav link; signed-in members reach `/Guide` from the user menu in `_LoginPartial`, and anonymous readers only by URL.
 - **Base (inward)**: `IGuideContentSource` / `GitHubGuideContentSource` / `GuideSettings` stay in `Humans.Base`. Despite the name they are not Guide's: the interface is a GitHub-markdown fetcher whose signatures name only `string`, and its consumers are elsewhere — the Agent section's `AgentSectionDocReader` / `AgentFeatureSpecReader` / `CommunityFaqReader` / `AgentDocsHealthCheck`, and Base's `GitHubCommunityFaqContentSource`. Shell registers both, and the section consumes the interface inward.

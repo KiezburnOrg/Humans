@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Resources;
 using Humans.Base.Extensions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Notifications.Contracts;
 using Humans.Onboarding.Contracts;
 using Humans.Base.Interfaces;
@@ -14,14 +14,15 @@ internal sealed class HumanLifecycleService(
     INotificationEmitter notificationService,
     INotificationAutoResolve notificationAutoResolve,
     IAuditLogService auditLogService,
-    IHumansMetrics metrics,
+    UsersCaller usersCaller,
     ILogger<HumanLifecycleService> logger) : IHumanLifecycleService, IOrchestrator
 {
     private static readonly ResourceManager NoticeResources = new(typeof(UsersResource));
 
     public async Task<OnboardingResult> SuspendAsync(
-        Guid userId, Guid adminId, string? notes, CancellationToken ct = default)
+        Guid userId, string? notes, CancellationToken ct = default)
     {
+        var adminId = await usersCaller.RequireUsersAdminAsync(ct);
         var result = await userService.SetSuspensionAsync(userId, suspended: true, adminSuspension: true, ct);
         if (!result.Success)
             return result;
@@ -44,13 +45,13 @@ internal sealed class HumanLifecycleService(
                     NoticeResources.GetString("Users_Notification_AdminSuspendedWithReason", culture)!, notes);
             await notificationService.SendAsync(
                 UsersNotificationSources.AccessSuspended,
-                NotificationClass.Actionable,
+                NotificationClass.Informational,
                 NotificationPriority.Critical,
                 NoticeResources.GetString("Users_AccountStatus_HeadingSuspended", culture)!,
                 [userId],
                 body: body,
                 actionUrl: "/Profile",
-                actionLabel: NoticeResources.GetString("Users_Notification_ViewProfile", culture)!,
+                actionLabel: NoticeResources.GetString("Users_Notification_ViewProfile", culture),
                 cancellationToken: CancellationToken.None);
         }
         catch (Exception ex)
@@ -58,14 +59,15 @@ internal sealed class HumanLifecycleService(
             logger.LogError(ex, "Failed to dispatch AccessSuspended notification for user {UserId}", userId);
         }
 
-        metrics.RecordMemberSuspended("admin");
+        UsersMetricsService.MembersSuspended.Add(1, new KeyValuePair<string, object?>("source", "admin"));
 
         return result;
     }
 
     public async Task<OnboardingResult> UnsuspendAsync(
-        Guid userId, Guid adminId, CancellationToken ct = default)
+        Guid userId, CancellationToken ct = default)
     {
+        var adminId = await usersCaller.RequireUsersAdminAsync(ct);
         var result = await userService.SetSuspensionAsync(userId, suspended: false, ct: ct);
         if (!result.Success)
             return result;

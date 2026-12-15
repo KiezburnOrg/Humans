@@ -13,7 +13,7 @@ public class SectionHelpTests
         ((ISectionHelp)new Section()).HelpEntries.Single(e => string.Equals(e.Key, key, StringComparison.Ordinal));
 
     [HumansFact]
-    public void Contributes_its_help_entries_in_corpus_order()
+    public void Help_Entries_AreInCorpusOrder()
     {
         ((ISectionHelp)new Section()).HelpEntries
             .Select(e => (e.Key, e.Order))
@@ -21,18 +21,18 @@ public class SectionHelpTests
     }
 
     [HumansFact]
-    public void Reads_the_consentreview_guide_and_glossary_out_of_the_assembly()
+    public void Help_ReadsConsentReviewFromAssembly()
     {
         var entry = Entry("ConsentReview");
 
         entry.Guide.Should().StartWith("## Consent Review");
-        entry.Guide.Should().EndWith("- The review queue badge in the nav updates in real-time", "the file's trailing newline is framing, not content");
+        entry.Guide.Should().EndWith("Clearing a review does not grant team membership or Google access.", "the file's trailing newline is framing, not content");
         entry.Glossary.Should().StartWith("## Consent Review Glossary");
         entry.Glossary.Should().Contain("| **Human** | A member of Nobodies Collective. We say \"humans\", not \"members\" or \"volunteers\". |");
     }
 
     [HumansFact]
-    public void Reads_the_LegalDocuments_help_out_of_the_assembly()
+    public void Help_ReadsLegalDocumentsFromAssembly()
     {
         var entry = ((ISectionHelp)new Section()).HelpEntries
             .Single(e => string.Equals(e.Key, "LegalDocuments", StringComparison.Ordinal));

@@ -1,3 +1,4 @@
+using Humans.Permissions.Contracts;
 using Humans.Shifts.Domain;
 using Humans.Auth.Contracts;
 using Humans.Teams.Domain;
@@ -49,6 +50,7 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         _service = new ShiftManagementService(
             repo,
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
@@ -60,23 +62,23 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     public async Task EmptyEvent_ReturnsEmptyList()
     {
         var (es, _, _) = SeedDeptScenario();
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task SingleDept_SingleRota_NoSignups_RequestedSummedFilledZero()
+    public async Task Pies_NoSignups_FilledIsZero()
     {
         var (es, art, _) = SeedDeptScenario();
         var rota = AddRota(es, art);
         AddShift(rota, dayOffset: 0, maxVolunteers: 5, durationHours: 4.0);
         AddShift(rota, dayOffset: 0, maxVolunteers: 3, durationHours: 2.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result.Should().HaveCount(1);
         result[0].TeamId.Should().Be(art.Id);
@@ -94,9 +96,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
             dayOffset: 0, maxVolunteers: 2, durationHours: 4.0);
         AddShift(AddRota(es, lighting!, name: "LightingRota"),
             dayOffset: 0, maxVolunteers: 3, durationHours: 4.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result.Should().HaveCount(2);
         var artPie = result.Single(r => r.TeamId == art.Id);
@@ -104,20 +106,20 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         artPie.RequestedHours.Should().Be(8m);
         lightingPie.RequestedHours.Should().Be(12m);
         lightingPie.IsSubTeam.Should().BeTrue();
-        lightingPie.ParentTeamId.Should().Be(art.Id);
+        lightingPie.ParentTeamName.Should().Be("Art");
     }
 
     [HumansFact]
-    public async Task NonPromotedSubteam_RotasRollUpToParent_NoSubteamPie()
+    public async Task Pies_NonPromotedSubteam_RollsUpToParent()
     {
         var (es, art, lighting) = SeedDeptScenario(withSubteam: true, subteamPromoted: false);
         AddShift(AddRota(es, art, name: "ArtRota"),
             dayOffset: 0, maxVolunteers: 2, durationHours: 4.0);
         AddShift(AddRota(es, lighting!, name: "LightingRota"),
             dayOffset: 0, maxVolunteers: 3, durationHours: 4.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result.Should().HaveCount(1);
         result[0].TeamId.Should().Be(art.Id);
@@ -125,7 +127,7 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task NonPromotedSubteam_WhenParentOwnsNoRota_StillRollsUpToParent()
+    public async Task Pies_ParentWithoutRota_StillGetsSubteamRotas()
     {
         // Parent (Art) owns NO rota of its own; only the non-promoted subteam
         // (Art / Lighting) has a rota. The TeamInfo parent walk must include
@@ -133,9 +135,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         var (es, art, lighting) = SeedDeptScenario(withSubteam: true, subteamPromoted: false);
         AddShift(AddRota(es, lighting!, name: "LightingRota"),
             dayOffset: 0, maxVolunteers: 3, durationHours: 4.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result.Should().HaveCount(1);
         result[0].TeamId.Should().Be(art.Id);
@@ -144,7 +146,7 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task FillPercent_ClampedZeroToHundred_AndRoundedAwayFromZero()
+    public async Task Pies_FillPercent_ClampedZeroToHundred()
     {
         // Service caps confirmed at MaxVolunteers, so 0..100 is already the
         // service contract — this guards the DTO clamp.
@@ -152,9 +154,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         var rota = AddRota(es, art);
         var shift = AddShift(rota, dayOffset: 0, maxVolunteers: 3, durationHours: 4.0);
         AddConfirmedSignup(shift); // 1/3 → 33.3% → 33 (away from zero)
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result[0].FillPercent.Should().Be(33);
     }
@@ -163,7 +165,7 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     public async Task FillPercent_NoRequestedHours_ReturnsZero()
     {
         var pie = new DepartmentCoveragePie(
-            TeamId: Guid.NewGuid(), TeamName: "X", IsSubTeam: false, ParentTeamId: null, ParentTeamName: null,
+            TeamId: Guid.NewGuid(), TeamName: "X", IsSubTeam: false, ParentTeamName: null,
             RequestedHours: 0m, FilledHours: 0m);
 
         await Task.CompletedTask;
@@ -171,7 +173,7 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task ResultIncludesEligibleTeams_AndParentNamesForSubteams()
+    public async Task Pies_Result_IncludesEligibleTeams()
     {
         var (es, _, _) = SeedDeptScenario();
         var mango = new Team
@@ -212,9 +214,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
 
         foreach (var t in new[] { mango, appleSlice, banana })
             AddShift(AddRota(es, t), dayOffset: 0, maxVolunteers: 1, durationHours: 4.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result.Select(r => r.TeamName).Should().BeEquivalentTo("Apple Slice", "Banana", "Mango");
         result.Single(r => string.Equals(r.TeamName, "Apple Slice", StringComparison.Ordinal))
@@ -226,7 +228,7 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task HiddenRota_Excluded_AdminOnlyShift_Excluded()
+    public async Task Pies_HiddenOrAdminOnly_AreExcluded()
     {
         var (es, art, _) = SeedDeptScenario();
         var visibleRota = AddRota(es, art, isVisibleToVolunteers: true, name: "Visible");
@@ -234,9 +236,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         AddShift(visibleRota, dayOffset: 0, maxVolunteers: 2, durationHours: 4.0);
         AddShift(visibleRota, dayOffset: 0, maxVolunteers: 3, durationHours: 4.0, adminOnly: true);
         AddShift(hiddenRota, dayOffset: 0, maxVolunteers: 10, durationHours: 4.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result[0].RequestedHours.Should().Be(8m);
         result[0].FilledHours.Should().Be(0m);
@@ -249,9 +251,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         var rota = AddRota(es, art);
         var shift = AddShift(rota, dayOffset: 0, maxVolunteers: 5, durationHours: 4.0);
         for (var i = 0; i < 7; i++) AddConfirmedSignup(shift);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result[0].RequestedHours.Should().Be(20m);
         result[0].FilledHours.Should().Be(20m); // capped, not 28
@@ -284,9 +286,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
             CreatedAt = TestNow,
             UpdatedAt = TestNow
         });
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         result[0].RequestedHours.Should().Be(40m);
         result[0].FilledHours.Should().Be(12m);
@@ -301,9 +303,9 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         shift.Duration = Duration.FromHours(24);
         AddConfirmedSignup(shift);
         AddConfirmedSignup(shift);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id, ct: Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetDepartmentCoveragePiesAsync(es.Id);
 
         // AllDayWindowStart=08:00, AllDayWindowEnd=18:00 → 10h per slot
         result[0].RequestedHours.Should().Be(40m); // 4 × 10
@@ -311,19 +313,19 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task DateRangeFilter_AppliedAtShiftLevel_RotaPeriodAllCorrect()
+    public async Task Pies_DateRangeFilter_AppliesPerShift()
     {
         var (es, art, _) = SeedDeptScenario();
         var rota = AddRota(es, art, RotaPeriod.All);
         AddShift(rota, dayOffset: -7, maxVolunteers: 1, durationHours: 4.0);
         AddShift(rota, dayOffset: 2, maxVolunteers: 1, durationHours: 4.0);
         AddShift(rota, dayOffset: 8, maxVolunteers: 1, durationHours: 4.0);
-        await SaveAllAsync(Xunit.TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         var result = await _service.GetDepartmentCoveragePiesAsync(
             es.Id,
             fromDate: new LocalDate(2026, 6, 17),
-            toDate: new LocalDate(2026, 6, 30), ct: Xunit.TestContext.Current.CancellationToken);
+            toDate: new LocalDate(2026, 6, 30));
 
         result[0].RequestedHours.Should().Be(4m);
     }
@@ -335,16 +337,20 @@ public sealed class ShiftManagementServiceCoveragePiesTests : ShiftsTestHarness
         var es = new EventSettings
         {
             Id = Guid.NewGuid(),
+            IsShiftBrowsingOpen = true,
+            CreatedAt = TestNow,
+            UpdatedAt = TestNow,
+        };
+        Calendars[es.Id] = new TestEventCalendar
+        {
+            Id = es.Id,
             EventName = "Test Event 2026",
             TimeZoneId = "Europe/Madrid",
             GateOpeningDate = new LocalDate(2026, 7, 1),
             BuildStartOffset = -14,
             EventEndOffset = 6,
             StrikeEndOffset = 9,
-            IsShiftBrowsingOpen = true,
             IsActive = true,
-            CreatedAt = TestNow,
-            UpdatedAt = TestNow
         };
         ShiftsDb.EventSettings.Add(es);
 

@@ -33,6 +33,7 @@ public sealed class BoardReadsEverythingTests : IDisposable
         "GovernanceApplicationsController",
         "GovernanceBoardVotingController",
         "GovernanceVotesAdminController",
+        "GovernanceAssemblyAdminController",
         "WorkgroupsAdminController",
         "WorkgroupsController.RequestStatus",
         "AdminLegalDocumentsController",
@@ -74,7 +75,7 @@ public sealed class BoardReadsEverythingTests : IDisposable
     }
 
     [HumansFact]
-    public void Every_section_admin_role_has_a_policy_class()
+    public void SectionAdminRoles_Each_HasPolicyClass()
     {
         PolicyClasses().Select(t => t.Name).Should().Contain(
             ["UsersPolicies", "TeamsPolicies", "CampsPolicies", "TicketsPolicies", "FinancePolicies",
@@ -84,7 +85,7 @@ public sealed class BoardReadsEverythingTests : IDisposable
 
     [HumansTheory]
     [MemberData(nameof(SectionPolicyClasses))]
-    public async Task Read_is_Manage_plus_Board(string policyClass)
+    public async Task ReadPolicies_Each_AdmitsManagePlusBoard(string policyClass)
     {
         var type = PolicyClasses().Single(t => string.Equals(t.FullName, policyClass, StringComparison.Ordinal));
         var read = await AdmittedRolesAsync(ConstantValue(type, "Read"));
@@ -95,7 +96,7 @@ public sealed class BoardReadsEverythingTests : IDisposable
     }
 
     [HumansFact]
-    public async Task No_write_endpoint_admits_Board_outside_its_own_decisions()
+    public async Task WriteEndpoints_Board_AdmittedOnlyForDecisions()
     {
         var violations = new List<string>();
         foreach (var controller in ControllerTypes())
@@ -166,7 +167,7 @@ public sealed class BoardReadsEverythingTests : IDisposable
     /// <summary>Every <c>&lt;Section&gt;Policies</c> class that has both a Read and a Manage gate.</summary>
     private static IReadOnlyList<Type> PolicyClasses() =>
     [
-        .. SectionAndContractAssemblies()
+        .. ListSectionAssemblies()
             .SelectMany(a => a.GetTypes())
             .Where(t => t is { IsClass: true, IsAbstract: true, IsSealed: true, IsPublic: true }
                 && t.Name.EndsWith("Policies", StringComparison.Ordinal)
@@ -176,7 +177,7 @@ public sealed class BoardReadsEverythingTests : IDisposable
             .OrderBy(t => t.FullName, StringComparer.Ordinal),
     ];
 
-    private static IEnumerable<Assembly> SectionAndContractAssemblies()
+    private static IEnumerable<Assembly> ListSectionAssemblies()
     {
         var sections = SectionDiscoveryExtensions.SectionAssemblies().ToList();
         var contracts = sections

@@ -1,13 +1,13 @@
-using Humans.Containers.Contracts;
 using AwesomeAssertions;
 using Humans.CityPlanning.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Camps.Contracts;
 using Humans.Teams.Contracts;
 using Humans.CityPlanning.Services;
 
 using Humans.CityPlanning.Data;
 using Microsoft.Extensions.Options;
+using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using NSubstitute;
 using Humans.Users.Contracts;
@@ -27,37 +27,34 @@ public sealed class ContainerPlacementPhaseTests : CityPlanningTestBase
         var repo = new CityPlanningRepository(CityPlanningDbFactory);
         var options = new CityPlanningOptions { CityPlanningTeamSlug = "city-planning" };
         _sut = new CityPlanningService(
-            repo, Clock, Options.Create(options),
-            campService,
-            Substitute.For<ITeamService>(),
-            Substitute.For<IUserService>(),
-            Substitute.For<IAuditLogService>(),
-            ActiveEvent(2026), Substitute.For<IContainerService>());
+            repo, Clock, campService, Substitute.For<IUserService>(), Substitute.For<IAuditLogService>(), ActiveEvent(2026), NewCaller(Substitute.For<ITeamService>(), Options.Create(options)));
     }
 
     [HumansFact]
-    public async Task OpenContainerPlacement_SetsIsOpenAndTimestamp()
+    public async Task ContainerPlacement_Open_SetsOpenTimestamp()
     {
         var userId = Guid.NewGuid();
 
-        await _sut.OpenContainerPlacementAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        await _sut.OpenContainerPlacementAsync(userId);
 
-        var settings = (await _sut.GetSettingsAsync(Xunit.TestContext.Current.CancellationToken))!;
+        var settings = (await _sut.GetSettingsAsync())!;
         settings.IsContainerPlacementOpen.Should().BeTrue();
-        settings.ContainerPlacementOpenedAt.Should().Be(Clock.GetCurrentInstant());
-        settings.ContainerPlacementClosedAt.Should().BeNull();
+        var stored = await CityPlanningDb.CityPlanningSettings.AsNoTracking().SingleAsync();
+        stored.ContainerPlacementOpenedAt.Should().Be(Clock.GetCurrentInstant());
+        stored.ContainerPlacementClosedAt.Should().BeNull();
     }
 
     [HumansFact]
-    public async Task CloseContainerPlacement_SetsIsClosedAndTimestamp()
+    public async Task ContainerPlacement_Close_SetsClosedTimestamp()
     {
         var userId = Guid.NewGuid();
-        await _sut.OpenContainerPlacementAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        await _sut.OpenContainerPlacementAsync(userId);
 
-        await _sut.CloseContainerPlacementAsync(userId, Xunit.TestContext.Current.CancellationToken);
+        await _sut.CloseContainerPlacementAsync(userId);
 
-        var settings = (await _sut.GetSettingsAsync(Xunit.TestContext.Current.CancellationToken))!;
+        var settings = (await _sut.GetSettingsAsync())!;
         settings.IsContainerPlacementOpen.Should().BeFalse();
-        settings.ContainerPlacementClosedAt.Should().Be(Clock.GetCurrentInstant());
+        var stored = await CityPlanningDb.CityPlanningSettings.AsNoTracking().SingleAsync();
+        stored.ContainerPlacementClosedAt.Should().Be(Clock.GetCurrentInstant());
     }
 }

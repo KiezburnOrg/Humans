@@ -10,7 +10,7 @@ internal interface IApplicationRepository : IRepository
 {
     Task<MemberApplication?> GetByIdAsync(Guid applicationId, CancellationToken ct = default);
 
-    /// <summary>With <c>StateHistory</c>; unordered, the caller orders for display.</summary>
+    /// <summary>Unordered; the caller orders for display.</summary>
     Task<IReadOnlyList<MemberApplication>> GetByUserIdAsync(Guid userId, CancellationToken ct = default);
 
     /// <summary>
@@ -35,11 +35,10 @@ internal interface IApplicationRepository : IRepository
     Task AddAsync(MemberApplication application, CancellationToken ct = default);
 
     /// <summary>
-    /// Can synchronize expiry on the tier granted by this application in the same save.
     /// Does NOT delete BoardVotes — see <see cref="FinalizeAsync"/> for the
     /// approve/reject/withdraw transactional commit.
     /// </summary>
-    Task UpdateAsync(MemberApplication application, CancellationToken ct = default, bool syncTierExpiry = false);
+    Task UpdateAsync(MemberApplication application, CancellationToken ct = default);
 
     /// <summary>
     /// Persists the mutated application, optional tier grant and deletion of every <c>BoardVote</c> row for it in one
@@ -50,9 +49,6 @@ internal interface IApplicationRepository : IRepository
 
     /// <summary>Distinct voters on this application, for badge invalidation after finalize.</summary>
     Task<IReadOnlyList<Guid>> GetVoterIdsForApplicationAsync(Guid applicationId, CancellationToken ct = default);
-
-    Task<MemberApplication?> GetSubmittedForUserAsync(
-        Guid userId, CancellationToken ct = default);
 
     /// <summary>
     /// Includes <c>BoardVotes</c>; ordered by tier then <c>SubmittedAt</c>.

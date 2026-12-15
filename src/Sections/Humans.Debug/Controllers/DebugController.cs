@@ -8,12 +8,10 @@ using Humans.Debug.Models;
 using Humans.Base.Data;
 using Humans.Base.Logging;
 using Humans.Base.Controllers;
-using Humans.Base;
 using Humans.Base.Authorization;
 using Humans.Base.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Localization;
 using Serilog.Events;
 using Humans.Users.Contracts;
 
@@ -23,7 +21,7 @@ namespace Humans.Debug.Controllers;
 /// Internal and still routed: Shell's <c>SectionControllerFeatureProvider</c> relaxes MVC's <c>IsPublic</c> check. Do
 /// not "fix" a 404 by making this public.
 /// </summary>
-// Board reads everything here; the three POSTs below stay Admin.
+// Board reads everything here; the POSTs below stay Admin.
 [Authorize(Policy = PolicyNames.BoardOrAdmin)]
 [Route("Debug")]
 internal sealed class DebugController(
@@ -58,8 +56,6 @@ internal sealed class DebugController(
 
         var events = logSink.GetEvents(count, minLogLevel);
         ViewBag.LifetimeCounts = logSink.GetLifetimeCounts();
-        ViewBag.SinkStartedAt = logSink.StartedAt;
-        ViewBag.TotalEvents = logSink.TotalEvents;
         ViewBag.MinLevel = minLevel;
         return View(events);
     }
@@ -77,26 +73,9 @@ internal sealed class DebugController(
                 .OrderBy(kv => kv.Key)
                 .Select(kv => new HttpErrorCountRow(kv.Key, kv.Value))
                 .ToList(),
-            Entries: snapshot.Recent.Select(e => new HttpErrorRow(
-                e.Timestamp.ToDateTimeUtc(), e.StatusCode, e.Method, e.Url,
-                e.IpAddress, e.UserId, e.ClientLabel, e.UserAgent)).ToList());
+            Entries: snapshot.Recent);
 
         return View(vm);
-    }
-
-    [HttpGet("Maintenance")]
-    public IActionResult Maintenance() => View();
-
-    [HttpPost("Maintenance/ClearHangfireLocks")]
-    [Authorize(Policy = PolicyNames.AdminOnly)]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> ClearHangfireLocks(CancellationToken ct)
-    {
-        var deleted = await databaseDiagnostics.ClearHangfireLocksAsync(ct);
-
-        logger.LogWarning("Admin cleared {Count} stale Hangfire locks", deleted);
-        SetSuccess($"Cleared {deleted} Hangfire lock(s). Restart the app to re-register recurring jobs.");
-        return RedirectToAction(nameof(Maintenance));
     }
 
     [HttpGet("Configuration")]
@@ -141,16 +120,16 @@ internal sealed class DebugController(
             };
         }).ToList();
 
-        return View(new AdminConfigurationViewModel { Items = items });
+        return View(items);
     }
 
     // Anonymous on purpose: only migration names + counts, no sensitive data.
     [HttpGet("DbVersion")]
     [AllowAnonymous]
     [Produces("application/json")]
-    public async Task<IActionResult> DbVersion(CancellationToken ct)
+    public async Task<IActionResult> DbVersion()
     {
-        var status = await databaseDiagnostics.GetMigrationStatusAsync(ct);
+        var status = await databaseDiagnostics.GetMigrationStatusAsync();
 
         return Ok(new
         {
@@ -163,8 +142,8 @@ internal sealed class DebugController(
     }
 
     [HttpGet("Database")]
-    public async Task<IActionResult> Database(CancellationToken ct) =>
-        View(await databaseDiagnostics.GetDatabaseInfoAsync(ct));
+    public async Task<IActionResult> Database() =>
+        View(await databaseDiagnostics.GetDatabaseInfoAsync());
 
     [HttpGet("DbStats")]
     public IActionResult DbStats()
@@ -200,8 +179,10 @@ internal sealed class DebugController(
     [HttpGet("CacheStats")]
     public IActionResult CacheStats()
     {
-        var snapshot = cacheStatsProvider.GetSnapshot();
         var entryCounts = cacheStatsProvider.GetActiveEntryCounts();
+        // A reset clears lookups but leaves the cache populated.
+        var snapshot = cacheStatsProvider.GetSnapshot()
+            .UnionBy(entryCounts.Keys.Select(key => new CacheStatEntry(key, 0, 0)), e => e.KeyType, StringComparer.Ordinal);
 
         var model = new CacheStatsViewModel
         {
@@ -298,33 +279,10 @@ internal sealed class DebugController(
 
         var entries = registry.GetTimings()
             .OrderByDescending(t => t.TotalMs)
-            .Select(t => new TimingEntryViewModel
-            {
-                Operation = t.Key,
-                Count = t.Count,
-                LastMs = Math.Round(t.LastMs, 2),
-                AvgMs = Math.Round(t.AvgMs, 2),
-                MinMs = Math.Round(t.MinMs, 2),
-                MaxMs = Math.Round(t.MaxMs, 2),
-                TotalMs = Math.Round(t.TotalMs, 2),
-                LastAtUtc = t.LastAt.ToDateTimeUtc(),
-            })
             .ToList();
 
-        return View(new TimingsViewModel { Entries = entries });
+        return View(entries);
     }
-
-    [HttpGet("FormatGallery")]
-    public IActionResult FormatGallery() => View(FormatGalleryModelBuilder.Build());
-
-    [HttpGet("Translations")]
-    public IActionResult Translations(
-        [FromServices] IStringLocalizer<SharedResource> shared,
-        [FromServices] IStringLocalizerFactory localizerFactory,
-        string? set = null,
-        string? q = null,
-        bool missing = false) =>
-        View(TranslationsPageModelBuilder.Build(shared, localizerFactory, sectionCatalog, set, q, missing));
 
     private static string StatusCategory(int statusCode) => statusCode switch
     {

@@ -2,6 +2,7 @@
   src/Sections/Humans.Grants/**
   tests/Humans.Grants.Tests/**
   src/Sections/Humans.LowIncome/Controllers/LowIncomeAdminController.cs
+  src/Sections/Humans.YoungAdult/Services/YoungAdultService.cs
 -->
 <!-- freshness:flag-on-change
   Who may issue and revoke, the one-live-grant-per-person rule, expiry, the source write contract, and the notice paths.
@@ -75,20 +76,20 @@ Admin pages live at `/Grants/Admin` (`GrantsAdminController`), in the Admin side
 | Grants Admin, Admin | All manager capabilities on every program. Additionally creates and edits programs and names their managers |
 | Board | Reads every program and its grants; changes nothing |
 | UsersAdmin, Board, Admin | See a person's grants on the admin human-detail card (a program name links to its admin page only when the viewer may open it) |
-| A source section (LowIncome) | Issues and revokes under the open program whose source key it passes, through `IGrantWrite` |
+| A source section (LowIncome, YoungAdult) | Issues and revokes under the open program whose source key it passes, through `IGrantWrite` |
 | A delivering section (Tickets) | Reads a person's active grants and the program list through `IGrantService` (`GetActiveGrantsAsync`, `GetProgramSummariesAsync`) to price a ticket; never writes |
 
 ## Invariants
 
-- The authorization handlers honour request cancellation; without an HTTP context they use `CancellationToken.None`.
 - Admin program pages and edit forms render manager and actor ids through the Human component without profile links (its localized fallback for missing members), managers joined with ", " in stored order.
 - Program creation and editing resolve posted managers to their surviving ids and deduplicate them before persistence and manager audits. A missing or tombstoned manager refuses the entire save before any program field or manager row changes.
 - A person holds at most one live grant per program (filtered unique index); issuing to a holder is skipped (manual) or returns the existing id (source write). Issuance resolves merged recipient ids before deduplication and saves new grants under the survivor id. A live grant under any of the person's archived ids also counts as held, and source revocation finds it through any alias.
 - Both issuance paths refuse missing or tombstoned recipients before persistence, audit or notices. A manual batch containing any unavailable recipient is refused in full; source issuance returns `GrantWriteRefusal.RecipientUnavailable`. Merge survivors remain eligible. Reads, export and revocation still find records stored under archived ids.
 - A managers' program is filled only by hand; a source program only through `IGrantWrite` with the matching source key. A closed program takes no new grants either way.
-- At most one program per source key is open at a time (refused on create and edit), so `IGrantWrite` callers pass only their key and Grants resolves the program. Source issue/revoke return `GrantIssueResult` / `GrantRevokeResult`: no open program and overlong source references/reasons are typed refusals before mutation, audit or notices. Issuing to a holder returns the existing grant id; revoking with no live grant succeeds with `Revoked = false`. Dependency failures propagate.
+- At most one program per source key is open at a time (refused on create and edit), so `IGrantWrite` callers pass only their key and Grants resolves the program. `IGrantWrite` is an internal contract: the source section decides who qualifies and checks its own caller, then passes the actor; Grants trusts it and audits the actor. Source issue/revoke return `GrantIssueResult` / `GrantRevokeResult`: no open program and overlong source references/reasons are typed refusals before mutation, audit or notices. Issuing to a holder returns the existing grant id; revoking with no live grant succeeds with `Revoked = false`. Dependency failures propagate.
 - A program's issuer and status must be defined enum values; anything else is refused on create and edit.
 - Expiry is computed at read time from `ExpiresOn ?? program.GrantsExpireOn` against today in Europe/Madrid; no job flips state. The admin program view model orders grants by computed state, then newest issuance; service projections impose no grant display order.
+- Program, issue, revoke and resend writes read the signed-in member themselves (`GrantsCaller`): program changes need Admin or Grants Admin, grant changes a manager of that program too; Board and system callers are refused.
 - Manual revoke and resend require both program and grant IDs. The service refuses a missing grant or a grant outside that program before mutation, audit or notices; controllers translate that refusal to 404.
 - Revoking keeps the row (who, when, why); a revoked grant cannot be resent or revoked again.
 - Manual and source issuance share one persist/audit/notice pipeline. Persistence honours caller cancellation; after commit, audit and notices run with no cancellation. Batch and source issues write different audit descriptions.
@@ -97,6 +98,8 @@ Admin pages live at `/Grants/Admin` (`GrantsAdminController`), in the Admin side
 - Resend refuses a known missing or tombstoned holder before changing `NotifiedAt`, auditing or sending notices. Its pre-save recipient lookup is reused for delivery; lookup outages retain independent best-effort channel attempts. Issue and revoke emails also skip tombstones without undoing the committed grant change. Live merge survivors remain deliverable.
 - A failed email or in-app notice is logged and never fails the write; the two channels fail independently (an in-app outage still sends the email, and vice versa); a manager can resend. A successful recipient lookup supplies the email address too; if that lookup fails, the email step looks the person up again and uses that result's id, burner name, language and address.
 - Admin pages and program-level refusals are English text, including for the program managers who reach them (`memory/code/localization-admin-exempt.md`; Peter, 2026-11-08). Member-facing copy (notice, email, My grants card) is in all supported cultures.
+
+The own-profile My grants card includes active grants and grants whose revocation year, or otherwise expiry year, is the current year or later. It is omitted when that selection is empty; it is never shown on another person's profile. The admin detail card retains every state.
 
 ## Negative Access Rules
 
@@ -117,14 +120,16 @@ Admin pages live at `/Grants/Admin` (`GrantsAdminController`), in the Admin side
 
 ## Cross-Section Dependencies
 
-- **AuditLog**: `IAuditLogService.LogAsync`. Actions declared on `GrantsAuditActions` (`src/Sections/Humans.Grants/GrantsAuditActions.cs`), one `AuditActionDefinition` each: `GrantProgramCreated`, `GrantProgramEdited`, `GrantProgramManagerAdded`, `GrantProgramManagerRemoved`, `GrantIssued`, `GrantRevoked`, `GrantNoticeResent`.
+- **Audit**: `IAuditLogService.LogAsync`. Actions declared on `GrantsAuditActions` (`src/Sections/Humans.Grants/GrantsAuditActions.cs`), one `AuditActionDefinition` each: `GrantProgramCreated`, `GrantProgramEdited`, `GrantProgramManagerAdded`, `GrantProgramManagerRemoved`, `GrantIssued`, `GrantRevoked`, `GrantNoticeResent`.
 - **Users**: `IUserService.GetUserInfoAsync` (merged ids, preferred language, burner names and canonical notice address). Implements `IUserMerge`.
 - **Notifications**: `INotificationEmitter.SendAsync` (`GrantReceived`, `GrantRevoked`). Its sources are declared in `GrantsNotificationSources` (`src/Sections/Humans.Grants/GrantsNotificationSources.cs`), one `NotificationSourceDefinition` each: `GrantReceived` (informational, to the grant holder: a grant issued to the person, or its notice resent); `GrantRevoked` (informational, to the former holder: a grant the person held was revoked).
 - **Email**: `IEmailService.SendAsync`; contributes `IEmailPreviewContributor` samples.
 - **Settings**: `ISettingsService.GetAllEventSettingsAsync` (the events a program can be for, and naming them), `GetActiveEventSettings` (the new-program default).
 - **LowIncome** (caller): issues and revokes through `IGrantWrite` with source key `low-income`.
+- **YoungAdult** (caller): finds its open program and event in `GetProgramSummariesAsync`, reads holdings with `GetActiveGrantsAsync`, and issues through `IGrantWrite` with source key `young-adult`, the Didit session id as `sourceRef`.
 - **Gdpr**: implements `IUserDataContributor` (slices `Grants`, `GrantDecisions`).
-- Email and Tickets do not know Grants exists; delivery of the thing (e.g. a vendor code) is a later, separate concern.
+- **Tickets** (reader): `IGrantService` to price a ticket from a person's active grants and to pick programs in its price rules; never writes.
+- Email does not know Grants exists.
 
 ## Architecture
 
@@ -140,11 +145,11 @@ Admin manager and batch-recipient lists share `Humans.initHumanSelectionList` in
 
 | Public interface | Methods | Notes |
 |---|---:|---|
-| `I<Section>Service` | — | None: no section reads grants |
-| `IGrantWrite` | 2 | `IssueAsync(sourceKey, userId, sourceRef?, actor)` / `RevokeAsync(sourceKey, userId, reason?, actor)` for source sections (LowIncome today); a cross-section write is unavoidable because the source decides who qualifies |
+| `IGrantService` | 2 | `GetActiveGrantsAsync(userId)` / `GetProgramSummariesAsync()` for delivering sections (Tickets prices a ticket) and source sections (YoungAdult finds its open program; each summary carries the event id, source key and open flag) |
+| `IGrantWrite` | 2 | `IssueAsync(sourceKey, userId, sourceRef?, actor)` / `RevokeAsync(sourceKey, userId, reason?, actor)` for source sections (LowIncome, YoungAdult); an internal contract: the source checks its own caller and passes the actor, which Grants audits; a cross-section write is unavoidable because the source decides who qualifies |
 
 - `GrantService` lives in `Services/` and never imports `Microsoft.EntityFrameworkCore`; `GrantRepository` (Singleton over `IDbContextFactory<GrantsDbContext>`) is the only path to the tables.
 - No caching decorator: a handful of programs, read on a few admin pages and one profile card.
 - Display stitching through `<vc:human>`.
 
-`GrantService` is one class (partial files by area: grants, programs, GDPR); it news up no helper classes.
+`GrantService` is one class in one file; it news up no helper classes.

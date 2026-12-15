@@ -27,14 +27,8 @@ internal `IProfilePictureService` under `Services/`; the unified User+Profile re
 
 ### ProfileService (Scoped — `IProfilePictureService`)
 
-Repository: `IUserRepository` (read-only profile methods - fetches profile row to resolve
-storage paths).
-
-| Table | R/W |
-|-------|-----|
-| Profiles | R (storage-path lookup) |
-
-Uses `IFileStorage` to read picture bytes. No picture mutations or `IMemoryCache`; writes belong to
+No repository. Resolves the picture's file key and content type from the cached `UserInfo`
+(`IUserService.GetRawUserInfoAsync`), then reads the bytes through `IFileStorage`. No picture mutations or `IMemoryCache`; writes belong to
 the profile-edit flow below.
 
 ### ProfileEditorService (Scoped)
@@ -145,7 +139,7 @@ restore state transitions.
 ### HumanLifecycleService (Scoped)
 
 No repository. Fans out over `IUserService`, `INotificationEmitter`,
-`INotificationAutoResolve`, `IAuditLogService`, `IHumansMetrics`. No direct
+`INotificationAutoResolve`, `IAuditLogService`. No direct
 DB access or cache. All `Profile.State` writes go through `IUserService`, the
 unified user/profile write surface which invalidates its read model downstream.
 
@@ -156,9 +150,16 @@ No repository. Implements `SuspendNonCompliantMembersJob`'s body
 have not re-consented after the grace period and runs each suspension's
 downstream side effects. Cross-section calls via `IUserService`,
 `IConsentService` (who is past the consent deadline), `IEmailService`, the section's own `UsersEmails` builder, `INotificationEmitter`,
-`IAuditLogService` and `IHumansMetrics`. Google access ends at the next Google reconciliation,
+`IAuditLogService`. Google access ends at the next Google reconciliation,
 which excludes suspended humans. No direct DB access or `IMemoryCache`.
-Per-member suspension metrics stay here; run success/failure metrics belong to the scheduled job.
+Per-member suspension metrics stay here.
+
+### UsersMetricsService (Singleton, hosted)
+
+No repository, no cache. Polled gauge service: reads `IUserService.GetAllUserInfosAsync`
+to publish `humans.humans_total` (by status), `humans.pending_volunteers` and
+`humans.pending_deletions`, and owns the `humans.members_suspended_total` counter that
+`HumanLifecycleService` and `NonCompliantMemberSuspension` increment.
 
 ### UsersEmails (Scoped, internal)
 
@@ -218,7 +219,7 @@ a single cached read-model fanning out over the User + Profile section's
 unified persistence layer. Implements `IUserDataContributor`,
 `IUserMerge`.
 
-Cross-section calls via `IAdminAuthorizationService` and `IAuditLogService` (admin stub-profile creation after save). No direct
+Cross-section calls via `IAuditLogService` (admin stub-profile creation after save). No direct
 `IMemoryCache` — caching is in the Singleton decorator.
 
 ### CachingUserService (Singleton, `Humans.Users.Data`)
@@ -309,6 +310,22 @@ Cache: per-section `IUserMerge` implementations invalidate their own
 caches; the unified read-model is refreshed via the section-internal
 `IUserInfoSliceRefresher`.
 
+### EmailConfirmationService (Scoped, internal)
+
+Repository: `IUserRepository`.
+
+| Table | R/W |
+|-------|-----|
+| UserEmails | R (pending row behind the link, other holders of the address) |
+
+The emailed confirmation link for every added address: a time-limited
+Data Protection token (`Users.EmailConfirmation`, one hour) bound to the asking
+account and the pending `UserEmails` row. Writes go through `IUserManagement`
+(`UpdateUserEmailAsync`); a link that hits an address confirmed on another
+account resolves through `IAccountMergeService.MergeAsync`. The merge notice is
+sent via `UsersEmails` and `IEmailService`, both resolved from `IServiceProvider`
+at send time. No cache.
+
 ### DuplicateAccountService (Scoped)
 
 No repository.
@@ -319,12 +336,10 @@ No repository.
 
 Detection-only: loads the cached `UserInfo` read-model via
 `IUserService.GetAllUserInfosAsync` (full user base in memory, normalize for
-gmail/googlemail equivalence), then counts active teams / role assignments
-per involved user, with each user's membership tier and consent review. Resolution is delegated to
-`AccountMergeService.MergeAsync`. **No DB access.** Cross-section calls via
-`IUserService` (in-section, through the internal `IUserManagement`), `ITeamService`, `ISystemRoleService`,
-`IGovernanceService`, `IConsentService`, `IAuditLogService` and `IAuditViewerService` (the
-already-flagged `DuplicateAccountFlagged` entries). No cache.
+gmail/googlemail equivalence).
+Resolution is delegated to `AccountMergeService.MergeAsync`. **No DB access.**
+Reads use `IUserService` (in-section, through the internal `IUserManagement`). `IAuditLogService` and `IAuditViewerService` record
+and deduplicate `DuplicateAccountFlagged` entries. No cache.
 
 ### ExternalLoginService (Scoped)
 
@@ -338,14 +353,6 @@ create), `IUserEmailService` (`ReconcileOAuthIdentityAsync` — the sole
 caller, pinned by HUM0005; `FindByAddressAsync` for the verified-email
 owner), and `IClock`. No direct DB access, no
 `IMemoryCache`. Implements `IExternalLoginService`.
-
-### UsersAudienceService (Scoped)
-
-No repository. Pure read orchestration over `IUserService`
-(`GetAllUserInfosAsync`) and Tickets' `ITicketService`
-(`GetTicketOrdersAsync`) to segment accounts by profile-completion /
-ticket-purchase status for the admin audience dashboard. No direct DB
-access, no cache.
 
 ---
 

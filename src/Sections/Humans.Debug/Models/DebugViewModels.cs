@@ -11,11 +11,6 @@ internal sealed class ConfigurationItemViewModel
     public string Importance { get; set; } = "optional";
 }
 
-internal sealed class AdminConfigurationViewModel
-{
-    public List<ConfigurationItemViewModel> Items { get; set; } = [];
-}
-
 internal sealed class DbStatsViewModel
 {
     public long TotalQueryCount { get; set; }
@@ -69,21 +64,4 @@ internal sealed class DecoratorCacheStatEntryViewModel
     public long BulkInvalidations { get; set; }
     public double HitRatePercent { get; set; }
     public bool IsWarmedUp { get; set; }
-}
-
-internal sealed class TimingsViewModel
-{
-    public List<TimingEntryViewModel> Entries { get; set; } = [];
-}
-
-internal sealed class TimingEntryViewModel
-{
-    public string Operation { get; set; } = string.Empty;
-    public long Count { get; set; }
-    public double LastMs { get; set; }
-    public double AvgMs { get; set; }
-    public double MinMs { get; set; }
-    public double MaxMs { get; set; }
-    public double TotalMs { get; set; }
-    public DateTime LastAtUtc { get; set; }
 }

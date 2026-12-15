@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Finance.Contracts;
 using Humans.Holded.Contracts;
 using Humans.Store.Contracts;
@@ -11,7 +11,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
-using Xunit;
 
 namespace Humans.Store.Tests.Services;
 
@@ -19,6 +18,8 @@ namespace Humans.Store.Tests.Services;
 /// collection, every gateway line is reconciled, a missing line books nothing, and a rerun is a no-op.</summary>
 public class InvoiceBookingTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
+
     private const string Gateway = "gw-1";
     private const string DocId = "doc-1";
     private const int CampAccount = 43_000_001;
@@ -89,10 +90,12 @@ public class InvoiceBookingTests
         });
 
         var clock = new FakeClock(Instant.FromUtc(2026, 9, 1, 10, 0));
+        var orderSettings = Substitute.For<Humans.Settings.Contracts.ISettingsService>();
         var orders = new Service(
-            _repo, _audit, Substitute.For<IAuditViewerService>(), Substitute.For<Humans.Camps.Contracts.ICampService>(), Substitute.For<Humans.Teams.Contracts.ITeamService>(), Substitute.For<Humans.Permissions.Contracts.IPermissionService>(), new FakeClock(Instant.FromUtc(2026, 9, 1, 10, 0)), Substitute.For<Humans.Settings.Contracts.ISettingsService>(), _stripe,
-            new CatalogService(_repo, _audit, new FakeClock(Instant.FromUtc(2026, 9, 1, 10, 0)), _holded, NullLogger<CatalogService>.Instance), NullLogger<Service>.Instance);
-        _booking = new InvoiceService(_repo, _audit, clock, _holded, _write, _stripe, _finance, orders, NullLogger<InvoiceService>.Instance);
+            _repo, _audit, Substitute.For<IAuditViewerService>(), Substitute.For<Humans.Camps.Contracts.ICampService>(), Substitute.For<Humans.Teams.Contracts.ITeamService>(), Substitute.For<Humans.Permissions.Contracts.IPermissionService>(), new FakeClock(Instant.FromUtc(2026, 9, 1, 10, 0)), orderSettings, _stripe,
+            new CatalogService(_repo, _audit, new FakeClock(Instant.FromUtc(2026, 9, 1, 10, 0)), _holded, new StoreEvents(orderSettings, clock), TestStoreCaller.Create(Caller), NullLogger<CatalogService>.Instance),
+            new StoreEvents(orderSettings, clock), TestStoreCaller.Create(Caller), NullLogger<Service>.Instance);
+        _booking = new InvoiceService(_repo, _audit, clock, _holded, _write, _stripe, _finance, orders, TestStoreCaller.Create(Caller), NullLogger<InvoiceService>.Instance);
     }
 
     private void Charge(string pi, decimal amount, Instant created, bool fedToHolded = true)
@@ -102,7 +105,7 @@ public class InvoiceBookingTests
             Id = Guid.NewGuid(),
             OrderId = _order.Id,
             AmountEur = amount,
-            Method = PaymentMethod.Stripe,
+            MethodName = PaymentMethod.Stripe,
             Status = PaymentStatus.Paid,
             StripePaymentIntentId = pi,
             ReceivedAt = created,
@@ -119,10 +122,10 @@ public class InvoiceBookingTests
             });
     }
 
-    private Task<InvoiceBookingState> BookAsync() => _booking.BookAsync(_order.Id, Guid.NewGuid(), TestContext.Current.CancellationToken);
+    private Task<InvoiceBookingState> BookAsync() => _booking.As(Caller, Guid.NewGuid()).BookAsync(_order.Id);
 
     [HumansFact]
-    public async Task A_charge_crossing_the_total_pays_only_the_rest_and_books_the_excess_as_a_collection()
+    public async Task Book_ChargeOverTotal_BooksExcessAsCollection()
     {
         Charge("pi_1", 60m, FirstCharge);
         Charge("pi_2", 50m, SecondCharge);
@@ -143,7 +146,7 @@ public class InvoiceBookingTests
     }
 
     [HumansFact]
-    public async Task A_charge_missing_from_the_feed_books_nothing_and_waits()
+    public async Task Book_ChargeMissingFromFeed_BooksNothing()
     {
         Charge("pi_1", 60m, FirstCharge);
         Charge("pi_2", 40m, SecondCharge, fedToHolded: false);
@@ -158,7 +161,7 @@ public class InvoiceBookingTests
     }
 
     [HumansFact]
-    public async Task A_rerun_of_a_booked_order_posts_nothing()
+    public async Task Book_AlreadyBookedOrder_PostsNothing()
     {
         Charge("pi_1", 100m, FirstCharge);
         await BookAsync();
@@ -174,7 +177,7 @@ public class InvoiceBookingTests
     }
 
     [HumansFact]
-    public async Task A_refund_goes_back_to_the_contact_and_its_line_is_reconciled()
+    public async Task Book_Refund_GoesBackToContact()
     {
         // EUR 110 charged on a EUR 100 invoice, EUR 10 refunded in Stripe.
         Charge("pi_1", 110m, FirstCharge);
@@ -184,7 +187,7 @@ public class InvoiceBookingTests
             Id = Guid.NewGuid(),
             OrderId = _order.Id,
             AmountEur = -10m,
-            Method = PaymentMethod.Refund,
+            MethodName = PaymentMethod.Refund,
             Status = PaymentStatus.Paid,
             ExternalRef = "re_1",
             ReceivedAt = refundedAt,
@@ -204,7 +207,7 @@ public class InvoiceBookingTests
     }
 
     [HumansFact]
-    public async Task A_camp_account_off_zero_after_posting_hands_the_order_over_and_does_not_send()
+    public async Task Book_CampAccountOffZero_HandsOrderOver()
     {
         Charge("pi_1", 100m, FirstCharge);
         _holded.GetAccountBalancesAsync(Arg.Any<CancellationToken>())
@@ -218,7 +221,7 @@ public class InvoiceBookingTests
     }
 
     [HumansFact]
-    public async Task A_step_failing_after_a_post_hands_the_order_over_and_a_rerun_posts_nothing()
+    public async Task Book_StepFailsAfterPost_HandsOrderOver()
     {
         Charge("pi_1", 110m, FirstCharge);
         _write.WhenForAnyArgs(w => w.ReconcileBankMovementAsync(default!, default!, default!))

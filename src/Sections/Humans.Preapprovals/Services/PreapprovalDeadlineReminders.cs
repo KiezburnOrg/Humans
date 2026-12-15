@@ -2,9 +2,8 @@ using System.Transactions;
 using Humans.Base.Interfaces;
 using Humans.Preapprovals.Data;
 using static Humans.Preapprovals.Services.PreapprovalService;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
-using Humans.Notifications.Contracts;
 using Humans.Preapprovals.Contracts;
 using Humans.Preapprovals.Domain;
 using NodaTime;
@@ -49,11 +48,7 @@ internal sealed class PreapprovalDeadlineReminders(
                 {
                     await RemindAsync(grant, kind.Value, today, ct);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     failures.Add(ex);
                     logger.LogError(ex, "Pre-approval {Kind} reminder failed for grant {GrantId}", kind, grant.Id);
@@ -85,8 +80,6 @@ internal sealed class PreapprovalDeadlineReminders(
                 return;
 
             info = ToInfo(fresh);
-            var priority = kind == ReminderKind.D3 ? NotificationPriority.High : NotificationPriority.Normal;
-            await notices.NotifyFileByAsync(info, "Preapprovals_Notice_Reminder", priority, ct, propagateFailures: true);
             await notices.EmailAsync(info, PreapprovalNoticeKind.DeadlineReminder, detail: null, ct, propagateFailures: true);
             await repository.AddReminderSentAsync(new ReminderSent
             {
@@ -97,10 +90,10 @@ internal sealed class PreapprovalDeadlineReminders(
             }, ct);
             scope.Complete();
         }
-        await auditLog.LogAsync(PreapprovalsAuditActions.PreapprovalReminderSent, AuditEntityTypes.Grant, fresh.Id,
+        await auditLog.LogAsync(PreapprovalsAuditActions.PreapprovalReminderSent, PreapprovalsAuditSubjectTypes.Grant, fresh.Id,
             $"{(kind == ReminderKind.D3 ? LastReminderDays : FirstReminderDays)}-day reminder sent: " +
             $"{Euros(fresh.MaxAmount)} under \"{fresh.Program.Name}\", claim by {fresh.Program.ClaimBy.ToInvariantDate()} ({info.DaysLeft(today)} days left).",
-            ReminderJobName, relatedEntityId: fresh.ProgramId, relatedEntityType: AuditEntityTypes.Program);
+            ReminderJobName, targetId: fresh.ProgramId, targetType: PreapprovalsAuditSubjectTypes.Program);
     }
 
     /// <summary>D3 inside the last three days, D14 inside the last fourteen, nothing past the deadline.</summary>

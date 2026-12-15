@@ -59,11 +59,9 @@ internal sealed class EventSettingsViewModel
     public bool IsActive { get; set; }
 }
 
-internal sealed record EventSettingsFormError(string Message);
-
 internal sealed record EventSettingsParseResult(
     EventSettingsInfo? Settings,
-    IReadOnlyList<EventSettingsFormError> Errors)
+    IReadOnlyList<(string FieldName, string Message)> Errors)
 {
     public bool Success => Settings is not null && Errors.Count == 0;
 }
@@ -120,11 +118,11 @@ internal static class EventSettingsFormMapper
 
     internal static EventSettingsParseResult Parse(EventSettingsViewModel model)
     {
-        var errors = new List<EventSettingsFormError>();
+        var errors = new List<(string FieldName, string Message)>();
 
         var parsedDate = LocalDatePattern.Iso.Parse(model.GateOpeningDate);
         if (!parsedDate.Success)
-            errors.Add(new EventSettingsFormError("Invalid date format."));
+            errors.Add((nameof(model.GateOpeningDate), "Gate opening date could not be read. Use year-month-day, like 2026-06-05."));
 
         Instant? earlyEntryClose = null;
         if (!string.IsNullOrEmpty(model.EarlyEntryClose))
@@ -133,7 +131,7 @@ internal static class EventSettingsFormMapper
             if (parsedInstant.Success)
                 earlyEntryClose = parsedInstant.Value;
             else
-                errors.Add(new EventSettingsFormError("Invalid UTC instant format."));
+                errors.Add((nameof(model.EarlyEntryClose), "Early entry close could not be read. Use a UTC time, like 2026-06-05T14:30:00Z."));
         }
 
         LocalTime? strikeStartTime = null;
@@ -143,16 +141,14 @@ internal static class EventSettingsFormMapper
             if (parsedTime.Success)
                 strikeStartTime = parsedTime.Value;
             else
-                errors.Add(new EventSettingsFormError("Invalid strike start time; use HH:mm."));
+                errors.Add((nameof(model.StrikeStartTime), "Strike start time could not be read. Use a 24-hour time, like 12:00."));
         }
 
-        var earlyEntryCapacity = ParseDictionary(
-            model.EarlyEntryCapacityJson, nameof(model.EarlyEntryCapacityJson), errors) ?? [];
+        var earlyEntryCapacity = ParseDictionary(model.EarlyEntryCapacityJson, nameof(model.EarlyEntryCapacityJson), errors) ?? [];
 
         var barriosAllocation = string.IsNullOrWhiteSpace(model.BarriosEarlyEntryAllocationJson)
             ? null
-            : ParseDictionary(
-                model.BarriosEarlyEntryAllocationJson, nameof(model.BarriosEarlyEntryAllocationJson), errors);
+            : ParseDictionary(model.BarriosEarlyEntryAllocationJson, nameof(model.BarriosEarlyEntryAllocationJson), errors);
 
         if (errors.Count > 0)
             return new EventSettingsParseResult(null, errors);
@@ -190,7 +186,7 @@ internal static class EventSettingsFormMapper
     private static LocalTimePattern TimeOfDay => DateFormattingExtensions.TimeOfDayPattern;
 
     private static Dictionary<int, int>? ParseDictionary(
-        string? json, string fieldName, List<EventSettingsFormError> errors)
+        string? json, string fieldName, List<(string FieldName, string Message)> errors)
     {
         if (string.IsNullOrWhiteSpace(json))
             return null;
@@ -201,7 +197,7 @@ internal static class EventSettingsFormMapper
         }
         catch (JsonException ex)
         {
-            errors.Add(new EventSettingsFormError($"Invalid JSON: {ex.Message}"));
+            errors.Add((fieldName, $"Invalid JSON: {ex.Message}"));
             return null;
         }
     }

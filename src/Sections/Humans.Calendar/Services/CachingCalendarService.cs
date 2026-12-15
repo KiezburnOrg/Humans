@@ -26,29 +26,6 @@ internal sealed class CachingCalendarService(
         Guid? teamId = null, CancellationToken ct = default) =>
         WithInnerAsync(inner => inner.ComposeOccurrencesAsync(events, from, to, viewerZone, teamId, ct));
 
-    public async Task<CalendarEventDetail?> GetEventByIdAsync(Guid id, CancellationToken ct = default)
-    {
-        var info = await GetAsync(id, ct);
-        if (info is null) return null;
-
-        return new CalendarEventDetail(
-            info.Id,
-            info.Title,
-            info.Description,
-            info.Location,
-            info.LocationUrl,
-            info.OwningTeamId,
-            info.StartUtc,
-            info.EndUtc,
-            info.IsAllDay,
-            info.RecurrenceRule,
-            info.RecurrenceTimezone,
-            info.CreatedAt,
-            info.UpdatedAt,
-            info.StartDate,
-            info.EndDateExclusive);
-    }
-
     public async Task<IReadOnlyList<CalendarEventInfo>> GetAllEventInfosAsync(CancellationToken ct = default)
     {
         await EnsureWarmedAsync(ct);
@@ -59,39 +36,42 @@ internal sealed class CachingCalendarService(
         await GetAsync(id, ct);
 
     public async Task<CalendarEventMutationResult> CreateEventWithResultAsync(
-        CreateCalendarEventDto dto, Guid createdByUserId, CancellationToken ct = default)
+        CreateCalendarEventDto dto, CancellationToken ct = default)
     {
-        var result = await MutateWithResultAsync(inner => inner.CreateEventWithResultAsync(dto, createdByUserId, ct));
+        var result = await MutateWithResultAsync(inner => inner.CreateEventWithResultAsync(dto, ct));
         if (result.Succeeded && result.Event is not null)
             await ReplaceAsync(result.Event.Id, CancellationToken.None);
         return result;
     }
 
     public async Task<CalendarEventMutationResult> UpdateEventWithResultAsync(
-        Guid id, CreateCalendarEventDto dto, Guid updatedByUserId, CancellationToken ct = default)
+        Guid id, CreateCalendarEventDto dto, CancellationToken ct = default)
     {
-        var result = await MutateWithResultAsync(inner => inner.UpdateEventWithResultAsync(id, dto, updatedByUserId, ct));
+        var result = await MutateWithResultAsync(inner => inner.UpdateEventWithResultAsync(id, dto, ct));
         if (result.Succeeded)
             await ReplaceAsync(id, CancellationToken.None);
         return result;
     }
 
-    public async Task DeleteEventAsync(Guid id, Guid deletedByUserId, CancellationToken ct = default)
+    public async Task DeleteEventAsync(Guid id, CancellationToken ct = default)
     {
-        await WithInnerAsync(inner => inner.DeleteEventAsync(id, deletedByUserId, ct));
-        await ReplaceAsync(id, CancellationToken.None);
+        await MutateEventAsync(id, async inner =>
+        {
+            await inner.DeleteEventAsync(id, ct);
+            return true;
+        });
     }
 
     public Task<bool> CancelOccurrenceAsync(
-        Guid eventId, Instant? originalOccurrenceStartUtc, Guid userId, CancellationToken ct = default, LocalDate? originalDate = null) =>
-        MutateOccurrenceAsync(eventId, inner => inner.CancelOccurrenceAsync(eventId, originalOccurrenceStartUtc, userId, ct, originalDate));
+        Guid eventId, Instant? originalOccurrenceStartUtc, CancellationToken ct = default, LocalDate? originalDate = null) =>
+        MutateEventAsync(eventId, inner => inner.CancelOccurrenceAsync(eventId, originalOccurrenceStartUtc, ct, originalDate));
 
     public Task<bool> OverrideOccurrenceAsync(
         Guid eventId, Instant? originalOccurrenceStartUtc, OverrideOccurrenceDto dto,
-        Guid userId, CancellationToken ct = default, LocalDate? originalDate = null) =>
-        MutateOccurrenceAsync(eventId, inner => inner.OverrideOccurrenceAsync(eventId, originalOccurrenceStartUtc, dto, userId, ct, originalDate));
+        CancellationToken ct = default, LocalDate? originalDate = null) =>
+        MutateEventAsync(eventId, inner => inner.OverrideOccurrenceAsync(eventId, originalOccurrenceStartUtc, dto, ct, originalDate));
 
-    private async Task<bool> MutateOccurrenceAsync(Guid eventId, Func<ICalendarService, Task<bool>> action)
+    private async Task<bool> MutateEventAsync(Guid eventId, Func<ICalendarService, Task<bool>> action)
     {
         var completed = false;
         try
@@ -143,19 +123,4 @@ internal sealed class CachingCalendarService(
         return await action(inner);
     }
 
-    private async Task WithInnerAsync(Func<ICalendarService, Task> action)
-    {
-        var clear = true;
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var inner = scope.ServiceProvider.GetRequiredKeyedService<ICalendarService>(InnerServiceKey);
-            await action(inner);
-            clear = false;
-        }
-        finally
-        {
-            if (clear) Clear();
-        }
-    }
 }

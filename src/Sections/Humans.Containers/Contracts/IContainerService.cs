@@ -8,31 +8,34 @@ public interface IContainerService : IApplicationService
     Task<IReadOnlyList<ContainerDto>> GetByCampAsync(Guid campId, CancellationToken ct = default);
     Task<IReadOnlyList<ContainerDto>> GetAllAsync(CancellationToken ct = default);
     Task<ContainerDto?> GetByIdAsync(Guid id, CancellationToken ct = default);
-    Task<ContainerMutationResult<ContainerDto>> CreateAsync(ContainerData data, Guid actorUserId, CancellationToken ct = default);
-    Task<ContainerMutationResult<ContainerDto>> UpdateAsync(Guid id, ContainerData data, Guid actorUserId, CancellationToken ct = default);
-    Task DeleteAsync(Guid id, Guid actorUserId, CancellationToken ct = default);
+    Task<ContainerMutationResult<ContainerDto>> CreateAsync(ContainerData data, CancellationToken ct = default);
+    Task<ContainerMutationResult<ContainerDto>> UpdateAsync(Guid id, ContainerData data, CancellationToken ct = default);
+    Task DeleteAsync(Guid id, CancellationToken ct = default);
 
-    Task<IReadOnlyList<ContainerPlacementDto>> GetPlacementsByYearAsync(int year, CancellationToken ct = default);
-    Task<ContainerMutationResult<ContainerPlacementDto>> SavePlacementAsync(Guid containerId, int year, string geoJson, Guid actorUserId, CancellationToken ct = default);
-    Task ClearPlacementAsync(Guid containerId, int year, Guid actorUserId, CancellationToken ct = default);
+    // The placement calls throw when the event does not exist: callers resolve it first.
+    Task<IReadOnlyList<ContainerPlacementDto>> GetPlacementsForEventAsync(Guid eventSettingsId, CancellationToken ct = default);
+    Task<ContainerMutationResult<ContainerPlacementDto>> SavePlacementAsync(Guid containerId, Guid eventSettingsId, string geoJson, CancellationToken ct = default);
+    Task ClearPlacementAsync(Guid containerId, Guid eventSettingsId, CancellationToken ct = default);
 
-    /// <summary>Returns a refusal key when the container has no placement row for the year.</summary>
+    /// <summary>Returns a refusal key when the container has no placement row for the event.</summary>
     Task<ContainerMutationResult<ContainerPlacementDto>> UpdatePlacementNotesAsync(
         Guid containerId,
-        int year,
+        Guid eventSettingsId,
         string? notes,
         ContainerImageUpload? image,
         bool removeImage,
-        Guid actorUserId,
         CancellationToken ct = default);
 
-    /// <summary>Includes every camp with a season in the year, even one with no containers.</summary>
-    Task<ContainerAdminOverview> GetAdminOverviewAsync(int year, CancellationToken ct = default);
+    /// <summary>
+    /// The event's placed containers as a GeoJSON FeatureCollection: every camp's for Camps Admin, Admin and the
+    /// city-planning team, otherwise the camps the caller leads; null when they lead none. Never phase-gated.
+    /// </summary>
+    Task<string?> ExportPlacementsAsGeoJsonAsync(Guid eventSettingsId, CancellationToken ct = default);
+
+    /// <summary>Includes every camp with a season in the event, even one with no containers.</summary>
+    Task<IReadOnlyList<ContainerCampGroup>> GetAdminOverviewAsync(Guid eventSettingsId, CancellationToken ct = default);
 
 }
-
-public record ContainerAdminOverview(
-    IReadOnlyList<ContainerCampGroup> CampGroups);
 
 public record ContainerCampGroup(
     Guid CampId,
@@ -53,14 +56,19 @@ public record ContainerImageDto(Guid Id, string Url, string? FileName)
 
 public record ContainerDto(
     Guid Id,
-    Guid CampId,
+    Guid? CampId,
     string Name,
     string? Description,
-    IReadOnlyList<ContainerImageDto> Images);
+    IReadOnlyList<ContainerImageDto> Images)
+{
+    public Guid? DepartmentId { get; init; }
+    public string? RegistrationNumber { get; init; }
+    public string? OwnerName { get; init; }
+}
 
 public record ContainerPlacementDto(
     Guid ContainerId,
-    int Year,
+    Guid EventSettingsId,
     string? LocationGeoJson,
     string? PlacementNotes,
     string? PlacementImageUrl,
@@ -73,13 +81,22 @@ public record ContainerPlacementDto(
 }
 
 public record ContainerData(
-    Guid CampId,
+    Guid? CampId,
     string Name,
     string? Description,
     IReadOnlyList<ContainerImageUpload>? NewImages = null,
     IReadOnlyList<Guid>? RemoveImageIds = null
-);
+)
+{
+    // Camp and map forms never carry an inventory edit, even when submitted by an admin.
+    internal InventoryEdit? Inventory { get; init; }
+}
+
+internal sealed record InventoryEdit(Guid? DepartmentId, string? RegistrationNumber);
 
 /// <summary>Successful owner DTO or a refusal key and arguments for caller localization.</summary>
 public sealed record ContainerMutationResult<T>(T? Value, string? ErrorKey = null, object[]? ErrorArgs = null)
-    where T : class;
+    where T : class
+{
+    internal string? ErrorField { get; init; }
+}

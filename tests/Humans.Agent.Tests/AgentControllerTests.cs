@@ -17,17 +17,16 @@ namespace Humans.Agent.Tests;
 public class AgentControllerTests
 {
     [HumansFact]
-    public async Task Ask_rejects_an_over_cap_message_with_400_before_any_work()
+    public async Task Ask_MessageOverCap_Is400()
     {
         var agent = Substitute.For<IAgentService>();
         var controller = MakeController(agent, enabled: true);
 
         await controller.Ask(
-            new AgentAskRequest { Message = new string('x', AgentAskRequest.MaxMessageLength + 1) },
-            TestContext.Current.CancellationToken);
+            new AgentAskRequest { Message = new string('x', AgentAskRequest.MaxMessageLength + 1) });
 
         controller.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        agent.DidNotReceiveWithAnyArgs().AskAsync(default!, default);
+        agent.DidNotReceiveWithAnyArgs().AskAsync(default!);
     }
 
     [HumansTheory]
@@ -35,21 +34,20 @@ public class AgentControllerTests
     [InlineData("")]
     [InlineData(" \t\r\n")]
     [InlineData("\u00a0")]
-    public async Task Ask_rejects_a_blank_message_with_400_before_turn_setup(string? message)
+    public async Task Ask_BlankMessage_Is400(string? message)
     {
         var agent = Substitute.For<IAgentService>();
         var controller = MakeController(agent, enabled: false);
 
         await controller.Ask(
-            new AgentAskRequest { Message = message! },
-            TestContext.Current.CancellationToken);
+            new AgentAskRequest { Message = message! });
 
         controller.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        agent.DidNotReceiveWithAnyArgs().AskAsync(default!, default);
+        agent.DidNotReceiveWithAnyArgs().AskAsync(default!);
     }
 
     [HumansFact]
-    public async Task Ask_accepts_a_message_at_exactly_the_cap()
+    public async Task Ask_MessageAtCap_IsAccepted()
     {
         // Enabled=false stops the turn at 503 right after the length guard,
         // proving an at-cap message passes the guard itself.
@@ -57,14 +55,13 @@ public class AgentControllerTests
         var controller = MakeController(agent, enabled: false);
 
         await controller.Ask(
-            new AgentAskRequest { Message = new string('x', AgentAskRequest.MaxMessageLength) },
-            TestContext.Current.CancellationToken);
+            new AgentAskRequest { Message = new string('x', AgentAskRequest.MaxMessageLength) });
 
         controller.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
     }
 
     [HumansFact]
-    public async Task Ask_answers_403_before_streaming_when_the_conversation_is_someone_elses()
+    public async Task Ask_SomeoneElsesConversation_Is403()
     {
         var agent = Substitute.For<IAgentService>();
         agent.AskAsync(Arg.Any<AgentTurnRequest>(), Arg.Any<CancellationToken>())
@@ -72,8 +69,7 @@ public class AgentControllerTests
         var controller = MakeController(agent, enabled: true);
 
         await controller.Ask(
-            new AgentAskRequest { Message = "hi", ConversationId = Guid.NewGuid() },
-            TestContext.Current.CancellationToken);
+            new AgentAskRequest { Message = "hi", ConversationId = Guid.NewGuid() });
 
         controller.Response.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
         controller.Response.ContentType.Should().BeNull("no event stream was opened");
@@ -86,51 +82,6 @@ public class AgentControllerTests
             yield break;
 #pragma warning restore CS0162
         }
-    }
-
-    [HumansFact]
-    public async Task Ask_CancelsAtViewerResolutionBeforeTurnSetup()
-    {
-        using var request = new CancellationTokenSource();
-        var agent = Substitute.For<IAgentService>();
-        var controller = MakeController(agent, enabled: false);
-        controller.HttpContext.RequestAborted = request.Token;
-        var body = new AgentAskRequest { Message = "hi" };
-        await controller.Ask(body, request.Token);
-        controller.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
-
-        await request.CancelAsync();
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.Ask(body, request.Token));
-        agent.DidNotReceiveWithAnyArgs().AskAsync(default!, default);
-    }
-
-    [HumansTheory]
-    [InlineData("Conversations")]
-    [InlineData("Conversation")]
-    [InlineData("ConversationDetail")]
-    public async Task ConversationPages_CancelAtViewerResolution(string page)
-    {
-        using var request = new CancellationTokenSource();
-        var agent = Substitute.For<IAgentService>();
-        agent.GetHistoryAsync(Arg.Any<Guid>(), Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns([]);
-        var controller = MakeController(agent, enabled: true);
-        controller.HttpContext.RequestAborted = request.Token;
-        var id = Guid.NewGuid();
-        Task<IActionResult> ReadPageAsync() => page switch
-        {
-            "Conversations" => controller.Conversations(cancellationToken: request.Token),
-            "Conversation" => controller.Conversation(id, request.Token),
-            "ConversationDetail" => controller.ConversationDetail(id, request.Token),
-            _ => throw new ArgumentOutOfRangeException(nameof(page)),
-        };
-        var healthy = await ReadPageAsync();
-        if (string.Equals(page, "Conversations", StringComparison.Ordinal))
-            healthy.Should().BeOfType<ViewResult>();
-        else
-            healthy.Should().BeOfType<NotFoundResult>();
-        await request.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(ReadPageAsync);
     }
 
     [HumansTheory]
@@ -176,7 +127,7 @@ public class AgentControllerTests
 
         var settings = Substitute.For<IAgentSettingsService>();
         settings.Current.Returns(new AgentSettingsDto(
-            Enabled: enabled, Model: "m",
+            Enabled: enabled,
             DailyMessageCap: 10, HourlyMessageCap: 5, DailyTokenCap: 50_000,
             RetentionDays: 30, UpdatedAt: Instant.MinValue));
 

@@ -34,6 +34,18 @@ public class DevSeedControllerTests
         BuildSut().Index().Should().BeOfType<NotFoundResult>();
     }
 
+    [HumansTheory]
+    [Xunit.InlineData("Production", true)]
+    [Xunit.InlineData("Staging", false)]
+    public async Task ScrubContacts_DevSeedGateClosed_ReturnsNotFound(string environment, bool devAuthEnabled)
+    {
+        _environment.EnvironmentName.Returns(environment);
+        SetDevAuthEnabled(devAuthEnabled);
+
+        (await BuildSut().ScrubContacts()).Should().BeOfType<NotFoundResult>();
+        _serviceProvider.DidNotReceiveWithAnyArgs().GetService(default!);
+    }
+
     [HumansFact]
     public void Index_DevSeedGateOpen_RendersSeedPage()
     {
@@ -46,40 +58,6 @@ public class DevSeedControllerTests
         ctrl.TempData = Substitute.For<ITempDataDictionary>();
 
         ctrl.Index().Should().BeOfType<ViewResult>();
-    }
-
-    public enum DevSeedAction
-    {
-        SeedBudget,
-        SeedCampRoles
-    }
-
-    [HumansTheory]
-    [Xunit.InlineData(DevSeedAction.SeedBudget)]
-    [Xunit.InlineData(DevSeedAction.SeedCampRoles)]
-    public async Task Seed_PreflightCancelled_ResolvesNoSeeder(DevSeedAction action)
-    {
-        _environment.EnvironmentName.Returns("Development");
-        SetDevAuthEnabled(true);
-        var controller = BuildSut();
-        var userId = Guid.Parse(controller.User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        using var request = new CancellationTokenSource();
-        controller.HttpContext.RequestAborted = request.Token;
-        _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            call.Arg<CancellationToken>().Should().Be(request.Token);
-            call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-            return new ValueTask<UserInfo?>(UserInfo.Create(new User { Id = userId }, [], [], null));
-        });
-        await request.CancelAsync();
-        Func<Task<IActionResult>> invoke = action switch
-        {
-            DevSeedAction.SeedBudget => () => controller.SeedBudget(request.Token),
-            _ => () => controller.SeedCampRoles(request.Token),
-        };
-
-        await invoke.Should().ThrowAsync<OperationCanceledException>();
-        _serviceProvider.ReceivedCalls().Should().BeEmpty();
     }
 
     private void SetDevAuthEnabled(bool enabled)
@@ -100,9 +78,8 @@ public class DevSeedControllerTests
             _configuration,
             _configRegistry,
             _serviceProvider,
-            Substitute.For<Hangfire.IBackgroundJobClient>(),
-            _userService,
-            NullLogger<DevSeedController>.Instance);
+            Substitute.For<Base.Interfaces.ICronRunNow>(),
+            _userService);
 
         // Resolve ILoggerFactory from RequestServices for SetError (unused on
         // happy path here, but required if the gating path is ever extended).

@@ -8,7 +8,6 @@ namespace Humans.Web.Tests.Services;
 
 public class FileStatsServiceTests
 {
-    private static readonly CancellationToken Ct = Xunit.TestContext.Current.CancellationToken;
     private readonly FileStatsService _sut;
 
     public FileStatsServiceTests()
@@ -24,9 +23,9 @@ public class FileStatsServiceTests
     }
 
     [HumansFact]
-    public async Task Each_day_counts_files_written_before_its_end_by_category_folder()
+    public async Task DailyCounts_EachDay_CountsFilesByFolder()
     {
-        var days = await _sut.GetDailyAsync(new LocalDate(2026, 11, 1), new LocalDate(2026, 11, 3), Ct);
+        var days = await _sut.GetDailyAsync(new LocalDate(2026, 11, 1), new LocalDate(2026, 11, 3));
 
         days.Select(d => d.Date).Should().Equal(new LocalDate(2026, 11, 1), new LocalDate(2026, 11, 2), new LocalDate(2026, 11, 3));
         days.Select(d => d.Count).Should().Equal(1, 2, 4);
@@ -37,9 +36,9 @@ public class FileStatsServiceTests
     }
 
     [HumansFact]
-    public async Task Categories_never_carry_the_key_remainder()
+    public async Task Categories_Keys_DropRemainder()
     {
-        var days = await _sut.GetDailyAsync(new LocalDate(2026, 11, 3), new LocalDate(2026, 11, 3), Ct);
+        var days = await _sut.GetDailyAsync(new LocalDate(2026, 11, 3), new LocalDate(2026, 11, 3));
 
         days[0].Categories.Keys.Should().BeEquivalentTo(["camps", "profile-pictures", "(root)"]);
     }

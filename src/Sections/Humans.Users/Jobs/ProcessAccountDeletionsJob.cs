@@ -1,8 +1,7 @@
 using Humans.Base.Extensions;
-using Hangfire;
 using NodaTime;
 using Humans.Base.Interfaces;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Email.Contracts;
 using Humans.Users.Services;
 
@@ -13,14 +12,12 @@ namespace Humans.Users.Jobs;
 /// <see cref="AccountDeletionService.AnonymizeExpiredAccountAsync"/> owns the cross-section
 /// write order; the job keeps the loop, audit and confirmation email so one failure doesn't stop the run.
 /// </remarks>
-[DisableConcurrentExecution(timeoutInSeconds: 300)]
 internal sealed class ProcessAccountDeletionsJob(
     IUserManagement userService,
     AccountDeletionService accountDeletionService,
     IEmailService emailService,
     UsersEmails emailMessages,
     IAuditLogService auditLogService,
-    IHumansMetrics metrics,
     ILogger<ProcessAccountDeletionsJob> logger,
     IClock clock) : IRecurringJob
 {
@@ -39,7 +36,6 @@ internal sealed class ProcessAccountDeletionsJob(
 
             if (dueUserIds.Count == 0)
             {
-                metrics.RecordJobRun("process_account_deletions", "success");
                 logger.LogInformation("No accounts scheduled for deletion");
                 return;
             }
@@ -131,7 +127,6 @@ internal sealed class ProcessAccountDeletionsJob(
             if (failures.Count > 0)
                 throw new AggregateException(FailureMessage, failures);
 
-            metrics.RecordJobRun("process_account_deletions", "success");
             logger.LogInformation(
                 "Completed account deletion processing, processed {Count} accounts",
                 processed);
@@ -143,7 +138,6 @@ internal sealed class ProcessAccountDeletionsJob(
         }
         catch (Exception ex)
         {
-            metrics.RecordJobRun("process_account_deletions", "failure");
             logger.LogError(ex, "Error processing account deletions");
             throw;
         }

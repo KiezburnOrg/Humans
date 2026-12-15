@@ -15,9 +15,7 @@
         .Build();
 }
 
-<page-header title="Roles">
-    <page-header-subtitle>Every team's roles and who coordinates it.</page-header-subtitle>
-</page-header>
+<h1 class="visually-hidden">@ViewData["Title"]</h1>
 
 <div class="stats">
     <partial name="_StatTile" model='new StatTileViewModel("Teams", Model.Count.ToString())' />

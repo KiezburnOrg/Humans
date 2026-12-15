@@ -1,12 +1,9 @@
-using Humans.Testing;
-using Humans.Users.Tests.Infrastructure;
 using Humans.Users.Controllers;
 using Humans.Users.Services;
 using Humans.Users.Models;
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Camps.Contracts;
-using Humans.Governance.Contracts;
 using Humans.Users.Contracts;
 using Humans.Shifts.Contracts;
 using Humans.Teams.Contracts;
@@ -14,15 +11,11 @@ using Humans.Teams.Contracts;
 using Humans.Base.Enums;
 using Humans.Base.Authorization;
 using Humans.Base;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Extensions.Localization;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using NodaTime;
 using NSubstitute;
 using Xunit;
@@ -38,12 +31,16 @@ public class ProfileViewControllerPopoverTests
     private readonly IAuthorizationService _authorizationService = Substitute.For<IAuthorizationService>();
     private readonly ICampService _campService = Substitute.For<ICampService>();
     private readonly IStringLocalizer<SharedResource> _sharedLocalizer = Substitute.For<IStringLocalizer<SharedResource>>().AddFormatting();
+    private readonly Humans.Users.Data.Repositories.IUserRepository _userRepo = Substitute.For<Humans.Users.Data.Repositories.IUserRepository>();
+    private readonly Humans.Audit.Contracts.IAuditLogService _audit = Substitute.For<Humans.Audit.Contracts.IAuditLogService>();
     private readonly ProfileViewController _controller;
     private readonly Guid _viewerId = Guid.NewGuid();
 
     public ProfileViewControllerPopoverTests()
     {
         _sharedLocalizer[Arg.Any<string>()].Returns(ci => new LocalizedString(ci.Arg<string>(), ci.Arg<string>()));
+        _campService.GetVisibleCampingAsync(null, Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, CampingInfo>());
 
         _controller = new ProfileViewController(
             _userService,
@@ -52,13 +49,9 @@ public class ProfileViewControllerPopoverTests
             _sharedLocalizer,
             _teamService,
             _campService,
-            Substitute.For<IGovernanceService>(),
-            Substitute.For<Humans.Auth.Contracts.ISystemRoleService>(),
             _authorizationService,
-            new MedicalConditionsService(
-                Substitute.For<Humans.Users.Data.Repositories.IUserRepository>(), _userService,
-                Substitute.For<Humans.AuditLog.Contracts.IAuditLogService>()),
-            new LegalNameService(new FakeUserDirectory(), new RecordingAuditLog()));
+            new MedicalConditionsService(_userRepo, _userService, _audit, TestUsersCaller.Create(new FakeCurrentUserContext())),
+            new LegalNameService(_userService, _audit, TestUsersCaller.Create(new FakeCurrentUserContext())));
 
         var identity = new ClaimsIdentity([
             new Claim(ClaimTypes.NameIdentifier, _viewerId.ToString()),
@@ -84,7 +77,7 @@ public class ProfileViewControllerPopoverTests
         _profilePictureService.GetProfilePictureAsync(userId, Arg.Any<CancellationToken>())
             .Returns((new byte[] { 1, 2, 3 }, "image/jpeg"));
 
-        await _controller.Picture(userId, version, TestContext.Current.CancellationToken);
+        await _controller.Picture(userId, version);
 
         _controller.Response.Headers.CacheControl.ToString().Should().Be(expected);
     }
@@ -93,15 +86,14 @@ public class ProfileViewControllerPopoverTests
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(false, true)]
-    public async Task ViewProfile_SharedCoordinatorReadPreservesSelfAndRoleAccess(bool ownProfile, bool privileged)
+    public async Task ViewProfile_SharedCoordinatorRead_KeepsSelfRoleAccess(bool ownProfile, bool privileged)
     {
         var targetId = ownProfile ? _viewerId : Guid.NewGuid();
-        var ct = TestContext.Current.CancellationToken;
         _userService.GetUserInfoAsync(_viewerId, Arg.Any<CancellationToken>())
             .Returns(BuildActiveUserInfo(_viewerId, "Viewer", "viewer@example.com"));
         _userService.GetUserInfoAsync(targetId, Arg.Any<CancellationToken>())
             .Returns(BuildActiveUserInfo(targetId, "Target", "target@example.com"));
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(_viewerId, Arg.Any<CancellationToken>()).Returns(false);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync(Arg.Any<CancellationToken>()).Returns(false);
         if (privileged)
         {
             ((ClaimsIdentity)_controller.User.Identity!).AddClaim(new Claim(ClaimTypes.Role, ShiftsRoles.ShiftsAdmin));
@@ -109,11 +101,11 @@ public class ProfileViewControllerPopoverTests
                 ShiftsPolicies.PrivilegedSignupApprover).Returns(AuthorizationResult.Success());
         }
 
-        var result = await _controller.ViewProfile(targetId, ct);
+        var result = await _controller.ViewProfile(targetId);
 
         var model = result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<ProfileViewModel>().Which;
         model.CanViewSentMessages.Should().Be(!ownProfile && privileged);
-        await _shiftManagement.Received(ownProfile ? 0 : 1).CanManageOrApproveAnyShiftsAsync(_viewerId, ct);
+        await _shiftManagement.Received(ownProfile ? 0 : 1).CanManageOrApproveAnyShiftsAsync();
     }
 
     [HumansFact]
@@ -126,12 +118,12 @@ public class ProfileViewControllerPopoverTests
         var team = new TeamInfo(
             Guid.NewGuid(), "Infrastructure", null, "infrastructure", true, false,
             SystemTeamType.None, false, true, false, false, Instant.FromUnixTimeSeconds(0),
-            [new TeamMemberInfo(Guid.NewGuid(), id, "Coordinator", null, null,
+            [new TeamMemberInfo(Guid.NewGuid(), id, "Coordinator", null,
                 TeamMemberRole.Coordinator, Instant.FromUnixTimeSeconds(0))]);
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, TeamInfo> { [team.Id] = team });
 
-        var result = await _controller.PublicPopover(id, TestContext.Current.CancellationToken);
+        var result = await _controller.PublicPopover(id);
 
         var model = result.Should().BeOfType<PartialViewResult>().Subject.Model
             .Should().BeOfType<PublicPopoverViewModel>().Subject;
@@ -144,7 +136,7 @@ public class ProfileViewControllerPopoverTests
         var id = Guid.NewGuid();
         _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>()).Returns((UserInfo?)null);
 
-        var result = await _controller.Popover(id, TestContext.Current.CancellationToken);
+        var result = await _controller.Popover(id);
 
         result.Should().BeOfType<NotFoundResult>();
     }
@@ -157,13 +149,13 @@ public class ProfileViewControllerPopoverTests
         _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(user, profile: null, userEmails: null));
 
-        var result = await _controller.Popover(id, TestContext.Current.CancellationToken);
+        var result = await _controller.Popover(id);
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [HumansFact]
-    public async Task Popover_UserWithProfile_RendersFullCardWithHasProfileTrue()
+    public async Task Popover_UserWithProfile_RendersFullCard()
     {
         var id = Guid.NewGuid();
         var user = new User
@@ -185,20 +177,19 @@ public class ProfileViewControllerPopoverTests
         _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(user, profile, userEmails: null));
 
-        var result = await _controller.Popover(id, TestContext.Current.CancellationToken);
+        var result = await _controller.Popover(id);
 
         var partial = result.Should().BeOfType<PartialViewResult>().Subject;
         partial.ViewName.Should().Be("_HumanPopover");
         var vm = partial.Model.Should().BeOfType<ProfileSummaryViewModel>().Subject;
         vm.HasProfile.Should().BeTrue();
-        vm.MembershipTier.Should().Be(nameof(MembershipTier.Volunteer));
         vm.MembershipStatus.Should().Be("Active");
         vm.City.Should().Be("Madrid");
         vm.CountryCode.Should().Be("ES");
     }
 
     [HumansFact]
-    public async Task Popover_UserInCampWithRoles_PopulatesCampNameAndRoles()
+    public async Task Popover_CampMemberWithRoles_ShowsCampRoles()
     {
         var id = Guid.NewGuid();
         var user = new User
@@ -216,20 +207,42 @@ public class ProfileViewControllerPopoverTests
         _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(user, profile, userEmails: null));
 
-        var season = new CampSeasonInfo(
-            Guid.NewGuid(), Guid.NewGuid(), 2026, null,
-            "Camp Funhouse", "", "", [],
-            CampSeasonStatus.Active, YesNoMaybe.Yes, YesNoMaybe.No,
-            AdultPlayspacePolicy.No, 0, null, null, null, 0, null, null);
-        _campService.GetCampUserInfoAsync(id, Arg.Any<CancellationToken>())
-            .Returns(new CampUserInfo(season, [("Zulu", 2), ("Greeter", 1), ("alpha", 2), ("Camp Lead", 0), ("Greeter", 3)]));
+        _campService.GetVisibleCampingAsync(null, Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, CampingInfo>
+            {
+                [id] = new(Guid.NewGuid(), "Camp Funhouse",
+                    [("Zulu", 2), ("Greeter", 1), ("alpha", 2), ("Camp Lead", 0), ("Greeter", 3)]),
+            });
 
-        var result = await _controller.Popover(id, TestContext.Current.CancellationToken);
+        var result = await _controller.Popover(id);
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ProfileSummaryViewModel>().Subject;
         vm.CampName.Should().Be("Camp Funhouse");
         vm.CampRoles.Should().Equal("Camp Lead", "Greeter", "alpha", "Zulu", "Greeter");
+    }
+
+    [HumansTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Popover_FreeCamping_ShowsOnlyVisibleDeclaration(bool isVisible)
+    {
+        var id = Guid.NewGuid();
+        _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
+            .Returns(BuildActiveUserInfo(id, "Free Camper", "camper@example.com"));
+        if (isVisible)
+        {
+            _campService.GetVisibleCampingAsync(null, Arg.Any<CancellationToken>())
+                .Returns(new Dictionary<Guid, CampingInfo> { [id] = new(null, null, []) });
+        }
+
+        var result = await _controller.Popover(id);
+
+        var vm = result.Should().BeOfType<PartialViewResult>().Subject
+            .Model.Should().BeOfType<ProfileSummaryViewModel>().Subject;
+        vm.IsFreeCamping.Should().Be(isVisible);
+        vm.CampName.Should().BeNull();
+        vm.CampRoles.Should().BeEmpty();
     }
 
     [HumansTheory]
@@ -249,12 +262,36 @@ public class ProfileViewControllerPopoverTests
         _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(user, profile, userEmails: null));
 
-        var result = await _controller.Popover(id, TestContext.Current.CancellationToken);
+        var result = await _controller.Popover(id);
 
         var vm = result.Should().BeOfType<PartialViewResult>().Subject
             .Model.Should().BeOfType<ProfileSummaryViewModel>().Subject;
         vm.City.Should().Be("Madrid");
         vm.IsSuspended.Should().BeTrue();
+    }
+
+    [HumansTheory]
+    [InlineData(true, "Asthma", true)]
+    [InlineData(true, null, false)]
+    [InlineData(false, "Asthma", null)]
+    public async Task ViewProfile_MedicalViewer_SeesWhetherAnythingIsOnFile(bool viewer, string? onFile, bool? expected)
+    {
+        var targetId = Guid.NewGuid();
+        _userService.GetUserInfoAsync(_viewerId, Arg.Any<CancellationToken>())
+            .Returns(BuildActiveUserInfo(_viewerId, "Viewer", "viewer@example.com"));
+        _userService.GetUserInfoAsync(targetId, Arg.Any<CancellationToken>())
+            .Returns(BuildActiveUserInfo(targetId, "Target", "target@example.com"));
+        _userRepo.GetByUserIdReadOnlyAsync(targetId, Arg.Any<CancellationToken>())
+            .Returns(new Profile { UserId = targetId, MedicalConditions = onFile });
+        if (viewer)
+            _authorizationService.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<object?>(),
+                UsersPolicies.MedicalDataViewer).Returns(AuthorizationResult.Success());
+
+        var result = await _controller.ViewProfile(targetId);
+
+        result.Should().BeOfType<ViewResult>().Which.Model.Should().BeOfType<ProfileViewModel>()
+            .Which.HasMedicalConditions.Should().Be(expected);
+        await _audit.DidNotReceiveWithAnyArgs().LogAsync(default!, default!, default, default!, default(Guid));
     }
 
     [HumansFact]
@@ -266,7 +303,7 @@ public class ProfileViewControllerPopoverTests
         _userService.GetUserInfoAsync(id, Arg.Any<CancellationToken>())
             .Returns(BuildUserInfo(user, profile, userEmails: null));
 
-        var result = await _controller.ViewProfile(id, TestContext.Current.CancellationToken);
+        var result = await _controller.ViewProfile(id);
 
         result.Should().BeOfType<NotFoundResult>();
     }

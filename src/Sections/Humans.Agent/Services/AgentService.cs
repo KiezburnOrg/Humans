@@ -7,14 +7,13 @@ using System.Text;
 using Humans.Gdpr.Contracts;
 using Humans.Agent.Data;
 using Humans.Agent.Services.Stores;
-using Microsoft.Extensions.Options;
 using NodaTime;
 using Humans.Agent.Domain;
 using Humans.Agent.Models;
 using Humans.Agent.Contracts;
 using Humans.Issues.Contracts;
 using Humans.Users.Contracts;
-using Humans.Agent.Services.Anthropic;
+using Humans.LLMs.Contracts;
 
 namespace Humans.Agent.Services;
 
@@ -27,13 +26,11 @@ internal sealed class AgentService : IAgentService
     private readonly IAgentRateLimitStore _rateLimit;
     private readonly IAgentDistressCheck _distressCheck;
     private readonly IAgentRepository _repo;
-    private readonly IAgentRetentionRunStore _retentionRuns;
     private readonly IAgentUserContextProvider _snapshots;
     private readonly IAgentPreloadCorpusBuilder _preload;
     private readonly IAgentPromptAssembler _assembler;
     private readonly IAgentToolDispatcher _tools;
-    private readonly IAnthropicClient _client;
-    private readonly AnthropicOptions _anthropicOptions;
+    private readonly ILLMsService _llms;
     private readonly IClock _clock;
     private readonly ILogger<AgentService> _logger;
     private readonly IUserService _users;
@@ -43,39 +40,30 @@ internal sealed class AgentService : IAgentService
         IAgentRateLimitStore rateLimit,
         IAgentDistressCheck distressCheck,
         IAgentRepository repo,
-        IAgentRetentionRunStore retentionRuns,
         IAgentUserContextProvider snapshots,
         IAgentPreloadCorpusBuilder preload,
         IAgentPromptAssembler assembler,
         IAgentToolDispatcher tools,
-        IAnthropicClient client,
-        IOptions<AnthropicOptions> anthropicOptions,
+        ILLMsService llms,
         IClock clock,
         ILogger<AgentService> logger,
         IUserService users)
     {
         _settings = settings; _rateLimit = rateLimit; _distressCheck = distressCheck;
-        _repo = repo; _retentionRuns = retentionRuns; _snapshots = snapshots; _preload = preload;
-        _assembler = assembler; _tools = tools; _client = client;
-        _anthropicOptions = anthropicOptions.Value;
+        _repo = repo; _snapshots = snapshots; _preload = preload;
+        _assembler = assembler; _tools = tools; _llms = llms;
         _clock = clock; _logger = logger; _users = users;
     }
 
     public async Task<int> PurgeExpiredConversationsAsync(CancellationToken cancellationToken)
     {
-        var now = _clock.GetCurrentInstant();
-        var cutoff = now - Duration.FromDays(_settings.Current.RetentionDays);
-        var deleted = await _repo.PurgeConversationsOlderThanAsync(cutoff, cancellationToken);
-
-        // Record even when nothing was deleted, so an operator can see the job is alive; after the purge, so a throw
-        // shows as "last run was earlier" rather than a green tick.
-        _retentionRuns.Record(now, deleted);
-        return deleted;
+        var cutoff = _clock.GetCurrentInstant() - Duration.FromDays(_settings.Current.RetentionDays);
+        return await _repo.PurgeConversationsOlderThanAsync(cutoff, cancellationToken);
     }
 
     public async IAsyncEnumerable<AgentTurnToken> AskAsync(
         AgentTurnRequest request,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var turnLock = TurnLocks.GetOrAdd(request.UserId, static userId =>
             new TrackedLock($"Agent.Turn[{userId}]", timeout: TimeSpan.FromMinutes(5)));
@@ -111,7 +99,7 @@ internal sealed class AgentService : IAgentService
         if (_distressCheck.Matches(request.Message))
         {
             await PersistOutcomeAsync(request, existing, AgentTurnOutcome.DistressReply, cancellationToken);
-            yield return new AgentTurnToken(LocalizedReply("Agent_DistressReply", request.Locale), null, null);
+            yield return new AgentTurnToken(LocalizedReply("Agent_DistressReply", request.Locale), null);
             yield return Finalizer(stopReason: AgentTurnOutcome.DistressReply);
             yield break;
         }
@@ -129,15 +117,14 @@ internal sealed class AgentService : IAgentService
             ConversationId = conversation.Id,
             Role = AgentRole.User,
             Content = request.Message,
-            CreatedAt = now,
-            Model = settings.Model
+            CreatedAt = now
         }, cancellationToken);
 
         // A throw or disconnect from here on would leave the user message unanswered. `await foreach` forbids
         // `yield` inside its implicit try/finally, so the enumerator is driven by hand. turnUsage is shared with
         // RunTurnAsync so a turn that breaks partway is still billed.
         var turnUsage = new TurnUsage();
-        var turn = RunTurnAsync(request, conversation, settings, priorTurns, turnUsage, cancellationToken);
+        var turn = RunTurnAsync(request, conversation, priorTurns, turnUsage, cancellationToken);
         await using var enumerator = turn.GetAsyncEnumerator(cancellationToken);
         // False until the assistant message for this turn is on disk — written either by
         // RunTurnAsync itself (it yields its finalizer only after AppendMessageAsync) or by
@@ -178,7 +165,7 @@ internal sealed class AgentService : IAgentService
                     }
                     // Bill the failed turn's real usage, the same totals persisted and recorded below, so this frame
                     // never tells the client the turn cost nothing.
-                    yield return new AgentTurnToken(null, null,
+                    yield return new AgentTurnToken(null,
                         new AgentTurnFinalizer(
                             turnUsage.PromptTokens, turnUsage.OutputTokens,
                             turnUsage.CacheReadTokens, turnUsage.CacheCreationTokens,
@@ -205,7 +192,7 @@ internal sealed class AgentService : IAgentService
                             "Agent turn abandoned mid-stream (likely client disconnect) for conversation {ConversationId}",
                             conversation.Id);
                     // A disconnect must not cancel the attempt to leave a trace.
-                    await AppendFailureMessageAsync(conversation.Id, AgentTurnOutcome.Failed, settings.Model, turnUsage, CancellationToken.None);
+                    await AppendFailureMessageAsync(conversation.Id, AgentTurnOutcome.Failed, turnUsage.Model ?? string.Empty, turnUsage, CancellationToken.None);
                 }
             }
             finally
@@ -222,13 +209,15 @@ internal sealed class AgentService : IAgentService
     /// turn that dies partway can still be billed for the tokens already spent on it.</summary>
     private sealed class TurnUsage
     {
+        public string? Model;
         public int PromptTokens;
         public int OutputTokens;
         public int CacheReadTokens;
         public int CacheCreationTokens;
 
-        public void Include(AgentTurnFinalizer current, AgentTurnFinalizer? previous)
+        public void Include(LLMUsage current, LLMUsage? previous)
         {
+            Model = current.Model ?? Model;
             PromptTokens += current.InputTokens - (previous?.InputTokens ?? 0);
             OutputTokens += current.OutputTokens - (previous?.OutputTokens ?? 0);
             CacheReadTokens += current.CacheReadTokens - (previous?.CacheReadTokens ?? 0);
@@ -244,7 +233,6 @@ internal sealed class AgentService : IAgentService
     private async IAsyncEnumerable<AgentTurnToken> RunTurnAsync(
         AgentTurnRequest request,
         AgentConversation conversation,
-        AgentSettingsDto settings,
         List<AgentMessage> priorTurns,
         TurnUsage usage,
         [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -255,16 +243,16 @@ internal sealed class AgentService : IAgentService
         var tail = _assembler.BuildUserContextTail(snapshot);
         var tools = _assembler.BuildToolDefinitions();
 
-        var sdkMessages = new List<AnthropicMessage>(priorTurns.Count + 1);
+        var sdkMessages = new List<LLMMessage>(priorTurns.Count + 1);
         foreach (var prior in priorTurns)
         {
-            sdkMessages.Add(new AnthropicMessage(
+            sdkMessages.Add(new LLMMessage(
                 Role: prior.Role == AgentRole.User ? "user" : "assistant",
                 Text: prior.Content,
                 ToolCalls: null,
                 ToolResults: null));
         }
-        sdkMessages.Add(new AnthropicMessage(
+        sdkMessages.Add(new LLMMessage(
             Role: "user",
             Text: tail + "\n\n" + request.Message,
             ToolCalls: null,
@@ -274,7 +262,7 @@ internal sealed class AgentService : IAgentService
         var fetchedDocs = new List<string>();
         var toolCallCount = 0;
         AgentHandoff? handoff = null;
-        AgentTurnFinalizer? finalFinalizer;
+        LLMUsage? finalUsage;
         // Each loop iteration is a separate provider request: accumulate all of them on the caller's usage, so a turn
         // that throws mid-loop is still billed in full.
         var turnStart = _clock.GetCurrentInstant();
@@ -287,19 +275,19 @@ internal sealed class AgentService : IAgentService
         while (true)
         {
             // A stop reason belongs to this provider request, never the preceding tool iteration.
-            finalFinalizer = null;
-            AgentTurnFinalizer? iterationUsage = null;
+            finalUsage = null;
+            LLMUsage? iterationUsage = null;
             var iterationAssistantText = new StringBuilder();
-            var pendingToolCalls = new List<AnthropicToolCall>();
-            IReadOnlyList<AnthropicContentBlock>? iterationContent = null;
+            var pendingToolCalls = new List<LLMToolCall>();
+            IReadOnlyList<LLMContentBlock>? iterationContent = null;
 
-            await foreach (var token in _client.StreamAsync(
-                new AnthropicRequest(settings.Model, systemPrompt, sdkMessages, tools,
+            await foreach (var token in _llms.StreamAsync(
+                new LLMRequest(LLMCaller, usage.Model, systemPrompt, sdkMessages, tools,
                     MaxOutputTokens: MaxOutputTokensPerIteration, DisallowToolUse: withholdTools),
                 cancellationToken))
             {
                 // Record reported usage before yielding text: disposal at that yield must still bill it.
-                if ((token.Finalizer ?? token.Usage) is { } latestUsage)
+                if ((token.Final ?? token.Usage) is { } latestUsage)
                 {
                     usage.Include(latestUsage, iterationUsage);
                     iterationUsage = latestUsage;
@@ -308,30 +296,30 @@ internal sealed class AgentService : IAgentService
                 {
                     iterationAssistantText.Append(delta);
                     assistantBuffer.Append(delta);
-                    yield return new AgentTurnToken(delta, null, null);
+                    yield return new AgentTurnToken(delta, null);
                 }
                 else if (token.ToolCall is { } call)
                 {
                     pendingToolCalls.Add(call);
                 }
-                else if (token.Finalizer is { } f)
+                else if (token.Final is { } f)
                 {
-                    finalFinalizer = f;
+                    finalUsage = f;
                     iterationContent = token.AssistantContent;
                 }
             }
 
-            if (finalFinalizer is null)
+            if (finalUsage is null)
             {
                 _logger.LogError(
                     "Agent provider stream ended without a finalizer for conversation {ConversationId}", conversation.Id);
-                finalFinalizer = new AgentTurnFinalizer(0, 0, 0, 0, "error");
+                finalUsage = new LLMUsage(0, 0, 0, 0, "error");
             }
 
             // A max_tokens cutoff mid tool-call JSON still yields a (possibly truncated) call. Treat it like tool_use
             // so it is dispatched, not discarded: the dispatcher handles malformed JSON, and MaxToolCallsPerTurn still
             // bounds the loop.
-            var stopReason = finalFinalizer.StopReason;
+            var stopReason = finalUsage.StopReason;
             var continuesToolLoop = string.Equals(stopReason, "tool_use", StringComparison.Ordinal)
                 || string.Equals(stopReason, "max_tokens", StringComparison.Ordinal);
             if (withholdTools || pendingToolCalls.Count == 0 || !continuesToolLoop)
@@ -340,22 +328,22 @@ internal sealed class AgentService : IAgentService
             // Replay the calls with unparseable arguments neutralised — see
             // ReplayableToolCalls. Dispatch below still uses the raw pendingToolCalls
             // so the dispatcher sees (and reports) the malformed payload as it is.
-            sdkMessages.Add(new AnthropicMessage(
+            sdkMessages.Add(new LLMMessage(
                 Role: "assistant",
                 Text: iterationAssistantText.Length > 0 ? iterationAssistantText.ToString() : null,
                 ToolCalls: ReplayableToolCalls(pendingToolCalls),
                 ToolResults: null,
                 AssistantContent: iterationContent is null ? null : ReplayableContent(iterationContent)));
 
-            var results = new List<AnthropicToolResult>();
+            var results = new List<LLMToolResult>();
             foreach (var call in pendingToolCalls)
             {
                 toolCallCount++;
-                if (toolCallCount > _anthropicOptions.MaxToolCallsPerTurn)
+                if (toolCallCount > MaxToolCallsPerTurn)
                 {
                     // Not `break`: every tool_use block needs a matching tool_result or
                     // the follow-up synthesis call is rejected by the API.
-                    results.Add(new AnthropicToolResult(call.Id,
+                    results.Add(new LLMToolResult(call.Id,
                         "Lookup budget for this turn is used up. Answer now from the information already gathered.",
                         IsError: true));
                     continue;
@@ -385,7 +373,7 @@ internal sealed class AgentService : IAgentService
                 }
             }
 
-            sdkMessages.Add(new AnthropicMessage("tool", Text: null, ToolCalls: null, ToolResults: results));
+            sdkMessages.Add(new LLMMessage("tool", Text: null, ToolCalls: null, ToolResults: results));
 
             // A handoff's proposal frame is the terminal output; no synthesis call.
             if (handoff is not null)
@@ -393,7 +381,7 @@ internal sealed class AgentService : IAgentService
 
             // Cap reached: loop once more with tool use withheld so the model answers
             // from the results above instead of stranding the user mid-lookup.
-            if (toolCallCount >= _anthropicOptions.MaxToolCallsPerTurn)
+            if (toolCallCount >= MaxToolCallsPerTurn)
                 withholdTools = true;
         }
 
@@ -414,16 +402,16 @@ internal sealed class AgentService : IAgentService
             {
                 _logger.LogWarning(
                     "Agent turn produced no assistant text for conversation {ConversationId}: {ToolCallCount} tool calls, stop reason {StopReason}",
-                    conversation.Id, toolCallCount, finalFinalizer.StopReason ?? "unknown");
+                    conversation.Id, toolCallCount, finalUsage.StopReason ?? "unknown");
                 assistantText = LocalizedReply("Agent_SilentTurnFallback", conversation.Locale);
-                yield return new AgentTurnToken(assistantText, null, null);
+                yield return new AgentTurnToken(assistantText, null);
             }
         }
 
         // Proposal frame signals client to open pre-filled Issues modal.
         if (handoff is not null)
         {
-            yield return new AgentTurnToken(null, null, null, handoff);
+            yield return new AgentTurnToken(null, null, handoff);
         }
 
         var turnEnd = _clock.GetCurrentInstant();
@@ -440,31 +428,30 @@ internal sealed class AgentService : IAgentService
             PromptTokens = usage.InputTokensIncludingCacheWrites,
             OutputTokens = usage.OutputTokens,
             CachedTokens = usage.CacheReadTokens,
-            Model = settings.Model,
+            Model = usage.Model ?? string.Empty,
             DurationMs = durationMs,
             FetchedDocs = fetchedDocs.ToArray(),
-            Outcome = string.Equals(finalFinalizer.StopReason, "error", StringComparison.Ordinal) ? AgentTurnOutcome.Failed : null,
+            Outcome = string.Equals(finalUsage.StopReason, "error", StringComparison.Ordinal) ? AgentTurnOutcome.Failed : null,
             HandedOffToFeedbackId = null
         };
         await _repo.AppendMessageAsync(message, cancellationToken);
 
-        var fallbackFinalizer = finalFinalizer ?? new AgentTurnFinalizer(0, 0, 0, 0, "unknown");
         // Stamp the conversation id so the client can reuse it on the next send, and
         // the turn-wide token sums so the finalizer reflects the whole turn, not just
         // the last provider request. Other fields (stop reason, model) stay from the last one.
-        yield return new AgentTurnToken(null, null, fallbackFinalizer with
-        {
-            ConversationId = conversation.Id,
-            InputTokens = usage.PromptTokens,
-            OutputTokens = usage.OutputTokens,
-            CacheReadTokens = usage.CacheReadTokens,
-            CacheCreationTokens = usage.CacheCreationTokens
-        });
+        yield return new AgentTurnToken(null, new AgentTurnFinalizer(
+            usage.PromptTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheCreationTokens,
+            finalUsage.StopReason, conversation.Id));
     }
 
     /// <summary>A turn also emits tool-call JSON, and a tighter cap truncated it mid-JSON often enough to
     /// matter.</summary>
     private const int MaxOutputTokensPerIteration = 4096;
+
+    /// <summary>Enforced here whatever the model does.</summary>
+    private const int MaxToolCallsPerTurn = 3;
+
+    private const string LLMCaller = "Agent";
 
     private static readonly System.Resources.ResourceManager ReplyResources = new(typeof(AgentResource));
 
@@ -489,24 +476,24 @@ internal sealed class AgentService : IAgentService
         _repo.DeleteConversationsForUserAsync(userId, ct);
 
     private AgentTurnToken Finalizer(string stopReason) =>
-        new(null, null, new AgentTurnFinalizer(0, 0, 0, 0, stopReason));
+        new(null, new AgentTurnFinalizer(0, 0, 0, 0, stopReason));
 
     /// <summary>Unparseable arguments become an empty object.</summary>
     /// <remarks>
-    /// A max_tokens cutoff truncates the arguments, and <c>AnthropicClient.MapMessages</c> deserializes every replayed
+    /// A max_tokens cutoff truncates the arguments, and the LLMs section's Anthropic client deserializes every replayed
     /// <c>tool_use</c> block, so the raw payload would throw while building the recovery request. The block still
     /// pairs with its <c>IsError</c> tool_result, so the model learns the call failed.
     /// </remarks>
-    private static List<AnthropicToolCall> ReplayableToolCalls(List<AnthropicToolCall> calls) =>
+    private static List<LLMToolCall> ReplayableToolCalls(List<LLMToolCall> calls) =>
         [.. calls.Select(c => IsReplayableArguments(c.JsonArguments) ? c : c with { JsonArguments = "{}" })];
 
     /// <summary>The produced blocks in order, minus empty text (which the API rejects), with unparseable tool
     /// arguments neutralised as in <see cref="ReplayableToolCalls"/>.</summary>
-    private static List<AnthropicContentBlock> ReplayableContent(IReadOnlyList<AnthropicContentBlock> content) =>
+    private static List<LLMContentBlock> ReplayableContent(IReadOnlyList<LLMContentBlock> content) =>
         [.. content
-            .Where(b => b is not AnthropicTextBlock { Text.Length: 0 })
-            .Select(b => b is AnthropicToolUseBlock { Call: var c } && !IsReplayableArguments(c.JsonArguments)
-                ? new AnthropicToolUseBlock(c with { JsonArguments = "{}" })
+            .Where(b => b is not LLMTextBlock { Text.Length: 0 })
+            .Select(b => b is LLMToolUseBlock { Call: var c } && !IsReplayableArguments(c.JsonArguments)
+                ? new LLMToolUseBlock(c with { JsonArguments = "{}" })
                 : b)];
 
     private static bool IsReplayableArguments(string jsonArguments)
@@ -573,8 +560,8 @@ internal sealed class AgentService : IAgentService
 
             // Trim to the same caps the issues form enforces; the agent's
             // suggestion sometimes runs over.
-            title = BoundProposalText(title, 200);
-            description = BoundProposalText(description, 5000);
+            title = title.Truncate(200);
+            description = description.Truncate(5000);
 
             return new AgentHandoff(title, category, description);
         }
@@ -587,14 +574,6 @@ internal sealed class AgentService : IAgentService
         }
     }
 
-    private static string BoundProposalText(string text, int maxLength)
-    {
-        if (text.Length <= maxLength) return text;
-        var length = maxLength;
-        if (char.IsHighSurrogate(text[length - 1]) && char.IsLowSurrogate(text[length]))
-            length--;
-        return text[..length];
-    }
 
     // existing: the caller's own conversation, already ownership-checked by AskAsync;
     // null starts a fresh one.
@@ -605,7 +584,7 @@ internal sealed class AgentService : IAgentService
         var conv = existing ?? await _repo.CreateConversationAsync(req.UserId, req.Locale, ct);
 
         // usage: null — this turn stopped before any provider call, so it cost nothing.
-        await AppendFailureMessageAsync(conv.Id, reason, _settings.Current.Model, usage: null, ct);
+        await AppendFailureMessageAsync(conv.Id, reason, string.Empty, usage: null, ct);
     }
 
     /// <summary>The same shape <see cref="PersistOutcomeAsync"/> writes, so a failed turn shows in the admin
@@ -614,10 +593,9 @@ internal sealed class AgentService : IAgentService
     /// <paramref name="usage"/> is null only for a turn that never reached the provider: the admin spend panel prices
     /// straight off the stored token counts.
     /// </remarks>
-    private async Task AppendFailureMessageAsync(
-        Guid conversationId, string reason, string model, TurnUsage? usage, CancellationToken ct)
-    {
-        await _repo.AppendMessageAsync(new AgentMessage
+    private Task AppendFailureMessageAsync(
+        Guid conversationId, string reason, string model, TurnUsage? usage, CancellationToken ct) =>
+        _repo.AppendMessageAsync(new AgentMessage
         {
             Id = Guid.NewGuid(),
             ConversationId = conversationId,
@@ -630,26 +608,25 @@ internal sealed class AgentService : IAgentService
             Model = model,
             Outcome = reason
         }, ct);
-    }
 
     internal const string AgentConversations = "AgentConversations";
 
     public async Task<IReadOnlyList<AgentConversationListSnapshot>> GetHistoryAsync(
-        Guid userId, int take, CancellationToken ct)
+        Guid userId, int take, CancellationToken ct = default)
     {
         var conversations = await _repo.ListConversationsForUserAsync(userId, take, ct);
         return conversations.Select(ToListSnapshot).ToList();
     }
 
     public async Task<AgentConversationTranscriptSnapshot?> GetConversationForUserAsync(
-        Guid userId, Guid conversationId, CancellationToken ct)
+        Guid userId, Guid conversationId, CancellationToken ct = default)
     {
         var conv = await _repo.GetConversationByIdAsync(conversationId, ct);
         return conv is not null && conv.UserId == userId ? ToTranscriptSnapshot(conv) : null;
     }
 
     public async Task<AgentMyConversationView?> GetMyConversationAsync(
-        Guid userId, Guid conversationId, CancellationToken ct)
+        Guid userId, Guid conversationId, CancellationToken ct = default)
     {
         var conv = await _repo.GetConversationByIdAsync(conversationId, ct);
         // Ownership mismatch returns null like "not found" (Agent.md invariant 7) — no existence leak.
@@ -663,7 +640,7 @@ internal sealed class AgentService : IAgentService
 
     public async Task<IReadOnlyList<AgentConversationListSnapshot>> ListAllConversationsForAdminAsync(
         bool unansweredOnly, Guid? userId, int take, int skip,
-        CancellationToken ct)
+        CancellationToken ct = default)
     {
         var conversations = await _repo.ListAllConversationsAsync(unansweredOnly, userId, take, skip, ct);
         return conversations.Select(ToListSnapshot).ToList();
@@ -671,7 +648,7 @@ internal sealed class AgentService : IAgentService
 
     public async Task<IReadOnlyList<AgentConversationTranscriptSnapshot>> ListConversationsWithMessagesAsync(
         bool unansweredOnly, bool handoffsOnly, Guid? userId, int take, int skip,
-        CancellationToken ct)
+        CancellationToken ct = default)
     {
         var conversations = await _repo.ListAllConversationsWithMessagesAsync(
             unansweredOnly, handoffsOnly, userId, take, skip, ct);
@@ -711,24 +688,23 @@ internal sealed class AgentService : IAgentService
             conversation.LastMessageAt,
             conversation.MessageCount);
 
-    public async Task<AgentConversationTranscriptSnapshot?> GetConversationForAdminAsync(Guid id, CancellationToken ct)
+    public async Task<AgentConversationTranscriptSnapshot?> GetConversationForAdminAsync(Guid id, CancellationToken ct = default)
     {
         var conversation = await _repo.GetConversationByIdAsync(id, ct);
         return conversation is null ? null : ToTranscriptSnapshot(conversation);
     }
 
     public async Task<AgentPromptPreview?> GetPromptPreviewForAdminAsync(
-        Guid conversationId, CancellationToken ct)
+        Guid conversationId, CancellationToken ct = default)
     {
         var conversation = await _repo.GetConversationByIdAsync(conversationId, ct);
         if (conversation is null) return null;
 
-        var currentSettings = _settings.Current;
         var snapshot = await _snapshots.LoadAsync(conversation.UserId, ct);
         var preloadText = await _preload.BuildAsync(ct);
         var systemPrompt = _assembler.BuildSystemPrompt(preloadText);
         var tail = _assembler.BuildUserContextTail(snapshot);
-        var toolDefs = _assembler.BuildToolDefinitions();
+        var tools = _assembler.BuildToolDefinitions();
 
         // Mirror AskAsync's history replay rules so the preview matches what
         // would actually be sent on the next turn.
@@ -738,16 +714,12 @@ internal sealed class AgentService : IAgentService
                 Text: m.Content))
             .ToList();
 
-        var tools = toolDefs
-            .Select(t => new AgentPromptToolDefinition(t.Name, t.Description, t.JsonSchema))
-            .ToList();
-
         // Measure the system prompt with the real tokenizer (count_tokens). This is a diagnostic
         // nicety — a failed/rate-limited count renders as null; request cancellation propagates.
         int? systemPromptTokens = null;
         try
         {
-            systemPromptTokens = await _client.CountTokensAsync(currentSettings.Model, systemPrompt, ct);
+            systemPromptTokens = await _llms.CountTokensAsync(null, systemPrompt, ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -758,7 +730,7 @@ internal sealed class AgentService : IAgentService
         }
 
         return new AgentPromptPreview(
-            Model: currentSettings.Model,
+            Model: "LLMs default (/LLMs)",
             SystemPrompt: systemPrompt,
             UserContextTail: tail,
             Tools: tools,

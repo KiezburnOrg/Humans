@@ -1,5 +1,5 @@
 using Humans.Email.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.MailerLite.Services.Dtos;
 using Humans.Users.Contracts;
 using Humans.MailerLite.Services;
@@ -21,8 +21,8 @@ public class MailerLiteImportServiceConflictRuleTests
         var harness = new ApplyHarness();
 
         var bounced = new MailerLiteSubscriber(
-            "ml-id", "user@x.com", "bounced", "api",
-            Instant.FromUtc(2026, 1, 1, 0, 0), null, null, null, null, [ApplyHarness.WebsiteGroupId]);
+            "ml-id", "user@x.com", "bounced",
+            Instant.FromUtc(2026, 1, 1, 0, 0), null, [ApplyHarness.WebsiteGroupId]);
 
         harness.MlReturns(bounced);
         harness.SetVerifiedMatch("user@x.com", userId);
@@ -32,23 +32,23 @@ public class MailerLiteImportServiceConflictRuleTests
             updatedAt: Instant.FromUtc(2026, 5, 12, 0, 0));
 
         var plan = MakePlan("user@x.com", "bounced", SubscriberOutcome.VerifiedFlipToOptOut, userId);
-        await harness.Service.ApplyAsync(plan, Guid.NewGuid(), ct: Xunit.TestContext.Current.CancellationToken);
+        await harness.Service.ApplyAsync(plan);
 
         await harness.Prefs.AssertUpdatedAsync(userId, MessageCategory.Marketing, optedOut: true, source: "MailerLiteSync");
     }
 
     // (b) Keeps Humans state when user-action AND newer.
     [HumansFact]
-    public async Task Apply_UserActionAndNewer_PreservesHumansState()
+    public async Task Apply_NewerUserAction_KeepsHumansState()
     {
         var userId = Guid.NewGuid();
         var harness = new ApplyHarness();
 
         var unsubscribed = new MailerLiteSubscriber(
-            "ml-id", "user@x.com", "unsubscribed", "api",
+            "ml-id", "user@x.com", "unsubscribed",
             Instant.FromUtc(2026, 1, 1, 0, 0),
             Instant.FromUtc(2026, 4, 1, 0, 0), // UnsubscribedAt = 2026-04-01 (older than Humans)
-            null, null, null, [ApplyHarness.WebsiteGroupId]);
+            [ApplyHarness.WebsiteGroupId]);
 
         harness.MlReturns(unsubscribed);
         harness.SetVerifiedMatch("user@x.com", userId);
@@ -58,7 +58,7 @@ public class MailerLiteImportServiceConflictRuleTests
             updatedAt: Instant.FromUtc(2026, 5, 12, 0, 0)); // Humans is newer
 
         var plan = MakePlan("user@x.com", "unsubscribed", SubscriberOutcome.VerifiedKeepHumansPref, userId);
-        await harness.Service.ApplyAsync(plan, Guid.NewGuid(), ct: Xunit.TestContext.Current.CancellationToken);
+        await harness.Service.ApplyAsync(plan);
 
         await harness.Prefs.AssertNotUpdatedAsync(userId, MessageCategory.Marketing);
     }
@@ -71,10 +71,10 @@ public class MailerLiteImportServiceConflictRuleTests
         var harness = new ApplyHarness();
 
         var unsubscribed = new MailerLiteSubscriber(
-            "ml-id", "user@x.com", "unsubscribed", "api",
+            "ml-id", "user@x.com", "unsubscribed",
             Instant.FromUtc(2026, 1, 1, 0, 0),
             Instant.FromUtc(2026, 4, 1, 0, 0), // UnsubscribedAt = 2026-04-01
-            null, null, null, [ApplyHarness.WebsiteGroupId]);
+            [ApplyHarness.WebsiteGroupId]);
 
         harness.MlReturns(unsubscribed);
         harness.SetVerifiedMatch("user@x.com", userId);
@@ -84,7 +84,7 @@ public class MailerLiteImportServiceConflictRuleTests
             updatedAt: Instant.FromUtc(2026, 5, 12, 0, 0));
 
         var plan = MakePlan("user@x.com", "unsubscribed", SubscriberOutcome.VerifiedFlipToOptOut, userId);
-        await harness.Service.ApplyAsync(plan, Guid.NewGuid(), ct: Xunit.TestContext.Current.CancellationToken);
+        await harness.Service.ApplyAsync(plan);
 
         await harness.Prefs.AssertUpdatedAsync(userId, MessageCategory.Marketing, optedOut: true, source: "MailerLiteSync");
     }
@@ -140,7 +140,7 @@ internal sealed class ApplyHarness
             _audit,
             InMemoryMailerLiteRepository.New(),
             new FakeClock(Instant.FromUtc(2026, 5, 12, 12, 0)),
-            NullLogger<MailerLiteImportService>.Instance);
+            TestCaller.Admin(), NullLogger<MailerLiteImportService>.Instance);
     }
 
     /// <summary>Sets the subscriber list returned by ML.</summary>

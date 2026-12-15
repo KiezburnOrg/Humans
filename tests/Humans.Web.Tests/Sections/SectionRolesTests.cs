@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using AwesomeAssertions;
 using Humans.Auth.Contracts;
+using Humans.Base;
 using Humans.Base.Authorization;
 using Humans.Base.Constants;
 using Humans.Base.Interfaces;
@@ -10,6 +12,8 @@ using Humans.Web.Tests.Architecture.Ratchet;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Localization;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Humans.Web.Tests.Sections;
@@ -59,7 +63,7 @@ public class SectionRolesTests
     private static readonly string[] RetiredStoredNames = ["ShiftsNoInfo", "NoInfoAdmin"];
 
     [HumansFact]
-    public void Every_name_ever_stored_still_resolves_to_a_catalogued_role()
+    public void StoredRoleNames_Each_ResolvesToRole()
     {
         var lost = ShippedStoredNames.Except(RetiredStoredNames, StringComparer.Ordinal)
             .Where(n => !Catalog.Contains(Catalog.Canonical(n))).ToList();
@@ -70,7 +74,7 @@ public class SectionRolesTests
     }
 
     [HumansFact]
-    public void Every_current_role_is_listed_among_the_shipped_stored_names()
+    public void CurrentRoles_Each_IsStoredName()
     {
         var unlisted = Catalog.Roles.Select(r => r.Name).Except(ShippedStoredNames, StringComparer.Ordinal).ToList();
 
@@ -78,7 +82,7 @@ public class SectionRolesTests
     }
 
     [HumansFact]
-    public void Section_roles_carry_their_section_name()
+    public void SectionRoles_Each_CarriesSectionName()
     {
         // Admin and Board are the two system-wide roles; Auth declares them without a prefix.
         var offenders = Contributors
@@ -91,7 +95,7 @@ public class SectionRolesTests
     }
 
     [HumansFact]
-    public void Admin_and_Board_are_declared_once_by_Auth()
+    public void AdminBoardRoles_Declared_OnceByAuth()
     {
         var system = Contributors
             .SelectMany(c => c.Roles.Select(r => (Section: SectionDiscoveryExtensions.SectionName(c.GetType().Assembly), r.Name)))
@@ -102,7 +106,7 @@ public class SectionRolesTests
     }
 
     [HumansFact]
-    public void AnyAdminRole_admits_exactly_the_roles_that_open_the_admin_shell()
+    public void AnyAdminRole_Admits_AdminShellRoles()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -120,6 +124,25 @@ public class SectionRolesTests
         allowed.Should().Contain([RoleNames.Admin, RoleNames.Board]);
     }
 
+    /// <summary>The Staff page shows each role's blurb from SharedResource, keyed by role name.</summary>
+    [HumansFact]
+    public void RoleBlurbs_EveryRole_HasMatchingResource()
+    {
+        var localizer = new ResourceManagerStringLocalizerFactory(
+            Options.Create(new LocalizationOptions()), NullLoggerFactory.Instance).Create(typeof(SharedResource));
+        var english = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+        try
+        {
+            foreach (var role in Catalog.Roles)
+                localizer["About_Staff_Blurb_" + role.Name].Value.Should().Be(role.Blurb);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = english;
+        }
+    }
+
     private static readonly Regex Heading = new(@"^##\s+As\s+an?\s.*?\((?<paren>[^()]*)\)\s*$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
@@ -127,7 +150,7 @@ public class SectionRolesTests
     /// against a fixture catalog, this one against the roles the sections really declare.
     /// </summary>
     [HumansFact]
-    public void Every_guide_heading_parenthetical_names_a_catalogued_title()
+    public void GuideHeadings_Parentheticals_NameCataloguedTitles()
     {
         var unknown = new List<string>();
         foreach (var file in Directory.GetFiles(Path.Combine(RatchetTestRunner.LocateRepoRoot(), "docs", "guide"), "*.md"))

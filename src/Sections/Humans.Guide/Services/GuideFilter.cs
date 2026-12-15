@@ -7,9 +7,6 @@ internal static class GuideFilter
 {
     public static string Apply(GuideDocument document, GuideRoleContext context)
     {
-        ArgumentNullException.ThrowIfNull(document);
-        ArgumentNullException.ThrowIfNull(context);
-
         // Two-pass: pass 1 detects boardadmin visibility anywhere in the file; pass 2 promotes
         // Coordinator on the strength of it (the within-file superset rule).
         var fileSeesBoardAdmin = document.Segments.Any(s =>
@@ -17,32 +14,15 @@ internal static class GuideFilter
             IsVisible(s, context));
 
         return string.Join('\n', document.Segments
-            .Where(s => IsSegmentVisible(s, context, fileSeesBoardAdmin))
+            .Where(s => IsVisible(s, context) || fileSeesBoardAdmin &&
+                string.Equals(s.Role, GuideDocument.Coordinator, StringComparison.Ordinal))
             .Select(s => s.Markdown));
-    }
-
-    private static bool IsSegmentVisible(
-        GuideSegment segment,
-        GuideRoleContext context,
-        bool fileSeesBoardAdmin)
-    {
-        if (segment.Role is null)
-        {
-            return true;
-        }
-
-        if (IsVisible(segment, context))
-        {
-            return true;
-        }
-
-        return fileSeesBoardAdmin &&
-            string.Equals(segment.Role, GuideDocument.Coordinator, StringComparison.Ordinal);
     }
 
     private static bool IsVisible(GuideSegment segment, GuideRoleContext context) =>
         segment.Role switch
         {
+            null => true,
             GuideDocument.Volunteer => true,
             GuideDocument.Coordinator => IsCoordinatorVisible(segment.Privileges, context),
             GuideDocument.BoardAdmin => IsBoardAdminVisible(segment.Privileges, context),
@@ -58,13 +38,7 @@ internal static class GuideFilter
         return IsBoardAdminVisible(paren, ctx);
     }
 
-    private static bool IsBoardAdminVisible(IReadOnlyList<string> paren, GuideRoleContext ctx)
-    {
-        if (ctx.SystemRoles.Contains(RoleNames.Board) || ctx.SystemRoles.Contains(RoleNames.Admin)) return true;
-        foreach (var role in paren)
-        {
-            if (ctx.SystemRoles.Contains(role)) return true;
-        }
-        return false;
-    }
+    private static bool IsBoardAdminVisible(IReadOnlyList<string> paren, GuideRoleContext ctx) =>
+        ctx.SystemRoles.Contains(RoleNames.Board) || ctx.SystemRoles.Contains(RoleNames.Admin)
+        || paren.Any(ctx.SystemRoles.Contains);
 }

@@ -1,3 +1,4 @@
+using Humans.Base;
 using Humans.Base.Authorization;
 using Humans.Base.Models.Tables;
 using Humans.Base.Constants;
@@ -18,17 +19,19 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Humans.Notifications.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Microsoft.Extensions.Localization;
 using Humans.Users.Contracts;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
+using Humans.Consent.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Consent;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     IIssueQueueOwner,
     ISectionRoles,
     ISectionAccessMatrix,
@@ -38,7 +41,9 @@ public sealed class Section :
     ISectionHealthChecks,
     ISectionPolicies,
     IUserPart,
-    ISectionChrome
+    ISectionChrome,
+    ISectionMemberDashboard,
+    ISectionThingsToDo
 {
     void ISectionHealthChecks.AddHealthChecks(IHealthChecksBuilder builder, IConfiguration configuration)
     {
@@ -53,7 +58,7 @@ public sealed class Section :
             FormerNames: ["ConsentCoordinator"]),
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         EnumBadgeMap.Register(new Dictionary<Enum, string>
         {
@@ -68,6 +73,7 @@ public sealed class Section :
         services.AddSectionDbContext<LegalDbContext>(sentinelTable: "legal_documents");
 
         services.AddSingleton<ILegalDocumentRepository, LegalDocumentRepository>();
+        services.AddScoped<ConsentCaller>();
         services.AddScoped<IGitHubLegalDocumentConnector, GitHubLegalDocumentConnector>();
 
         // LegalDocumentSyncService is the sole writer and serves IAdminLegalDocumentService from the same keyed
@@ -172,10 +178,10 @@ public sealed class Section :
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Consent", [
-            new("Review queue", "ConsentReviewQueue", "Index", null, null, "fa-solid fa-clipboard-check", PolicyNames.ReviewQueueAccess,
-                PillCount: ReviewQueuePillCountAsync),
-            new("Legal documents", "AdminLegalDocuments", "LegalDocuments", null, null, "fa-solid fa-scale-balanced", PolicyNames.BoardOrAdmin)
+        AdminGroup([
+            AdminLink<ConsentReviewQueueController>("Review queue", nameof(ConsentReviewQueueController.Index), "fa-solid fa-clipboard-check", PolicyNames.ReviewQueueAccess,
+                pillCount: ReviewQueuePillCountAsync),
+            AdminLink<AdminLegalDocumentsController>("Legal documents", nameof(AdminLegalDocumentsController.LegalDocuments), "fa-solid fa-scale-balanced", PolicyNames.BoardOrAdmin)
         ])
     ];
 
@@ -184,7 +190,7 @@ public sealed class Section :
         var users = sp.GetRequiredService<IUserService>();
         var reviews = await sp.GetRequiredService<IConsentService>().GetConsentReviewsAsync();
         var count = (await users.GetAllUserInfosAsync()).Count(u =>
-            (reviews.GetValueOrDefault(u.Id) ?? ConsentReviewInfo.None(u.Id)).NeedsConsentReview(u));
+            (reviews.GetValueOrDefault(u.Id) ?? ConsentReviewInfo.None()).NeedsConsentReview(u));
         return count > 0 ? count : null;
     }
 
@@ -198,12 +204,14 @@ public sealed class Section :
 
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
-        // Both at 04:00, 30 minutes before Users' SuspendNonCompliantMembersJob.
+        // 04:00 and 04:05, before Users' SuspendNonCompliantMembersJob at 04:30.
         yield return new RecurringJobDescriptor(
-            "consent-reconsent-reminders", typeof(SendReConsentReminderJob), "0 4 * * *");
+            "consent-reconsent-reminders", typeof(SendReConsentReminderJob), "5 4 * * *",
+            "Emails members who still have to sign a new version of a required document.");
 
         yield return new RecurringJobDescriptor(
-            "consent-legal-document-sync", typeof(SyncLegalDocumentsJob), "0 4 * * *");
+            "consent-legal-document-sync", typeof(SyncLegalDocumentsJob), "0 4 * * *",
+            "Pulls the legal documents from GitHub, so a new version shows up in Humans.");
     }
 
     void ISectionPolicies.AddPolicies(AuthorizationOptions options)
@@ -223,4 +231,34 @@ public sealed class Section :
 
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
         [new(ChromeSlots.WidgetGallery, typeof(ConsentGalleryViewComponent))];
+
+    IEnumerable<ChromeComponent> ISectionMemberDashboard.Components() =>
+        [new(ChromeSlots.MemberDashboard, typeof(PendingConsentsAlertViewComponent), Weight: 5)];
+
+    async ValueTask<IEnumerable<ThingsToDoEntry>> ISectionThingsToDo.EntriesAsync(
+        IServiceProvider services, CancellationToken ct)
+    {
+        if (services.GetRequiredService<ICurrentUserContext>().UserId is not { } userId)
+        {
+            return [];
+        }
+
+        var progress = await services.GetRequiredService<IConsentService>()
+            .GetConsentProgressAsync(userId, ct);
+        if (progress.PendingCount == 0)
+        {
+            return [];
+        }
+
+        var localizer = services.GetRequiredService<IStringLocalizer<SharedResource>>();
+        return
+        [
+            new ThingsToDoEntry("consents", localizer["Todo_Consents_Title"].Value,
+                "fa-solid fa-file-signature", Controller: "Consent", Action: "Index", Weight: 20)
+            {
+                Description = localizer["Todo_Consents_Pending", progress.PendingCount, progress.RequiredCount],
+                ActionText = localizer["Todo_Consents_Action"].Value,
+            },
+        ];
+    }
 }

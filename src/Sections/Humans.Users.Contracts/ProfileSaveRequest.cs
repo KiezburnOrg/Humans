@@ -9,5 +9,5 @@ public record ProfileSaveRequest(
     bool NoPriorBurnExperience,
     byte[]? ProfilePictureData, string? ProfilePictureContentType, bool RemoveProfilePicture,
     // Null leaves stored history untouched (name-only saves); any list, even empty, is a full replace.
-    IReadOnlyList<CVEntry>? VolunteerHistory = null,
+    IReadOnlyList<CvEntry>? VolunteerHistory = null,
     string? ProfilePictureFileName = null);

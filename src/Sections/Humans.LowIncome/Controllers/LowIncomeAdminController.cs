@@ -1,6 +1,7 @@
 using Humans.Base.Authorization;
 using Humans.Base.Controllers;
 using Humans.Grants.Contracts;
+using Humans.LowIncome.Services;
 using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -8,13 +9,13 @@ using Microsoft.AspNetCore.Mvc;
 namespace Humans.LowIncome.Controllers;
 
 /// <summary>
-/// Grants does the work (row, audit, the person's notice) under the open program whose source key is
-/// <see cref="Section.SourceKey"/>.
+/// <see cref="LowIncomeService"/> checks the Admin; Grants does the work (row, audit, the person's notice) under the open
+/// program whose source key is <see cref="Section.SourceKey"/>.
 /// </summary>
 [Authorize(Policy = PolicyNames.AdminOnly)]
 [Route("LowIncome/Admin")]
 internal sealed class LowIncomeAdminController(
-    IGrantWrite grants,
+    LowIncomeService lowIncome,
     IUserService users,
     ILogger<LowIncomeAdminController> logger) : HumansControllerBase(users)
 {
@@ -28,23 +29,23 @@ internal sealed class LowIncomeAdminController(
     [HttpPost("Grant")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
     [ValidateAntiForgeryToken]
-    public Task<IActionResult> Grant(Guid? userId, CancellationToken ct) =>
-        ActAsync(nameof(Grant), userId, async (person, actor) =>
+    public Task<IActionResult> Grant(Guid? userId) =>
+        ActAsync(nameof(Grant), userId, async person =>
         {
-            var result = await grants.IssueAsync(Section.SourceKey, person, sourceRef: null, actor, ct);
+            var result = await lowIncome.GiveAsync(person);
             return result.Succeeded ? (true, "Low Income grant given") : (false, RefusalMessage(result.Refusal));
-        }, ct);
+        });
 
     [HttpPost("Remove")]
     [Authorize(Policy = PolicyNames.AdminOnly)]
     [ValidateAntiForgeryToken]
-    public Task<IActionResult> Remove(Guid? userId, string? reason, CancellationToken ct) =>
-        ActAsync(nameof(Remove), userId, async (person, actor) =>
+    public Task<IActionResult> Remove(Guid? userId, string? reason) =>
+        ActAsync(nameof(Remove), userId, async person =>
         {
-            var result = await grants.RevokeAsync(Section.SourceKey, person, reason, actor, ct);
+            var result = await lowIncome.RemoveAsync(person, reason);
             if (!result.Succeeded) return (false, RefusalMessage(result.Refusal));
             return result.Revoked ? (true, "Low Income grant removed") : (false, "That person holds no Low Income grant.");
-        }, ct);
+        });
 
     private static string RefusalMessage(GrantWriteRefusal refusal) => refusal switch
     {
@@ -55,23 +56,20 @@ internal sealed class LowIncomeAdminController(
     };
 
     private async Task<IActionResult> ActAsync(
-        string action, Guid? userId, Func<Guid, Guid, Task<(bool Ok, string Message)>> act, CancellationToken ct)
+        string action, Guid? userId, Func<Guid, Task<(bool Ok, string Message)>> act)
     {
-        var (error, user) = await ResolveCurrentUserOrChallengeAsync(ct);
-        if (error is not null) return error;
         if (userId is not { } person)
         {
             SetError("Pick a person first.");
             return RedirectToAction(nameof(Index));
         }
 
-        var (ok, message) = await act(person, user.Id);
+        var (ok, message) = await act(person);
         if (ok)
             SetSuccess(message);
         else
         {
-            logger.LogWarning("Low Income {Action} refused for person {UserId}, actor {ActorId}: {Reason}",
-                action, person, user.Id, message);
+            logger.LogWarning("Low Income {Action} refused for person {UserId}: {Reason}", action, person, message);
             SetError(message);
         }
         return RedirectToAction(nameof(Index));

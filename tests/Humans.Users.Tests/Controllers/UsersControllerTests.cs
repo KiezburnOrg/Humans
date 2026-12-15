@@ -8,7 +8,6 @@ using Humans.Users.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
-using Xunit;
 
 namespace Humans.Users.Tests.Controllers;
 
@@ -25,11 +24,11 @@ public class UsersControllerTests
         var controller = new UsersController(users, Substitute.For<ITeamService>(),
             new ConfigurationBuilder().Build(), new ConfigurationRegistry(), NodaTime.SystemClock.Instance);
 
-        var result = await controller.Map(TestContext.Current.CancellationToken);
+        var result = await controller.Map();
 
         result.Should().BeOfType<ViewResult>().Subject
-            .Model.Should().BeOfType<MapViewModel>().Subject
-            .Markers.Should().ContainSingle().Which.UserId.Should().Be(active.Id);
+            .Model.Should().BeAssignableTo<IReadOnlyList<MapMarkerViewModel>>().Subject
+            .Should().ContainSingle().Which.UserId.Should().Be(active.Id);
     }
 
     [HumansFact]
@@ -50,10 +49,10 @@ public class UsersControllerTests
         var controller = new UsersController(users, Substitute.For<ITeamService>(),
             new ConfigurationBuilder().Build(), new ConfigurationRegistry(), NodaTime.SystemClock.Instance);
 
-        var result = await controller.Map(TestContext.Current.CancellationToken);
+        var result = await controller.Map();
 
         var markers = result.Should().BeOfType<ViewResult>().Subject.Model
-            .Should().BeOfType<MapViewModel>().Subject.Markers;
+            .Should().BeAssignableTo<IReadOnlyList<MapMarkerViewModel>>().Subject;
         var serialize = () => System.Text.Json.JsonSerializer.Serialize(markers);
         serialize.Should().NotThrow();
         markers.Select(marker => marker.UserId).Should().BeEquivalentTo(new[] { valid.Id, north.Id, south.Id });

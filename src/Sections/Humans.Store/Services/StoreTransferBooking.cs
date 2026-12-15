@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
 using Humans.Budget.Contracts;
@@ -78,10 +78,11 @@ internal sealed partial class StoreTransferBooking(
     IHoldedWrite write,
     IAuditLogService audit,
     IClock clock,
+    StoreCaller storeCaller,
     ILogger<StoreTransferBooking> logger) : IApplicationService
 {
     private const string Prefix = "Store transfer ";
-    private const string AuditEntityType = "StoreTransfer";
+    private const string AuditSubjectType = "StoreTransfer";
     private const int TransferBlockStart = 62990000;
     private const int TransferBlockEnd = 62999999;
     private DateTimeZone OrgZone => orgTimeZone.Zone;
@@ -216,8 +217,9 @@ internal sealed partial class StoreTransferBooking(
     /// <summary>Posts every ready row of <paramref name="year"/>. Refused, nothing posted, while another run holds
     /// the gate, Holded is not configured, or a ledger sweep is running.</summary>
     public async Task<(IReadOnlyList<TransferBookedLine> Lines, string? Refused)> BookAsync(
-        int year, Guid actorUserId, CancellationToken ct = default)
+        int year, CancellationToken ct = default)
     {
+        var actorUserId = await storeCaller.RequireStoreAdminAsync(ct);
         if (!await Gate.WaitAsync(0, ct)) return ([], "Another booking run is going; nothing was booked.");
         try
         {
@@ -266,8 +268,8 @@ internal sealed partial class StoreTransferBooking(
                 }
 
                 results.Add(result);
-                await audit.LogAsync(StoreAuditActions.StoreTransferBooked, AuditEntityType, row.TeamId,
-                    $"{row.TeamName} / {row.ProductName} {row.Month.Year:D4}-{row.Month.Month:D2} ({row.Date.ToInvariantDate()}): "
+                await audit.LogAsync(StoreAuditActions.StoreTransferBooked, AuditSubjectType, row.TeamId,
+                    string.Create(CultureInfo.InvariantCulture, $"{row.TeamName} / {row.ProductName} {row.Month.Year:D4}-{row.Month.Month:D2} ({row.Date.ToInvariantDate()}): ")
                     + $"Dr {debit} / Cr {credit} {amount.ToEuro()} — {result.Outcome}"
                     + (result.Error is null ? "" : ": " + result.Error),
                     actorUserId);

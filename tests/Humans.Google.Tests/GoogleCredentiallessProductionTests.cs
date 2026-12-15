@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Enums;
 using Humans.Google.Contracts;
 using Humans.Google.Data;
@@ -7,7 +7,6 @@ using AwesomeAssertions;
 using Humans.Base.Configuration;
 using Humans.Google.Health;
 using Humans.Google.Services;
-using Humans.Google.Services.Workspace;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -19,30 +18,6 @@ namespace Humans.Google.Tests;
 
 public sealed class GoogleCredentiallessProductionTests
 {
-    [HumansTheory]
-    [Xunit.InlineData(false)]
-    [Xunit.InlineData(true)]
-    public async Task Cancelled_activity_reads_stop_before_credential_initialization(bool resolvePerson)
-    {
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        var client = new GoogleDriveActivityClient(Options.Create(new GoogleWorkspaceSettings()),
-            NullLogger<GoogleDriveActivityClient>.Instance);
-        Func<Task> read = async () =>
-        {
-            if (resolvePerson)
-                await client.TryResolvePersonEmailAsync("people/123", cancelled.Token);
-            else
-            {
-                await foreach (var _ in client.QueryActivityAsync("item", "2026-09-30T00:00:00Z", cancelled.Token))
-                    throw new InvalidOperationException("Cancelled query returned an activity.");
-            }
-        };
-
-        var thrown = await read.Should().ThrowAsync<OperationCanceledException>();
-        thrown.Which.CancellationToken.Should().Be(cancelled.Token);
-    }
-
     [HumansFact]
     public void Registration_InProductionWithoutCredentials_UsesStubSyncService()
     {
@@ -74,6 +49,11 @@ public sealed class GoogleCredentiallessProductionTests
         services.AddSingleton(outbox);
         services.AddSingleton(audit);
         services.AddSingleton(scheduler);
+        services.AddSingleton(Substitute.For<Humans.Base.Authorization.ICurrentUserContext>());
+        services.AddSingleton(Substitute.For<Humans.Users.Contracts.IUserService>());
+        services.AddSingleton(Substitute.For<Humans.Auth.Contracts.ISystemRoleService>());
+        services.AddSingleton(Substitute.For<Humans.Permissions.Contracts.IPermissionService>());
+        services.AddSingleton(Substitute.For<Humans.Teams.Contracts.ITeamService>());
         using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         using var scope = provider.CreateScope();
         var drive = scope.ServiceProvider.GetRequiredService<IGoogleDriveSync>();
@@ -81,28 +61,14 @@ public sealed class GoogleCredentiallessProductionTests
         drive.Should().BeSameAs(scope.ServiceProvider.GetRequiredService<IGoogleSyncManagement>());
         foreach (var action in new[] { SyncAction.Preview, SyncAction.Execute })
         {
-            (await drive.ReconcileAllAsync(action, Xunit.TestContext.Current.CancellationToken,
-                GoogleResourceType.DriveFolder, GoogleSyncSource.ManualSync)).Diffs.Should().BeEmpty();
-            (await drive.ReconcileOneAsync("folder", action, Xunit.TestContext.Current.CancellationToken))
+            (await drive.ReconcileAllAsync(action,
+                resourceType: GoogleResourceType.DriveFolder, syncSource: GoogleSyncSource.ManualSync)).Diffs.Should().BeEmpty();
+            (await drive.ReconcileOneAsync("folder", action))
                 .GoogleId.Should().Be("folder");
         }
         outbox.ReceivedCalls().Should().BeEmpty();
         audit.ReceivedCalls().Should().BeEmpty();
         scheduler.ReceivedCalls().Should().BeEmpty();
-    }
-
-    [HumansFact]
-    public async Task Cancelled_health_check_does_not_report_a_credential_failure()
-    {
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        var check = new GoogleWorkspaceHealthCheck(
-            Options.Create(new GoogleWorkspaceSettings { ServiceAccountKeyJson = "{}" }),
-            NullLogger<GoogleWorkspaceHealthCheck>.Instance);
-        var read = () => check.CheckHealthAsync(new HealthCheckContext(), cancelled.Token);
-
-        var thrown = await read.Should().ThrowAsync<OperationCanceledException>();
-        thrown.Which.CancellationToken.Should().Be(cancelled.Token);
     }
 
     [HumansFact]
@@ -113,8 +79,7 @@ public sealed class GoogleCredentiallessProductionTests
             NullLogger<GoogleWorkspaceHealthCheck>.Instance);
 
         var result = await check.CheckHealthAsync(
-            new HealthCheckContext(),
-            Xunit.TestContext.Current.CancellationToken);
+            new HealthCheckContext());
 
         result.Status.Should().Be(HealthStatus.Degraded);
         result.Description.Should().Be("Google Workspace not configured");

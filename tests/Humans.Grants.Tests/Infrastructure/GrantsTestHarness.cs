@@ -1,4 +1,5 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Auth.Contracts;
 using Humans.Email.Contracts;
 using Humans.Grants.Data;
 using Humans.Grants.Domain;
@@ -7,7 +8,6 @@ using Humans.Notifications.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Users.Contracts;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
@@ -28,14 +28,12 @@ public abstract class GrantsTestHarness : IDisposable
     private protected static readonly EventSettingsInfo Event2027 = BurnFixtures.Burn(eventName: "Nowhere 2027", year: 2027);
 
     private readonly Dictionary<Guid, UserInfo> _users = [];
+    private readonly HashSet<Guid> _admins = [];
     private bool _disposed;
 
     protected GrantsTestHarness()
     {
-        var options = new DbContextOptionsBuilder<GrantsDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
+        var options = TestDbOptions.InMemory<GrantsDbContext>();
         Db = new GrantsDbContext(options);
         DbFactory = new TestDbContextFactory<GrantsDbContext>(options);
         Clock = new FakeClock(Instant.FromUtc(2027, 3, 1, 12, 0));
@@ -51,6 +49,9 @@ public abstract class GrantsTestHarness : IDisposable
         Settings = Substitute.For<ISettingsService>();
         Settings.GetAllEventSettingsAsync(Arg.Any<CancellationToken>()).Returns([Event2027]);
         Logger = new CapturingLogger<GrantService>();
+        Roles = Substitute.For<ISystemRoleService>();
+        Roles.IsUserAdminAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(call => _admins.Contains(call.Arg<Guid>()));
     }
 
     private protected GrantsDbContext Db { get; }
@@ -63,12 +64,22 @@ public abstract class GrantsTestHarness : IDisposable
     private protected IAuditLogService AuditLog { get; }
     private protected ISettingsService Settings { get; }
     private protected CapturingLogger<GrantService> Logger { get; }
+    private protected ISystemRoleService Roles { get; }
+    private protected FakeCurrentUserContext Caller { get; } = new();
 
-    private protected static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
+    /// <summary>Signs <paramref name="userId"/> in as the caller, an Admin unless <paramref name="admin"/> is false.</summary>
+    private protected void ActAs(Guid userId, bool admin = true)
+    {
+        Caller.AsUser(userId);
+        if (admin) _admins.Add(userId);
+        else _admins.Remove(userId);
+    }
+
+    private protected GrantsCaller NewCaller() => new(Caller, Users, Roles);
 
     /// <summary>The service over the real repository and the substitutes above.</summary>
     private protected GrantService NewService() => new(
-        FixedOrgTimeZone.Madrid, new GrantRepository(DbFactory), Users, Notifications, Email, EmailFactory, AuditLog, Settings, Clock, Logger);
+        FixedOrgTimeZone.Madrid, new GrantRepository(DbFactory), Users, Notifications, Email, EmailFactory, AuditLog, Settings, NewCaller(), Clock, Logger);
 
     /// <summary>A fresh context over the same store — what a test reads back through.</summary>
     private protected GrantsDbContext OpenContext() => DbFactory.CreateDbContext();
@@ -81,7 +92,7 @@ public abstract class GrantsTestHarness : IDisposable
     {
         var userId = id ?? Guid.NewGuid();
         _users[userId] = new UserInfo(
-            userId, burnerName, false, language, null, Instant.FromUtc(2026, 1, 1, 0, 0),
+            userId, burnerName, language, Instant.FromUtc(2026, 1, 1, 0, 0),
             null, null, null, null, null, null,
             null, null, null, [], [],
             UserFixtures.Profile())
@@ -122,7 +133,7 @@ public abstract class GrantsTestHarness : IDisposable
         foreach (var manager in managers)
             program.Managers.Add(new GrantProgramManager { ProgramId = program.Id, UserId = manager, AddedByUserId = program.CreatedByUserId, AddedAt = now });
         Db.Programs.Add(program);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();
         return program;
     }
@@ -144,7 +155,7 @@ public abstract class GrantsTestHarness : IDisposable
             RevokedByUserId = revoked ? program.CreatedByUserId : null
         };
         Db.Grants.Add(grant);
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
         Db.ChangeTracker.Clear();
         return grant;
     }
@@ -152,13 +163,13 @@ public abstract class GrantsTestHarness : IDisposable
     private protected async Task<Grant> ReadGrantAsync(Guid id)
     {
         await using var db = OpenContext();
-        return await db.Grants.AsNoTracking().SingleAsync(g => g.Id == id, Ct);
+        return await db.Grants.AsNoTracking().SingleAsync(g => g.Id == id);
     }
 
     private protected async Task<List<Grant>> ReadGrantsAsync()
     {
         await using var db = OpenContext();
-        return await db.Grants.AsNoTracking().ToListAsync(Ct);
+        return await db.Grants.AsNoTracking().ToListAsync();
     }
 
     public void Dispose()

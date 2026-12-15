@@ -27,20 +27,20 @@ public class MailerLiteAudienceSyncJobTests
         };
         if (includesSecondAudience)
             results.Add(new("second", "g2", "Humans - Second", 1, 0, 0, 0, 1, 0, 0));
-        sync.SyncAllAsync(null, Arg.Any<CancellationToken>()).Returns(results);
+        sync.SyncAllAsync(Arg.Any<CancellationToken>()).Returns(results);
         var job = new MailerLiteAudienceSyncJob(sync, [first, second],
             NullLogger<MailerLiteAudienceSyncJob>.Instance);
 
         if (includesSecondAudience && operationErrors == 0)
-            await job.ExecuteAsync(TestContext.Current.CancellationToken);
+            await job.ExecuteAsync();
         else
         {
             var error = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => job.ExecuteAsync(TestContext.Current.CancellationToken));
-            Assert.Contains($"{(includesSecondAudience ? 0 : 1)} audiences failed", error.Message);
-            Assert.Contains($"{operationErrors} subscriber operations failed", error.Message);
+                () => job.ExecuteAsync());
+            Assert.Contains($"{(includesSecondAudience ? 0 : 1)} audiences failed", error.Message, StringComparison.Ordinal);
+            Assert.Contains($"{operationErrors} subscriber operations failed", error.Message, StringComparison.Ordinal);
         }
 
-        await sync.Received(1).SyncAllAsync(null, TestContext.Current.CancellationToken);
+        await sync.Received(1).SyncAllAsync();
     }
 }

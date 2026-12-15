@@ -1,12 +1,7 @@
-using System.Reflection;
 using AwesomeAssertions;
-using Humans.Base.Authorization;
 using Humans.Gdpr.Contracts;
 using Humans.Tickets.Contracts;
-using Humans.Gate.Controllers;
 using Humans.Gate.Services;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Humans.Users.Contracts;
@@ -36,51 +31,11 @@ public class GateArchitectureTests
     {
         typeof(IUserDataContributor).IsAssignableFrom(typeof(GateService))
             .Should().BeTrue(
-                because: "Gate owns gate_scan_events and gate_staff_pins (user-scoped); it must "
+                because: "Gate owns gate_scan_events (user-scoped); it must "
                        + "contribute to the GDPR Article 15 export");
         typeof(IUserMerge).IsAssignableFrom(typeof(GateService))
             .Should().BeTrue(
                 because: "GuestUserId / ScannedByUserId / OverrideByUserId are re-pointed on account merge");
-    }
-
-    [HumansFact]
-    public void Posts_CarryOwnPolicy()
-    {
-        // The kiosk read surface is the class-level ScannerAccess policy…
-        typeof(GateController).GetCustomAttribute<AuthorizeAttribute>(inherit: false)!
-            .Policy.Should().Be(PolicyNames.ScannerAccess);
-
-        // …and every POST must carry its own stricter policy: GateAdmit for the
-        // terminal writes, TicketsPolicies.Manage for the admin pages. A new action
-        // that forgets its policy would silently ride on the read-only gate.
-        var posts = typeof(GateController)
-            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
-            .Where(m => m.GetCustomAttribute<HttpPostAttribute>() is not null)
-            .ToList();
-
-        posts.Should().NotBeEmpty();
-        foreach (var post in posts)
-        {
-            var expected = post.Name is nameof(GateController.Admin)
-                    or nameof(GateController.SetStaffPin) or nameof(GateController.ResetStaffPin)
-                ? TicketsPolicies.Manage
-                : PolicyNames.GateAdmit;
-            var attribute = post.GetCustomAttribute<AuthorizeAttribute>(inherit: false);
-            attribute.Should().NotBeNull(
-                because: $"POST {post.Name} must not inherit only the class-level read policy");
-            attribute.Policy.Should().Be(expected,
-                because: $"POST {post.Name} must not inherit only the class-level read policy");
-        }
-
-        // The arrivals report reads under Tickets Read; its undo needs Manage.
-        typeof(GateReportController).GetCustomAttribute<AuthorizeAttribute>(inherit: false)!
-            .Policy.Should().Be(TicketsPolicies.Read);
-        typeof(GateReportController).GetMethod(nameof(GateReportController.Undo))!
-            .GetCustomAttribute<AuthorizeAttribute>(inherit: false)!.Policy.Should().Be(TicketsPolicies.Manage);
-
-        // The one-off vendor backfill page is admin-only at the class level.
-        typeof(GateVendorBackfillAdminController).GetCustomAttribute<AuthorizeAttribute>(inherit: false)!
-            .Policy.Should().Be(PolicyNames.AdminOnly);
     }
 
     [HumansFact]

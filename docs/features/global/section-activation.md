@@ -32,55 +32,39 @@ dependency graph is derived from real assembly references, so a new section is c
 moment it ships an `ISection` entry point.
 
 ```csharp
-public sealed class Section : ISection
+public sealed class Section : SectionBase
 {
-    public bool IsActive => false;   // this deployment does not run Cantina
+    public override bool IsActive => false;   // this deployment does not run Cantina
 
-    public void Register(IServiceCollection services, IConfiguration configuration) { … }
+    public override void Register(IServiceCollection services, IConfiguration configuration) { … }
 }
 ```
 
-## What startup validates
+## What startup checks
 
-Deactivating a section that something running consumes throws `InvalidOperationException`
-before anything composes from discovery:
+Deactivating a section that something running consumes is reported, never refused
+([`no-startup-guards`](../../../memory/architecture/no-startup-guards.md)): boot logs each
+breach at `Error` and `/Debug/Sections` shows it. The app still boots; the deactivated
+section's routes 404 and whatever injects its services fails at that request. A breach is
+one of:
 
-- **An active section's dependency is deactivated.** A section reaches another only through
-  that section's `.Contracts` assembly, so a referenced `Humans.X.Contracts` maps back to
-  section `X`; the graph is those edges. Transitivity needs no extra pass — every active
+- **An active section's dependency is deactivated.** The graph reads emitted references to discovered section assemblies. Both `Humans.X`
+  (contracts in the owning assembly) and `Humans.X.Contracts` map to section `X`;
+  neither naming shape is omitted. Transitivity needs no extra pass — every active
   section is checked, so a chain breaks at whichever link is missing.
-- **A section Shell itself consumes is deactivated.** Shell always runs — `HomeController`
-  names `IUserService` — so its own references are validated as if it were an active
-  section. It appears in error messages under its assembly name, `Web`.
+- **A section Shell itself consumes is deactivated.** Shell always runs, so its emitted section references are checked as if it were an active
+  section. It appears in the logged breach under its assembly name, `Web`.
 
 ### What the scan cannot see
 
-Only references the compiler emits. A section named as a *string* — an
+Only references the compiler emits to discovered section assemblies. A contract declared in Base (such as IUserService) does not identify its implementing section to this scan. A section named as a *string* — an
 `asp-controller="X"` link in a Razor view — produces no assembly reference, so no
 reference-based scan can find it. (`Component.InvokeAsync("Y")` was the other shape; HUM0036
 now fails the build on it, so view components are always a compiled `Type` reference.)
 
-nobodies-collective/Humans#1090 found two shapes of this and closed them:
+Navigation, dashboard cards and user/camp parts use active sections' contribution seams, so deactivating the contributor removes those entries without keeping a caller-to-contributor reference. A direct compiled dependency still pins its owner.
 
-- **Shell to section.** `_Layout.cshtml` used to link `Search` and `Tour` that way. Both
-  are now `ISectionNav` contributions (`Humans.Search/Section.cs`,
-  `Humans.Tour/Section.cs`), so the top nav no longer names either, and Tour's dashboard
-  card is its own contribution (`TourCardViewComponent`, via `ISectionMemberDashboard`), so
-  deactivating Tour simply drops the card.
-- **Section to section.** `Humans.Users` renders `<vc:user-parts>` and `Humans.Camps` renders
-  `<vc:camp-parts>`; each invokes whatever the active sections contribute through `IUserPart`
-  / `ICampPart` (Events contributes `EventsCard` to both from its `Section.cs`), by `Type`.
-  Neither Users nor Camps holds a reference to Events, so deactivating Events simply drops
-  the card. (`Humans.Events` references `Humans.Camps` because `EventsController` derives from
-  `HumansCampControllerBase`; the contribution seam is what keeps that edge one-directional.)
-
-Shell still pins a large minority of the shipped sections, and those plus the transitive
-closure of what they consume cannot be deactivated — which leaves activation useful mainly
-for the sections Shell does not name. How big that pinned set is measures the epic's debt,
-not a design target: each seam lane (nobodies-collective/Humans#1073 and its lanes) removes
-Shell references by moving nav, tiles, chrome and policies behind `ISectionContribution`
-seams, and the pinned set shrinks with it. `SectionActivation.ShellDependencies` is what
-actually computes the set — read it there rather than trusting a number written down here.
+`SectionActivation.ShellDependencies` computes the sections Shell consumes. Those dependencies, together with the dependencies of every active section, must remain available for their requests to work. Read the derived graph and `/Debug/Sections` for the current set; there is no separate list or target count in this spec.
 
 ## What a deactivated section contributes
 
@@ -115,7 +99,8 @@ something lighter, and an admin should be able to do it.
 | | `ISection.IsActive` false | Switched off for the event |
 |---|---|---|
 | Set by | Code, per deployment | An admin, per event |
-| Services, jobs, migrations | Not composed | Keep running |
+| Services, migrations | Not composed | Keep running |
+| Scheduled jobs | Not composed | Skipped, except those marked `[StaysOnWhenSectionIsOff]` |
 | Sections that consume it | Must be deactivated too | Unaffected |
 | Its pages | No route | 404 for everyone, admins included |
 | Its nav, tiles, cards, parts | Not registered | Filtered out per request |
@@ -200,7 +185,7 @@ Google-rejected filter.
 **What it does not cover.**
 
 - Outbound integrations a switched-off section's services call on behalf of others keep running. Its own
-  recurring jobs are unscheduled (`SwitchedOffSectionJobs`), except those marked `[StaysOnWhenSectionIsOff]`.
+  recurring jobs are not started on their schedule (`CronScheduler`), except those marked `[StaysOnWhenSectionIsOff]`.
 - Minimal-API endpoints mapped through `ISectionEndpoints` are not MVC actions, so
   the filter does not see them.
 - A URL that is not an `<a>` or `<form>` in a view still leads to the 404: one built
@@ -225,7 +210,7 @@ the event's own list says. That section says so itself by implementing
 Startup logs both sets at `Information`:
 
 ```
-Sections: 39 active of 42 discovered. Active: Agent, Auth, …. Inactive: Cantina, Guide, Tour
+Sections: {ActiveCount} active of {DiscoveredCount} discovered. Active: {Active}. Inactive: {Inactive}
 ```
 
 That line is the first thing to read when a section's page 404s — a deactivated section is

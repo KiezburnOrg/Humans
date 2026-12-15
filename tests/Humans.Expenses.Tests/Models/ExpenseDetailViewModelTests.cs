@@ -8,7 +8,7 @@ namespace Humans.Expenses.Tests.Models;
 /// <summary>
 /// The payee card answers "who gets paid, and to which account" — a question about the *submitter*,
 /// never the viewer. It used to render the viewer's own IBAN on someone else's report, so a finance
-/// admin checking payment readiness got their own answer. These pin the split.
+/// admin checking payment readiness got their own answer.
 /// </summary>
 public class ExpenseDetailViewModelTests
 {
@@ -48,67 +48,27 @@ public class ExpenseDetailViewModelTests
         };
 
     [HumansFact]
-    public void Finance_admin_sees_the_submitters_payee_snapshot_not_their_own()
+    public void Payee_Coordinator_SeesMaskedSnapshot()
     {
-        var vm = Vm(Report(), isSubmitter: false, isFinanceAdmin: true);
-
-        vm.PayeeName.Should().Be("Ada Lovelace");            // legal name, unmasked
-        vm.PayeeMaskedIban.Should().NotBeNullOrEmpty();
-        vm.PayeeMaskedIban.Should().NotContain("0200051332"); // masked, never the full account
-    }
-
-    [HumansFact]
-    public void Submitter_sees_their_own_payee_snapshot()
-    {
-        var vm = Vm(Report(), isSubmitter: true, isFinanceAdmin: false);
-
-        vm.PayeeName.Should().Be("Ada Lovelace");
-        vm.PayeeMaskedIban.Should().NotBeNullOrEmpty();
-    }
-
-    [HumansFact]
-    public void A_plain_viewer_sees_no_payee_identity()
-    {
-        // A coordinator endorses, but does not pay — the legal name is unmasked, so it stops here.
-        var vm = Vm(Report(), isSubmitter: false, isFinanceAdmin: false);
-
-        vm.CanSeePayee.Should().BeFalse();
-        vm.PayeeName.Should().BeNull();
-        vm.PayeeMaskedIban.Should().BeNull();
-    }
-
-    [HumansFact]
-    public void A_coordinator_sees_the_submitters_names_but_never_the_iban()
-    {
+        // Anyone who may view the report sees the payee; only the raw IBAN is withheld.
         var vm = Vm(Report(), isSubmitter: false, isFinanceAdmin: false, canSeeNames: true);
 
-        vm.VisibleSubmitterUserId.Should().Be(vm.Report.SubmitterUserId);
-        vm.VisibleLegalName.Should().Be("Ada Lovelace");
-        vm.PayeeMaskedIban.Should().BeNull();
-    }
-
-    [HumansFact]
-    public void The_submitter_sees_their_names_and_masked_iban()
-    {
-        var vm = Vm(Report(), isSubmitter: true, isFinanceAdmin: false, canSeeNames: true);
-
-        vm.VisibleSubmitterUserId.Should().Be(vm.Report.SubmitterUserId);
-        vm.VisibleLegalName.Should().Be("Ada Lovelace");
+        vm.PayeeName.Should().Be("Ada Lovelace");
         vm.PayeeMaskedIban.Should().NotBeNullOrEmpty().And.NotContain("0200051332");
+        vm.VisibleLegalName.Should().Be("Ada Lovelace");
     }
 
     [HumansFact]
-    public void An_unrelated_member_sees_neither_names_nor_iban()
+    public void Names_WithoutCanSeeNames_AreHidden()
     {
         var vm = Vm(Report(), isSubmitter: false, isFinanceAdmin: false);
 
         vm.VisibleSubmitterUserId.Should().BeNull();
         vm.VisibleLegalName.Should().BeNull();
-        vm.PayeeMaskedIban.Should().BeNull();
     }
 
     [HumansFact]
-    public void A_draft_has_no_snapshot_yet_so_the_payee_fields_stay_null()
+    public void Payee_Draft_IsNull()
     {
         // PayeeName/PayeeIban are frozen onto the report by SubmitAsync; before that they are blank,
         // and blank must not render as an empty payee line.
@@ -119,7 +79,7 @@ public class ExpenseDetailViewModelTests
     }
 
     [HumansFact]
-    public void The_iban_edit_action_follows_the_submitter_and_the_edit_grant()
+    public void IbanEdit_SubmitterWithEditGrant_IsOffered()
     {
         // The Iban action Forbids anyone who is neither, so offering them the button is a
         // guaranteed 403. A finance admin gets there through the Edit grant, not the role.
@@ -129,19 +89,19 @@ public class ExpenseDetailViewModelTests
     }
 
     [HumansFact]
-    public void An_uncapped_report_pays_its_receipts_total()
+    public void Payout_NoCap_IsReceiptsTotal()
     {
         Report(total: 100m, maxAmount: null).Payable.Should().Be(100m);
     }
 
     [HumansFact]
-    public void A_cap_above_the_receipts_total_does_not_raise_the_payout()
+    public void Payout_CapAboveTotal_IsReceiptsTotal()
     {
         Report(total: 100m, maxAmount: 150m).Payable.Should().Be(100m);
     }
 
     [HumansFact]
-    public void A_cap_below_the_receipts_total_is_what_gets_paid()
+    public void Payout_CapBelowTotal_IsCap()
     {
         Report(total: 100m, maxAmount: 60m).Payable.Should().Be(60m);
     }

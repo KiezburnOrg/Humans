@@ -36,16 +36,16 @@ Every question the section answers, and how it answers it.
 | What is waiting on me? | member, coordinator, finance — one queue, scoped | `/Expenses/Review` |
 | Move the claim along | submitter / coordinator / finance | Submit, Withdraw, Endorse, Approve, both Rejects |
 | Was my claim approved, and for how much? | member | the `expense_approved` email (`ExpensesEmails`) |
-| Did this claim reach the accounting system? | finance | Holded sync card + `HoldedRetry` |
+| Did this claim reach the accounting system? | anyone who may see it; finance re-queues | Holded sync card + `HoldedRetry` |
 | Push approved claims into accounting | nobody — the clock | `HoldedExpenseOutboxJob` → outbox drain |
 | Everything this member's claims hold | GDPR export | `IUserDataContributor` |
-| A claim, its files and its push state, read by an API client | Backdoor's finance read API | `IExpenseReportService` + the `ExpenseReportView` policy |
+| A claim, its files and its push state, read by an API client | Backdoor's finance read API | `IExpenseReportService`, which applies the caller's view rule |
 
 Structural facts follow from the table. **Every decision is taken from the claim's own
 page**, never from a queue row — the queue lists and links, it does not decide. **The
 outbox is the only writer that is not a person**, which is why it is the only path with
 retries, a backoff and a write-off. And **one other section reads a claim, never writes one**:
-Backdoor asks the same read questions the section's own pages ask, through the same View check.
+Backdoor asks the same read questions the section's own pages ask, and gets the same answers.
 
 ## 3. Structure
 
@@ -187,7 +187,7 @@ Settled decisions that read as accidents. Do not re-litigate these.
 - **The review queue renders in the admin shell for admin-role users and the member shell for
   everyone else**, by the Shell's one layout rule (`docs/sections/admin-shell.md`); the sidebar
   filters itself.
-- **`Humans.Expenses` references `Humans.Budget` and `Humans.AuditLog` themselves**, not only
+- **`Humans.Expenses` references `Humans.Budget` and `Humans.Audit` themselves**, not only
   their contracts leaves, because a view component and a resource key live in the section
   projects. Both directions are checked acyclic.
 

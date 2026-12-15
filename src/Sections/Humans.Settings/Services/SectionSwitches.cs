@@ -33,7 +33,7 @@ internal sealed class SectionSwitches(
         ValueTask.FromResult(Get().SwitchedOff);
 
     /// <summary>Null with no active event, and when the read failed.</summary>
-    public ValueTask<string?> GetActiveEventNameAsync(CancellationToken cancellationToken = default) =>
+    public ValueTask<string?> GetActiveEventNameAsync() =>
         ValueTask.FromResult(Get().Name);
 
     /// <summary>The active event's embedded map; null with no active event, none set, or a failed read.</summary>

@@ -1,8 +1,11 @@
-using Humans.AuditLog.Contracts;
+using Humans.Surveys.Authorization;
+using Humans.Base.Authorization;
+using Humans.Audit.Contracts;
 using Humans.Users.Contracts;
 using Humans.Surveys.Data;
 using Humans.Surveys.Contracts;
 using Humans.Surveys.Domain;
+using NodaTime;
 
 namespace Humans.Surveys.Services;
 
@@ -11,8 +14,13 @@ internal sealed class SurveyResultsService(
     ISurveyRepository repo,
     ISurveyService authoring,
     IAuditLogService auditLog,
-    IUserService userService) : ISurveyResults
+    IUserService userService,
+    SurveysCaller caller,
+    IClock clock) : ISurveyResults
 {
+    private SurveyStatus StatusOf(Survey survey)
+        => SurveyWizardFlow.EffectiveStatus(survey.Status, survey.ClosesAt, clock.GetCurrentInstant());
+
     public async Task<IReadOnlyList<SurveySummary>> GetSummariesAsync(CancellationToken ct = default)
     {
         var surveys = await repo.GetAllSummariesAsync(ct);
@@ -22,12 +30,11 @@ internal sealed class SurveyResultsService(
         return surveys.Select(s => new SurveySummary(
             s.Id,
             s.Title.Resolve(s.DefaultCulture, s.DefaultCulture),
-            s.Status,
+            StatusOf(s),
             invited.GetValueOrDefault(s.Id),
             responses.GetValueOrDefault(s.Id),
             s.CreatedByUserId)).ToList();
     }
-
 
     /// <summary>
     /// The machine-readable question graph behind <c>/api/backdoor/surveys/{id}</c>. Built on
@@ -63,7 +70,12 @@ internal sealed class SurveyResultsService(
                     q.IsRequired,
                     q.RatingMin,
                     q.RatingMax,
-                    ToBranchCondition(q.ShowIf),
+                    q.ShowIf is { } condition
+                        ? new SurveyBranchCondition(
+                            condition.Combine.ToString(),
+                            [.. condition.Clauses.Select(c => new SurveyBranchClause(
+                                c.QuestionId, c.Operator.ToString(), c.OptionValues))])
+                        : null,
                     q.GridSelectionMode,
                     [.. (q.GridRows ?? [])
                         .Select(row => new SurveyExportGridRow(row.Value, row.Label.Resolve(culture, culture)))],
@@ -84,14 +96,6 @@ internal sealed class SurveyResultsService(
                          : null))]);
     }
 
-    private static SurveyBranchCondition? ToBranchCondition(BranchCondition? condition) =>
-        condition is null
-            ? null
-            : new SurveyBranchCondition(
-                condition.Combine.ToString(),
-                [.. condition.Clauses.Select(c => new SurveyBranchClause(
-                    c.QuestionId, c.Operator.ToString(), c.OptionValues))]);
-
     public async Task<SurveyResultsView?> GetResultsAsync(Guid surveyId, CancellationToken ct = default)
     {
         var scoped = await GetScopedResultsAsync(surveyId, SurveyResultsScope.Combined, ct);
@@ -108,7 +112,8 @@ internal sealed class SurveyResultsService(
 
         var culture = survey.DefaultCulture;
         var responses = await repo.GetResponsesForResultsAsync(surveyId, ct);
-        var embargoed = survey.IsAsociadoVote == true && survey.Status != SurveyStatus.Closed;
+        var status = StatusOf(survey);
+        var embargoed = survey.IsAsociadoVote == true && status != SurveyStatus.Closed;
         var selectedResponses = responses
             .Where(response => MatchesScope(response.Anonymity, scope))
             .ToList();
@@ -157,7 +162,7 @@ internal sealed class SurveyResultsService(
             new SurveyResultsView(
                 surveyId,
                 survey.Title.Resolve(culture, culture),
-                survey.Status,
+                status,
                 invitedCount,
                 responseCount,
                 responseRate,
@@ -172,6 +177,27 @@ internal sealed class SurveyResultsService(
             unattributedBallots);
     }
 
+    public async Task<SurveyScopedResults?> GetSharedResultsAsync(Guid surveyId, CancellationToken ct = default)
+    {
+        var survey = await repo.GetByIdAsync(surveyId, ct);
+        if (survey is null || survey.ShareResults != true || StatusOf(survey) != SurveyStatus.Closed) return null;
+
+        var full = await GetScopedResultsAsync(surveyId, SurveyResultsScope.Combined, ct);
+        if (full is null) return null;
+
+        // Counts only: written answers can name or identify people, so they stay with whoever runs the survey.
+        var questions = full.Results.Questions
+            .Where(question => question.Type is not (SurveyQuestionType.ShortText or SurveyQuestionType.LongText))
+            .Select(question => question with { FreeTextAnswers = [], FreeTextByParentChoice = [] })
+            .ToList();
+        return full with
+        {
+            Results = full.Results with { Questions = questions, IdentifiedRespondents = [] },
+            UnattributedBallots = [],
+            IsShared = true,
+        };
+    }
+
     private static bool MatchesScope(ResponseAnonymity anonymity, SurveyResultsScope scope) => scope switch
     {
         SurveyResultsScope.Unique => anonymity is ResponseAnonymity.Identified or ResponseAnonymity.CompletionTracked,
@@ -179,11 +205,15 @@ internal sealed class SurveyResultsService(
         _ => true,
     };
 
-    public async Task<SurveyResponseExport?> GetResponseExportAsync(Guid surveyId, Guid actorUserId, CancellationToken ct = default)
+    public async Task<SurveyResponseExport?> GetResponseExportAsync(Guid surveyId, CancellationToken ct = default)
     {
         var survey = await repo.GetByIdAsync(surveyId, ct);
         if (survey is null) return null;
-        if (survey.IsAsociadoVote == true && survey.Status != SurveyStatus.Closed) return null;
+        if (!await caller.CanAsync(SurveyOperation.ExportResults, StatusOf(survey), survey.CreatedByUserId,
+                survey.OwnerId, survey.ShareResults == true, ct))
+            throw new AccessDeniedException("Only a Surveys Admin, an Admin, or who reads a closed survey's results exports it.");
+        var actorUserId = await caller.RequireUserIdAsync(ct);
+        if (survey.IsAsociadoVote == true && StatusOf(survey) != SurveyStatus.Closed) return null;
 
         var culture = survey.DefaultCulture;
         var responses = await repo.GetResponsesForResultsAsync(surveyId, ct);
@@ -258,7 +288,7 @@ internal sealed class SurveyResultsService(
             })
             .ToList();
 
-        await auditLog.LogAsync(SurveysAuditActions.SurveyResponsesExported, "Survey", surveyId,
+        await auditLog.LogAsync(SurveysAuditActions.SurveyResponsesExported, SurveysAuditSubjectTypes.Survey, surveyId,
             $"Survey responses exported: {rows.Count} rows", actorUserId);
         return new SurveyResponseExport(surveyId, survey.Title.Resolve(culture, culture), culture, questions, rows);
     }

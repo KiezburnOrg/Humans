@@ -18,7 +18,6 @@ internal sealed class EventSettingsTabViewComponent(
 {
     public async Task<IViewComponentResult> InvokeAsync()
     {
-        var ct = HttpContext.RequestAborted;
         var canEdit = (await authorizationService.AuthorizeAsync(UserClaimsPrincipal, null, PolicyNames.AdminOnly))
             .Succeeded;
 
@@ -30,12 +29,15 @@ internal sealed class EventSettingsTabViewComponent(
                 TimeZoneId: active?.TimeZoneId ?? string.Empty));
         }
 
-        var events = (await settingsService.GetAllEventSettingsAsync(ct)).OrderBy(e => e.GateOpeningDate).ToList();
+        var events = (await settingsService.GetAllEventSettingsAsync()).OrderBy(e => e.GateOpeningDate).ToList();
+        if (ViewData[nameof(EventSettingsViewModel)] is EventSettingsViewModel rejected)
+            return View(await EditableAsync(rejected, events));
+
         var query = HttpContext.Request.Query["event"].ToString();
 
         EventSettingsInfo? settings = null;
         if (Guid.TryParse(query, out var rowId))
-            settings = await settingsService.GetEventSettingsByIdAsync(rowId, ct);
+            settings = await settingsService.GetEventSettingsByIdAsync(rowId);
 
         if (settings is null && !string.Equals(query, "new", StringComparison.OrdinalIgnoreCase))
             settings = settingsService.GetActiveEventSettings();
@@ -45,11 +47,14 @@ internal sealed class EventSettingsTabViewComponent(
             ? EventSettingsFormMapper.ToViewModel(settings)
             : EventSettingsFormMapper.NextEvent(events.Where(e => e.Status != EventSettingsStatus.Deleted).LastOrDefault());
 
-        return View(new EventSettingsTabViewModel(
-            viewModel, CanEdit: true, events, await settingsService.GetTimeZoneIdAsync(ct),
-            await settingsService.GetValueAsync(SettingKeys.WikiUrl, ct),
-            await settingsService.GetValueAsync(SettingKeys.PrivacyPolicyUrl, ct)));
+        return View(await EditableAsync(viewModel, events));
     }
+
+    private async Task<EventSettingsTabViewModel> EditableAsync(
+        EventSettingsViewModel form, IReadOnlyList<EventSettingsInfo> events) =>
+        new(form, CanEdit: true, events, await settingsService.GetTimeZoneIdAsync(),
+            await settingsService.GetValueAsync(SettingKeys.WikiUrl),
+            await settingsService.GetValueAsync(SettingKeys.PrivacyPolicyUrl));
 }
 
 /// <summary><see cref="Settings"/> uses the same form model <c>/Settings/Admin</c> binds on POST.</summary>

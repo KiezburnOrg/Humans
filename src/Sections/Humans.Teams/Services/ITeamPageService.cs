@@ -15,7 +15,6 @@ internal sealed record TeamDirectorySummary(
     bool IsSystemTeam,
     bool IsHidden,
     bool RequiresApproval,
-    bool IsPublicPage,
     bool IsCurrentUserMember,
     bool IsCurrentUserCoordinator,
     string? ParentTeamName,
@@ -46,28 +45,12 @@ internal sealed record TeamRosterSlotSummary(
     bool IsPublic);
 
 internal sealed record MyTeamMembershipSummary(
-    Guid TeamId,
     string TeamName,
     string TeamSlug,
     bool IsSystemTeam,
     TeamMemberRole Role,
     Instant JoinedAt,
     bool CanLeave,
-    int PendingRequestCount);
-
-internal sealed record TeamDetailResult(
-    TeamPageTeamSummary Team,
-    IReadOnlyList<TeamPageMemberSummary> Members,
-    IReadOnlyList<TeamPageTeamLink> ChildTeams,
-    IReadOnlyList<TeamRoleDefinitionSnapshot> RoleDefinitions,
-    bool IsAuthenticated,
-    bool IsCurrentUserMember,
-    bool IsCurrentUserCoordinator,
-    bool CanCurrentUserJoin,
-    bool CanCurrentUserLeave,
-    bool CanCurrentUserManage,
-    bool CanCurrentUserEditTeam,
-    Guid? CurrentUserPendingRequestId,
     int PendingRequestCount);
 
 internal sealed record TeamPageMemberSummary(
@@ -90,13 +73,10 @@ internal sealed record TeamPageTeamLink(Guid Id, string Name, string Slug);
 internal sealed record TeamPageChildTeamMemberSummary(
     Guid UserId,
     string ChildTeamName,
-    string ChildTeamSlug,
-    bool IsCoordinator,
     string? RoleTitle);
 
 internal sealed record TeamPageTeamSummary(
     Guid Id,
-    string Name,
     string DisplayName,
     string? Description,
     string Slug,
@@ -105,7 +85,6 @@ internal sealed record TeamPageTeamSummary(
     bool IsSystemTeam,
     SystemTeamType SystemTeamType,
     Instant CreatedAt,
-    bool IsPublicPage,
     bool ShowCoordinatorsOnPublicPage,
     string? PageContent,
     List<CallToAction> CallsToAction,
@@ -133,7 +112,13 @@ internal sealed record TeamPageDetailResult(
 
 internal interface ITeamPageService : IApplicationService
 {
-    Task<TeamDirectoryResult> GetTeamDirectoryAsync(Guid? userId, CancellationToken cancellationToken = default);
+    /// <summary>As the caller sees it; a signed-in person without a profile sees the public directory.</summary>
+    Task<TeamDirectoryResult> GetTeamDirectoryAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Global team search. A pasted id of a hidden team resolves only for Admin, Board and TeamsAdmin.
+    /// </summary>
+    Task<IReadOnlyList<TeamSearchHit>> SearchAsync(string query, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<TeamRosterSlotSummary>> GetRosterAsync(
         string? priority,
@@ -141,13 +126,9 @@ internal interface ITeamPageService : IApplicationService
         string? period,
         CancellationToken cancellationToken = default);
 
-    /// <summary>With viewer-specific pending-request counts.</summary>
-    Task<IReadOnlyList<MyTeamMembershipSummary>> GetMyTeamMembershipsAsync(
-        Guid userId,
-        CancellationToken cancellationToken = default);
+    /// <summary>The caller's teams, with the pending requests they may act on.</summary>
+    Task<IReadOnlyList<MyTeamMembershipSummary>> GetMyTeamMembershipsAsync(CancellationToken cancellationToken = default);
 
-    Task<TeamPageDetailResult?> GetTeamPageDetailAsync(
-        string slug,
-        Guid? userId,
-        CancellationToken cancellationToken = default);
+    /// <summary>As the caller sees it, as <see cref="GetTeamDirectoryAsync"/> does.</summary>
+    Task<TeamPageDetailResult?> GetTeamPageDetailAsync(string slug, CancellationToken cancellationToken = default);
 }

@@ -23,11 +23,11 @@ public sealed class NotificationSourceNameStabilityTests
         "WorkgroupRegistrationPending", "WorkgroupRegistrationDecided", "WorkgroupReportingDue",
         "WorkgroupDocumentActivity", "WorkgroupDispositionRecorded", "WorkgroupMembershipRequested",
         "WorkgroupMembershipDecided", "PreapprovalFileBy", "PreapprovalApplicationReceived",
-        "PreapprovalGrantDecided", "GrantReceived", "GrantRevoked",
+        "PreapprovalGrantDecided", "GrantReceived", "GrantRevoked", "ShiftSignupReviewed",
     ];
 
     [HumansFact]
-    public async Task Every_stored_source_name_is_still_declared()
+    public async Task StoredSourceNames_Each_IsStillDeclared()
     {
         await using var factory = new NoDatabaseFactory();
 

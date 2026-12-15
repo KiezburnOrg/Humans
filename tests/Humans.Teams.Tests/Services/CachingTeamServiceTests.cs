@@ -1,4 +1,3 @@
-using Humans.Testing;
 using Microsoft.Extensions.Localization;
 using Humans.Base.Constants;
 using AwesomeAssertions;
@@ -21,6 +20,7 @@ namespace Humans.Teams.Tests.Services;
 
 public sealed class CachingTeamServiceTests : TeamsTestHarness
 {
+    private readonly FakeCurrentUserContext _caller = new();
     private static readonly System.Reflection.PropertyInfo LegacyDisplayNameProperty =
         typeof(User).GetProperty("DisplayName")
         ?? throw new InvalidOperationException("User.DisplayName property missing.");
@@ -71,7 +71,11 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         _pages = new TeamPageService(
             _service,
             Substitute.For<Humans.Google.Contracts.ITeamResourceService>(),
-            _systemRoleService);
+            _systemRoleService,
+            TestTeamPermissions.Create(_systemRoleService, () => _service, _caller),
+            TestViewers.WithProfiles(),
+            _caller,
+            TestRoles.With());
     }
 
     [HumansFact]
@@ -84,7 +88,7 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             [teamId] = MakeTeam(teamId, "Kitchen", parentTeamId: null, isActive: true,
                 members: [MakeMember(userId, TeamMemberRole.Member)]),
         });
-        (await _service.GetUserTeamMembershipsAsync(userId, TestContext.Current.CancellationToken))
+        (await _service.GetUserTeamMembershipsAsync(userId))
             .Should().HaveCount(1);
         // The inner erase ends the membership in the database.
         _innerTeamService.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<Guid, TeamInfo>
@@ -92,10 +96,10 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             [teamId] = MakeTeam(teamId, "Kitchen", parentTeamId: null, isActive: true),
         });
 
-        await _service.EraseForUserAsync(userId, TestContext.Current.CancellationToken);
+        await _service.EraseForUserAsync(userId, CancellationToken.None);
 
         await _innerTeamService.Received(1).EraseForUserAsync(userId, Arg.Any<CancellationToken>());
-        (await _service.GetUserTeamMembershipsAsync(userId, TestContext.Current.CancellationToken))
+        (await _service.GetUserTeamMembershipsAsync(userId))
             .Should().BeEmpty();
     }
 
@@ -109,7 +113,7 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             [teamId] = MakeTeam(teamId, "Kitchen", parentTeamId: null, isActive: true,
                 members: [MakeMember(userId, TeamMemberRole.Member)]),
         });
-        (await _service.GetUserTeamMembershipsAsync(userId, TestContext.Current.CancellationToken))
+        (await _service.GetUserTeamMembershipsAsync(userId))
             .Should().HaveCount(1);
         // Memberships ended and committed before a later erase step failed.
         _innerTeamService.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<Guid, TeamInfo>
@@ -119,10 +123,10 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         _innerTeamService.EraseForUserAsync(userId, Arg.Any<CancellationToken>())
             .Returns(Task.FromException(new InvalidOperationException("boom")));
 
-        var act = () => _service.EraseForUserAsync(userId, TestContext.Current.CancellationToken);
+        var act = () => _service.EraseForUserAsync(userId, CancellationToken.None);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
-        (await _service.GetUserTeamMembershipsAsync(userId, TestContext.Current.CancellationToken))
+        (await _service.GetUserTeamMembershipsAsync(userId))
             .Should().BeEmpty();
     }
 
@@ -146,7 +150,7 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         };
         _innerTeamService.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(teams);
 
-        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId, TestContext.Current.CancellationToken);
+        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId);
 
         result.Should().BeEquivalentTo(new[] { deptId, activeChildId });
     }
@@ -165,13 +169,13 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         };
         _innerTeamService.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(teams);
 
-        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId, TestContext.Current.CancellationToken);
+        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId);
 
         result.Should().BeEquivalentTo(new[] { deptId });
     }
 
     [HumansFact]
-    public async Task GetHoldingsAsync_TodaysCoordinatorsHoldTheirTeam()
+    public async Task GetHoldingsAsync_OldManagementHolder_HoldsTeam()
     {
         var coordinator = Guid.NewGuid();
         var manager = Guid.NewGuid();
@@ -183,13 +187,13 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
                 members: [MakeMember(coordinator, TeamMemberRole.Coordinator), MakeMember(member, TeamMemberRole.Member)],
                 managementRoleHolderUserIds: new HashSet<Guid> { manager }),
         });
-        var ct = TestContext.Current.CancellationToken;
 
-        foreach (var userId in new[] { coordinator, manager })
-            (await _service.GetHoldingsAsync(userId, ct)).Should().ContainSingle()
-                .Which.Should().Match<Humans.Permissions.Contracts.Holding>(h =>
-                    h.Owner == new Humans.Base.Authorization.Owner(TeamOwner.Kind, teamId) && h.IsCoordinator);
-        (await _service.GetHoldingsAsync(member, ct)).Should().BeEmpty();
+        (await _service.GetHoldingsAsync()).Should().ContainSingle()
+            .Which.Should().Match<Humans.Permissions.Contracts.Holding>(h =>
+                h.UserId == manager
+                && h.Owner == new Humans.Base.Authorization.Owner(TeamOwner.Kind, teamId)
+                && h.IsCoordinator
+                && h.Source == "Old team role");
     }
 
     [HumansFact]
@@ -209,7 +213,7 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         };
         _innerTeamService.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(teams);
 
-        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId, TestContext.Current.CancellationToken);
+        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId);
 
         result.Should().BeEmpty();
     }
@@ -228,7 +232,7 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         };
         _innerTeamService.GetTeamsAsync(Arg.Any<CancellationToken>()).Returns(teams);
 
-        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId, TestContext.Current.CancellationToken);
+        var result = await _service.GetEffectiveBudgetCoordinatorTeamIdsAsync(userId);
 
         result.Should().BeEmpty();
     }
@@ -248,7 +252,8 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
                 with { Description = "Where Volunteers rest" },
         });
         var terminology = Substitute.For<Humans.Base.Interfaces.ITerminology>();
-        terminology.Apply(Arg.Any<string>()).Returns(call => call.Arg<string>().Replace("Volunteers", "Co-creators"));
+        terminology.Apply(Arg.Any<string>())
+            .Returns(call => call.Arg<string>().Replace("Volunteers", "Co-creators", StringComparison.Ordinal));
         var service = new CachingTeamService(
             _serviceProvider.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<CachingTeamService>.Instance,
@@ -289,7 +294,6 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             UserId: userId,
             DisplayName: "Member",
             Email: null,
-            ProfilePictureUrl: null,
             Role: role,
             JoinedAt: Instant.MinValue);
 
@@ -298,10 +302,10 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
     {
         var team = SeedTeam("Public department");
         team.IsPublicPage = true;
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var first = await _pages.GetTeamDirectoryAsync(null, TestContext.Current.CancellationToken);
-        var second = await _pages.GetTeamDirectoryAsync(null, TestContext.Current.CancellationToken);
+        var first = await _pages.As(_caller, null).GetTeamDirectoryAsync();
+        var second = await _pages.As(_caller, null).GetTeamDirectoryAsync();
 
         first.IsAuthenticated.Should().BeFalse();
         first.Departments.Should().ContainSingle().Which.Name.Should().Be(team.Name);
@@ -315,9 +319,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var user = SeedUser();
         var inactiveTeam = SeedTeam("Inactive", isActive: false);
         SeedTeamMember(inactiveTeam.Id, user.Id, TeamMemberRole.Coordinator);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.IsUserCoordinatorOfTeamAsync(inactiveTeam.Id, user.Id, TestContext.Current.CancellationToken);
+        var result = await _service.IsUserCoordinatorOfTeamAsync(inactiveTeam.Id, user.Id);
 
         result.Should().BeFalse();
     }
@@ -330,9 +334,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var child = SeedTeam("Child");
         child.ParentTeamId = inactiveParent.Id;
         SeedTeamMember(inactiveParent.Id, user.Id, TeamMemberRole.Coordinator);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.IsUserCoordinatorOfTeamAsync(child.Id, user.Id, TestContext.Current.CancellationToken);
+        var result = await _service.IsUserCoordinatorOfTeamAsync(child.Id, user.Id);
 
         result.Should().BeFalse();
     }
@@ -354,9 +358,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         });
         var team = SeedTeam("Alpha");
         SeedTeamMember(team.Id, user.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetTeamAsync(team.Id, TestContext.Current.CancellationToken);
+        var result = await _service.GetTeamAsync(team.Id);
 
         var member = result!.Members.Should().ContainSingle().Subject;
         member.Email.Should().Be("alice@example.test");
@@ -370,9 +374,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team2 = SeedTeam("Beta");
         SeedTeamMember(team1.Id, user.Id);
         SeedTeamMember(team2.Id, user.Id, TeamMemberRole.Coordinator);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTeamMembershipsAsync(user.Id);
 
         result.Should().HaveCount(2);
         result.Should().Contain(m => m.TeamId == team1.Id && m.Role == TeamMemberRole.Member);
@@ -386,27 +390,27 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team = SeedTeam("Alpha");
         var member = SeedTeamMember(team.Id, user.Id);
         member.LeftAt = Clock.GetCurrentInstant();
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTeamMembershipsAsync(user.Id);
 
         result.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetUserTeamsAsync_SynthesizedTeamHasDisplayNameAndSlug()
+    public async Task GetUserTeamsAsync_ChildMembership_UsesChildIdentity()
     {
         var user = SeedUser("Alice");
         var parent = SeedTeam("Comms");
         var child = SeedTeam("Logo");
         child.ParentTeamId = parent.Id;
         SeedTeamMember(child.Id, user.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTeamMembershipsAsync(user.Id);
 
         var membership = result.Should().ContainSingle().Subject;
-        membership.TeamSlug.Should().Be("logo");
+        membership.TeamId.Should().Be(child.Id);
         membership.TeamName.Should().Be("Logo");
     }
 
@@ -416,19 +420,19 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var user = SeedUser("Alice");
         var team = SeedTeam("Alpha");
         SeedTeamMember(team.Id, user.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var before = await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var before = await _service.GetUserTeamMembershipsAsync(user.Id);
         before.Should().HaveCount(1);
 
         // New membership written outside the decorator: clearing simulates the
-        // real path where mutation methods call InvalidateTeamsCache().
+        // real path where mutation methods clear the read model.
         var team2 = SeedTeam("Beta");
         SeedTeamMember(team2.Id, user.Id, TeamMemberRole.Coordinator);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         _service.InvalidateActiveTeamsCache();
 
-        var after = await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var after = await _service.GetUserTeamMembershipsAsync(user.Id);
         after.Should().HaveCount(2);
     }
 
@@ -447,13 +451,13 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         SeedTeamMember(t1.Id, bob.Id);
         SeedTeamMember(t2.Id, alice.Id, TeamMemberRole.Coordinator);
         SeedTeamMember(t3.Id, carol.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var aliceTeams = (await _service.GetUserTeamMembershipsAsync(alice.Id, TestContext.Current.CancellationToken))
+        var aliceTeams = (await _service.GetUserTeamMembershipsAsync(alice.Id))
             .Select(m => m.TeamId).ToHashSet();
-        var bobTeams = (await _service.GetUserTeamMembershipsAsync(bob.Id, TestContext.Current.CancellationToken))
+        var bobTeams = (await _service.GetUserTeamMembershipsAsync(bob.Id))
             .Select(m => m.TeamId).ToHashSet();
-        var carolTeams = (await _service.GetUserTeamMembershipsAsync(carol.Id, TestContext.Current.CancellationToken))
+        var carolTeams = (await _service.GetUserTeamMembershipsAsync(carol.Id))
             .Select(m => m.TeamId).ToHashSet();
 
         aliceTeams.Should().BeEquivalentTo([t1.Id, t2.Id]);
@@ -472,9 +476,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team = SeedTeam("Alpha", type, isActive: active);
         team.IsHidden = true;
         SeedTeamMember(team.Id, user.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var membership = (await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken)).Single();
+        var membership = (await _service.GetUserTeamMembershipsAsync(user.Id)).Single();
 
         membership.TeamName.Should().Be("Alpha");
         membership.IsActive.Should().Be(active);
@@ -489,16 +493,16 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var user = SeedUser("Alice");
         var team = SeedTeam("Alpha");
         SeedTeamMember(team.Id, user.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        await _service.GetUserTeamMembershipsAsync(user.Id);
 
         // The inner ITeamManagementService is an unconfigured NSubstitute mock; if the
         // warm-cache path served from the index, no method on it is invoked.
         var inner = _serviceProvider.GetRequiredKeyedService<ITeamManagementService>(
             CachingTeamService.InnerServiceKey);
 
-        var second = await _service.GetUserTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var second = await _service.GetUserTeamMembershipsAsync(user.Id);
         second.Should().HaveCount(1);
 
         await inner.DidNotReceive().GetUserTeamMembershipsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
@@ -508,9 +512,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
     public async Task GetUserTeamsAsync_UnknownUser_ReturnsEmptyWithoutInnerCall()
     {
         SeedTeam("Alpha");
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _service.GetUserTeamMembershipsAsync(Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await _service.GetUserTeamMembershipsAsync(Guid.NewGuid());
 
         result.Should().BeEmpty();
         var inner = _serviceProvider.GetRequiredKeyedService<ITeamManagementService>(
@@ -544,17 +548,17 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             SeedTeamMember(team.Id, user.Id, TeamMemberRole.Coordinator);
         SeedJoinRequest(publicParent.Id, SeedUser("Public requester").Id);
         SeedJoinRequest(hiddenChild.Id, SeedUser("Private requester").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
         var privileged = role is not null;
-        result.Select(row => row.TeamId).Should().BeEquivalentTo(privileged
-            ? new[] { hiddenParent.Id, publicChild.Id, publicParent.Id, hiddenChild.Id }
-            : new[] { publicChild.Id, publicParent.Id });
-        result.Single(row => row.TeamId == publicChild.Id).TeamName.Should().Be(privileged
+        result.Select(row => row.TeamSlug).Should().BeEquivalentTo(privileged
+            ? new[] { hiddenParent.Slug, publicChild.Slug, publicParent.Slug, hiddenChild.Slug }
+            : new[] { publicChild.Slug, publicParent.Slug });
+        result.Single(row => string.Equals(row.TeamSlug, publicChild.Slug, StringComparison.Ordinal)).TeamName.Should().Be(privileged
             ? "Private parent - Visible child" : "Visible child");
-        result.Single(row => row.TeamId == publicParent.Id).PendingRequestCount.Should().Be(privileged ? 2 : 1);
+        result.Single(row => string.Equals(row.TeamSlug, publicParent.Slug, StringComparison.Ordinal)).PendingRequestCount.Should().Be(privileged ? 2 : 1);
     }
 
     [HumansFact]
@@ -568,15 +572,15 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         SeedTeamMember(systemTeam.Id, user.Id, TeamMemberRole.Coordinator);
         SeedJoinRequest(managedTeam.Id, SeedUser("Requester A").Id);
         SeedJoinRequest(systemTeam.Id, SeedUser("Requester B").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
         result.Should().HaveCount(2);
-        result.Single(m => m.TeamId == managedTeam.Id).PendingRequestCount.Should().Be(1);
-        result.Single(m => m.TeamId == managedTeam.Id).CanLeave.Should().BeTrue();
-        result.Single(m => m.TeamId == systemTeam.Id).PendingRequestCount.Should().Be(0);
-        result.Single(m => m.TeamId == systemTeam.Id).CanLeave.Should().BeFalse();
+        result.Single(m => string.Equals(m.TeamSlug, managedTeam.Slug, StringComparison.Ordinal)).PendingRequestCount.Should().Be(1);
+        result.Single(m => string.Equals(m.TeamSlug, managedTeam.Slug, StringComparison.Ordinal)).CanLeave.Should().BeTrue();
+        result.Single(m => string.Equals(m.TeamSlug, systemTeam.Slug, StringComparison.Ordinal)).PendingRequestCount.Should().Be(0);
+        result.Single(m => string.Equals(m.TeamSlug, systemTeam.Slug, StringComparison.Ordinal)).CanLeave.Should().BeFalse();
     }
 
     [HumansFact]
@@ -589,9 +593,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team = SeedTeam("Alpha");
         SeedTeamMember(team.Id, user.Id);
         SeedJoinRequest(team.Id, SeedUser("Requester").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
         result.Should().ContainSingle();
         result[0].Role.Should().Be(TeamMemberRole.Member);
@@ -609,11 +613,11 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         SeedJoinRequest(department.Id, SeedUser("Direct Requester").Id);
         SeedJoinRequest(child.Id, SeedUser("Child Requester A").Id);
         SeedJoinRequest(child.Id, SeedUser("Child Requester B").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
-        var deptRow = result.Should().ContainSingle(m => m.TeamId == department.Id).Subject;
+        var deptRow = result.Should().ContainSingle(m => string.Equals(m.TeamSlug, department.Slug, StringComparison.Ordinal)).Subject;
         deptRow.PendingRequestCount.Should().Be(3);
         deptRow.TeamName.Should().Be("Department");
     }
@@ -632,11 +636,11 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         SeedTeamMember(parent.Id, user.Id, TeamMemberRole.Coordinator);
         SeedTeamMember(child.Id, user.Id);
         SeedJoinRequest(child.Id, SeedUser("Child Requester").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
-        var childRow = result.Should().ContainSingle(m => m.TeamId == child.Id).Subject;
+        var childRow = result.Should().ContainSingle(m => string.Equals(m.TeamSlug, child.Slug, StringComparison.Ordinal)).Subject;
         childRow.Role.Should().Be(TeamMemberRole.Member);
         childRow.PendingRequestCount.Should().Be(1);
     }
@@ -648,9 +652,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team = SeedTeam("Alpha");
         SeedTeamMember(team.Id, user.Id);
         SeedJoinRequest(team.Id, SeedUser("Requester").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
         result.Should().ContainSingle();
         result[0].PendingRequestCount.Should().Be(0);
@@ -664,9 +668,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var child = SeedTeam("Logo");
         child.ParentTeamId = parent.Id;
         SeedTeamMember(child.Id, user.Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var result = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var result = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
 
         var row = result.Should().ContainSingle().Subject;
         row.TeamName.Should().Be("Comms - Logo");
@@ -679,10 +683,10 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team = SeedTeam("Alpha");
         SeedTeamMember(team.Id, user.Id, TeamMemberRole.Coordinator);
         SeedJoinRequest(team.Id, SeedUser("Requester").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
         // The page assembler warms the canonical snapshot through the decorator.
-        var first = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var first = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
         first.Should().ContainSingle();
         first[0].PendingRequestCount.Should().Be(1);
 
@@ -690,35 +694,23 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             CachingTeamService.InnerServiceKey);
 
         // A second page read must reuse the warmed snapshot.
-        var second = await _pages.GetMyTeamMembershipsAsync(user.Id, TestContext.Current.CancellationToken);
+        var second = await _pages.As(_caller, user.Id).GetMyTeamMembershipsAsync();
         second.Should().ContainSingle();
 
         await inner.Received(1).GetTeamsAsync(Arg.Any<CancellationToken>());
     }
 
-    [HumansTheory]
-    [InlineData(nameof(CachingTeamService.JoinTeamAsync))]
-    [InlineData(nameof(CachingTeamService.WithdrawJoinRequestAsync))]
-    [InlineData(nameof(CachingTeamService.RejectJoinRequestAsync))]
-    [InlineData(nameof(CachingTeamService.ApproveJoinRequestAsync))]
-    public async Task JoinLifecycleWrite_InvalidatesCache(string write)
+    [HumansFact]
+    public async Task JoinTeam_DefaultResult_InvalidatesCache()
     {
         var team = SeedTeam("Alpha");
-        await SaveAllAsync(TestContext.Current.CancellationToken);
-        var ct = TestContext.Current.CancellationToken;
+        await SaveAllAsync();
 
-        await _service.GetTeamAsync(team.Id, ct);
+        await _service.GetTeamAsync(team.Id);
         var before = _service.BulkInvalidations;
 
         // An unconfigured inner mock can return no result; invalidation must still run.
-        Task mutation = write switch
-        {
-            nameof(CachingTeamService.JoinTeamAsync) => _service.JoinTeamAsync(team.Id, Guid.NewGuid(), null, ct),
-            nameof(CachingTeamService.WithdrawJoinRequestAsync) => _service.WithdrawJoinRequestAsync(Guid.NewGuid(), Guid.NewGuid(), ct),
-            nameof(CachingTeamService.RejectJoinRequestAsync) => _service.RejectJoinRequestAsync(Guid.NewGuid(), Guid.NewGuid(), "reason", ct),
-            _ => _service.ApproveJoinRequestAsync(Guid.NewGuid(), Guid.NewGuid(), null, ct),
-        };
-        await mutation;
+        await _service.As(_caller, Guid.NewGuid()).JoinTeamAsync(team.Id, null);
 
         _service.BulkInvalidations.Should().BeGreaterThan(before);
     }
@@ -728,16 +720,15 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
     {
         // The inner service reports a post-commit dependency failure as a failed
         // result, so a failure cannot prove the cached team is unchanged.
-        var ct = TestContext.Current.CancellationToken;
         var team = SeedTeam("Alpha");
-        await SaveAllAsync(ct);
-        await _service.GetTeamAsync(team.Id, ct);
+        await SaveAllAsync();
+        await _service.GetTeamAsync(team.Id);
         var before = _service.BulkInvalidations;
         _innerTeamService.UpdateTeamPageContentAsync(
-                team.Id, null, Arg.Any<IReadOnlyList<TeamPageCallToActionInput>>(), false, false, Arg.Any<Guid>(), ct)
+                team.Id, null, Arg.Any<IReadOnlyList<TeamPageCallToActionInput>>(), false, false, Arg.Any<CancellationToken>())
             .Returns(new TeamPageUpdateResult(false, null));
 
-        await _service.UpdateTeamPageContentAsync(team.Id, null, [], false, false, Guid.NewGuid(), ct);
+        await _service.As(_caller, Guid.NewGuid()).UpdateTeamPageContentAsync(team.Id, null, [], false, false);
 
         _service.BulkInvalidations.Should().BeGreaterThan(before);
     }
@@ -749,16 +740,15 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
     [InlineData(false, true)]
     public async Task FailedMembershipWrite_RebuildsTeamAndUserIndexes(bool joining, bool cancelled)
     {
-        var ct = TestContext.Current.CancellationToken;
         var team = SeedTeam("Alpha");
         var user = SeedUser("Coordinator");
         var member = joining ? null : SeedTeamMember(team.Id, user.Id);
-        await SaveAllAsync(ct);
-        await _service.GetUserTeamMembershipsAsync(user.Id, ct);
-        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id, ct)).Should().BeFalse();
+        await SaveAllAsync();
+        await _service.GetUserTeamMembershipsAsync(user.Id);
+        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id)).Should().BeFalse();
 
         Exception failure = cancelled
-            ? new OperationCanceledException(ct)
+            ? new OperationCanceledException()
             : new InvalidOperationException("Post-write dependency failed");
         async Task PersistThenFailAsync()
         {
@@ -766,53 +756,52 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
                 SeedTeamMember(team.Id, user.Id, TeamMemberRole.Coordinator);
             else
                 member.Role = TeamMemberRole.Coordinator;
-            await SaveAllAsync(ct);
+            await SaveAllAsync();
             throw failure;
         }
 
         Func<Task> write;
         if (joining)
         {
-            _innerTeamService.JoinTeamAsync(team.Id, user.Id, null, ct)
+            _innerTeamService.As(_caller, user.Id).JoinTeamAsync(team.Id, null)
                 .Returns(async _ => { await PersistThenFailAsync(); return default!; });
-            write = () => _service.JoinTeamAsync(team.Id, user.Id, null, ct);
+            write = () => _service.As(_caller, user.Id).JoinTeamAsync(team.Id, null);
         }
         else
         {
-            _innerTeamService.SetMemberRoleAsync(team.Id, user.Id, TeamMemberRole.Coordinator, user.Id, ct)
+            _innerTeamService.SetMemberRoleAsync(team.Id, user.Id, TeamMemberRole.Coordinator, user.Id)
                 .Returns(_ => PersistThenFailAsync());
-            write = () => _service.SetMemberRoleAsync(team.Id, user.Id, TeamMemberRole.Coordinator, user.Id, ct);
+            write = () => _service.SetMemberRoleAsync(team.Id, user.Id, TeamMemberRole.Coordinator, user.Id);
         }
 
         (await write.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
-        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id, ct)).Should().BeTrue();
-        var memberships = await _service.GetUserTeamMembershipsAsync(user.Id, ct);
+        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id)).Should().BeTrue();
+        var memberships = await _service.GetUserTeamMembershipsAsync(user.Id);
         memberships.Should().ContainSingle().Which.Role.Should().Be(TeamMemberRole.Coordinator);
     }
 
     [HumansFact]
     public async Task FailedRevocation_RemovesCachedCoordinatorAccessAndMembership()
     {
-        var ct = TestContext.Current.CancellationToken;
         var team = SeedTeam("Alpha");
         var user = SeedUser("Former coordinator");
         var member = SeedTeamMember(team.Id, user.Id, TeamMemberRole.Coordinator);
-        await SaveAllAsync(ct);
-        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id, ct)).Should().BeTrue();
-        (await _service.GetUserTeamMembershipsAsync(user.Id, ct)).Should().ContainSingle();
+        await SaveAllAsync();
+        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id)).Should().BeTrue();
+        (await _service.GetUserTeamMembershipsAsync(user.Id)).Should().ContainSingle();
 
         var failure = new InvalidOperationException("Post-write dependency failed");
-        _innerTeamService.RevokeAllMembershipsAsync(user.Id, ct).Returns(async _ =>
+        _innerTeamService.RevokeAllMembershipsAsync(user.Id).Returns(async _ =>
         {
             TeamsDb.TeamMembers.Remove(member);
-            await SaveAllAsync(ct);
+            await SaveAllAsync();
             return await Task.FromException<int>(failure);
         });
 
-        Func<Task> revoke = () => _service.RevokeAllMembershipsAsync(user.Id, ct);
+        Func<Task> revoke = () => _service.RevokeAllMembershipsAsync(user.Id);
         (await revoke.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
-        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id, ct)).Should().BeFalse();
-        (await _service.GetUserTeamMembershipsAsync(user.Id, ct)).Should().BeEmpty();
+        (await _service.IsUserCoordinatorOfTeamAsync(team.Id, user.Id)).Should().BeFalse();
+        (await _service.GetUserTeamMembershipsAsync(user.Id)).Should().BeEmpty();
     }
 
     [HumansFact]
@@ -821,9 +810,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var team = SeedTeam("Alpha");
         SeedJoinRequest(team.Id, SeedUser("Requester A").Id);
         SeedJoinRequest(team.Id, SeedUser("Requester B").Id);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var info = await _service.GetTeamAsync(team.Id, TestContext.Current.CancellationToken);
+        var info = await _service.GetTeamAsync(team.Id);
 
         info.Should().NotBeNull();
         info.PendingRequestCount.Should().Be(2);
@@ -836,9 +825,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var hidden = SeedTeam("Kitchenette");
         hidden.IsHidden = true;
         SeedTeam("Gate");
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var results = await _service.SearchAsync("kitchen", int.MaxValue, TestContext.Current.CancellationToken);
+        var results = await _service.SearchAsync("kitchen", int.MaxValue);
 
         // Cache-served name match: case-insensitive, hidden teams excluded, non-matches dropped.
         results.Select(r => r.Name).Should().ContainSingle().Which.Should().Be("Kitchen");
@@ -849,23 +838,51 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
     }
 
     [HumansFact]
-    public async Task SearchAsync_GuidQuery_ResolvesAHiddenTeam_BecauseTheDestinationPageEnforces()
+    public async Task SearchAsync_HiddenTeamId_ReturnsNothing()
     {
-        // A by-GUID hit is a routing convenience for someone who already holds the id, not an
-        // authorization statement: /Teams/{slug} is where a hidden team is refused (pinned by
-        // GetTeamDetailAsync_HiddenTeam_NonPrivilegedViewer).
         var hidden = SeedTeam("Kitchenette");
         hidden.IsHidden = true;
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var results = await _service.SearchAsync(
-            hidden.Id.ToString(), int.MaxValue, TestContext.Current.CancellationToken);
+        var results = await _service.SearchAsync(hidden.Id.ToString(), int.MaxValue);
+
+        results.Should().BeEmpty();
+    }
+
+    [HumansFact]
+    public async Task PageSearchAsync_HiddenTeamIdForMember_ReturnsNothing()
+    {
+        var hidden = SeedTeam("Kitchenette");
+        hidden.IsHidden = true;
+        await SaveAllAsync();
+
+        var results = await _pages.As(_caller, Guid.NewGuid()).SearchAsync(hidden.Id.ToString());
+
+        results.Should().BeEmpty();
+    }
+
+    [HumansTheory]
+    [InlineData(RoleNames.Admin)]
+    [InlineData(RoleNames.Board)]
+    [InlineData(TeamsRoles.TeamsAdmin)]
+    public async Task PageSearchAsync_HiddenTeamIdForPrivilegedViewer_ResolvesTeam(string role)
+    {
+        var hidden = SeedTeam("Kitchenette");
+        hidden.IsHidden = true;
+        await SaveAllAsync();
+        var viewerId = Guid.NewGuid();
+        _systemRoleService.IsUserAdminAsync(viewerId, Arg.Any<CancellationToken>())
+            .Returns(string.Equals(role, RoleNames.Admin, StringComparison.Ordinal));
+        _systemRoleService.IsUserBoardMemberAsync(viewerId, Arg.Any<CancellationToken>())
+            .Returns(string.Equals(role, RoleNames.Board, StringComparison.Ordinal));
+        _systemRoleService.IsUserTeamsAdminAsync(viewerId, Arg.Any<CancellationToken>())
+            .Returns(string.Equals(role, TeamsRoles.TeamsAdmin, StringComparison.Ordinal));
+
+        var results = await _pages.As(_caller, viewerId).SearchAsync(hidden.Id.ToString());
 
         var hit = results.Should().ContainSingle().Subject;
         hit.TeamId.Should().Be(hidden.Id);
-        hit.Name.Should().Be("Kitchenette");
-        hit.Score.Should().Be(StringSearchExtensions.ExactNameScore,
-            because: "an id paste is as exact as a match gets");
+        hit.Score.Should().Be(StringSearchExtensions.ExactNameScore);
     }
 
     [HumansFact]
@@ -874,9 +891,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         SeedTeam("A Kitchen");
         SeedTeam("Kitchen Crew");
         var exact = SeedTeam("Kitchen");
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var results = await _service.SearchAsync("Kitchen", 1, TestContext.Current.CancellationToken);
+        var results = await _service.SearchAsync("Kitchen", 1);
 
         results.Should().ContainSingle().Which.TeamId.Should().Be(exact.Id);
     }
@@ -888,9 +905,9 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         SeedTeam("Kitchen");
         SeedTeam("Kitchen Crew");
         SeedTeam("Main Kitchen");
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var results = await _service.SearchAsync("Kitchen", int.MaxValue, TestContext.Current.CancellationToken);
+        var results = await _service.SearchAsync("Kitchen", int.MaxValue);
 
         results.Should().BeEquivalentTo(new[]
         {
@@ -909,10 +926,10 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var viewer = SeedUser("Plain Human");
         var hidden = SeedTeam("Kitchenette");
         hidden.IsHidden = true;
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var detail = await _pages.GetTeamDetailAsync(
-            hidden.Slug, viewer.Id, TestContext.Current.CancellationToken);
+        var detail = await _pages.As(_caller, viewer.Id).GetTeamDetailAsync(
+            hidden.Slug);
 
         detail.Should().BeNull();
     }
@@ -923,10 +940,10 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var hidden = SeedTeam("Kitchenette");
         hidden.IsHidden = true;
         hidden.IsPublicPage = true;
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var detail = await _pages.GetTeamDetailAsync(
-            hidden.Slug, userId: null, TestContext.Current.CancellationToken);
+        var detail = await _pages.As(_caller, null).GetTeamDetailAsync(
+            hidden.Slug);
 
         detail.Should().BeNull();
     }
@@ -937,17 +954,17 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         var admin = SeedUser("Teams Admin");
         var hidden = SeedTeam("Kitchenette");
         hidden.IsHidden = true;
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
         _systemRoleService.IsUserTeamsAdminAsync(admin.Id, Arg.Any<CancellationToken>())
             .Returns(true);
         _innerTeamService.GetPendingRequestsForTeamAsync(hidden.Id, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<TeamJoinRequestSnapshot>>([]));
 
-        var detail = await _pages.GetTeamDetailAsync(
-            hidden.Slug, admin.Id, TestContext.Current.CancellationToken);
+        var detail = await _pages.As(_caller, admin.Id).GetTeamDetailAsync(
+            hidden.Slug);
 
         detail.Should().NotBeNull();
-        detail.Team.Name.Should().Be("Kitchenette");
+        detail.Team.DisplayName.Should().Be("Kitchenette");
     }
 
     private void SeedJoinRequest(Guid teamId, Guid userId)
@@ -967,7 +984,7 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
     {
         var teams = await TeamsDb.Teams.AsNoTracking()
             .Include(t => t.Members.Where(m => m.LeftAt == null))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         var userIds = teams
             .SelectMany(t => t.Members.Select(m => m.UserId))
             .Distinct()
@@ -977,14 +994,14 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
             : await Db.Users.AsNoTracking()
                 .Include(u => u.UserEmails)
                 .Where(u => userIds.Contains(u.Id))
-                .ToDictionaryAsync(u => u.Id, TestContext.Current.CancellationToken);
+                .ToDictionaryAsync(u => u.Id);
         var childIdsByParent = teams
             .Where(t => t.ParentTeamId.HasValue)
             .GroupBy(t => t.ParentTeamId!.Value)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<Guid>)g.Select(t => t.Id).ToList());
         var pendingRows = await TeamsDb.TeamJoinRequests.AsNoTracking()
             .Where(r => r.Status == TeamJoinRequestStatus.Pending)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         var pendingCounts = pendingRows
             .GroupBy(r => r.TeamId)
             .ToDictionary(g => g.Key, g => g.Count());
@@ -1015,7 +1032,6 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
                             m.UserId,
                             user is null ? string.Empty : LegacyDisplayName(user),
                             email,
-                            user?.ProfilePictureUrl,
                             m.Role,
                             m.JoinedAt);
                     })
@@ -1024,7 +1040,6 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
                 GoogleGroupPrefix: t.GoogleGroupPrefix,
                 HasBudget: t.HasBudget,
                 IsSensitive: t.IsSensitive,
-                UpdatedAt: t.UpdatedAt,
                 CustomSlug: t.CustomSlug,
                 ChildTeamIds: childIdsByParent.TryGetValue(t.Id, out var childIds) ? childIds : null,
                 ShowCoordinatorsOnPublicPage: t.ShowCoordinatorsOnPublicPage,

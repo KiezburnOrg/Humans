@@ -20,7 +20,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Models;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
@@ -31,7 +31,7 @@ namespace Humans.Email;
 
 /// <summary><c>EmailSettings</c> is bound in Shell, not here: many sections read it.</summary>
 public sealed class Section :
-    ISection,
+    SectionBase,
     ISectionAccessMatrix,
     ISectionAdminNav,
     ISectionAdminTiles,
@@ -57,7 +57,7 @@ public sealed class Section :
         }
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, EmailAuditActions>();
         services.AddSectionDbContext<EmailDbContext>(sentinelTable: "email_outbox_messages");
@@ -73,13 +73,13 @@ public sealed class Section :
                 : ActivatorUtilities.CreateInstance<StubEmailTransport>(sp));
 
         services.AddSingleton<IEmailBodyComposer, BrandedEmailBodyComposer>();
-        services.AddSingleton<EmailPreviewService>();
-        services.AddSingleton<IEmailPreviewService>(sp => sp.GetRequiredService<EmailPreviewService>());
-        services.AddSingleton<IEmailPreviewManagement>(sp => sp.GetRequiredService<EmailPreviewService>());
+        services.AddScoped<EmailPreviewService>();
+        services.AddScoped<IEmailPreviewService>(sp => sp.GetRequiredService<EmailPreviewService>());
+        services.AddScoped<IEmailPreviewManagement>(sp => sp.GetRequiredService<EmailPreviewService>());
         services.AddScoped<IEmailMessageFactory, EmailMessageFactory>();
         services.AddScoped<IEmailPreviewContributor, FacilitatedMessagePreviews>();
         services.AddScoped<IEmailService, OutboxEmailService>();
-        services.AddScoped<IImmediateOutboxProcessor, HangfireImmediateOutboxProcessor>();
+        services.AddScoped<IImmediateOutboxProcessor, CronImmediateOutboxProcessor>();
         services.AddScoped<ComposerSelfSendService>();
 
         // The composer's "Send to me" is an open, authenticated send: cap it per member on top of the
@@ -116,29 +116,35 @@ public sealed class Section :
         services.AddScoped<CleanupEmailOutboxJob>();
     }
 
+    private static readonly AdminNavItem OutboxLink =
+        AdminLink<EmailController>("Outbox", nameof(EmailController.EmailOutbox), "fa-solid fa-inbox", PolicyNames.AdminOnly, weight: 10);
+
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Email", [
-            new("Preview", "Email", "EmailPreview", null, null, "fa-solid fa-envelope", PolicyNames.AdminOnly, Weight: 0),
-            new("Outbox",  "Email", "EmailOutbox",  null, null, "fa-solid fa-inbox",    PolicyNames.AdminOnly, Weight: 10)
+        AdminGroup([
+            AdminLink<EmailController>("Preview", nameof(EmailController.EmailPreview), "fa-solid fa-envelope", PolicyNames.AdminOnly, weight: 0),
+            OutboxLink
         ])
     ];
 
     IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
     [
-        new AdminTile("email.outbox", "Emails", "fa-solid fa-envelope", OutboxAsync, Weight: 110)
+        new("email.outbox", "Email", OutboxAsync, PolicyNames.AdminOnly, Weight: 50) { Tools = [OutboxLink] }
     ];
 
     private static async ValueTask<AdminTileValue?> OutboxAsync(IServiceProvider sp, CancellationToken ct)
     {
         // recentMessageCount: 0 — the tile wants the count, not the messages.
         var stats = await sp.GetRequiredService<IEmailOutboxManagement>().GetOutboxStatsAsync(0, ct);
-        return new AdminTileValue(stats.TotalCount.ToString("N0", CultureInfo.CurrentCulture), Detail: "outbox total");
+        var state = stats.IsPaused ? "sending paused" : string.Create(CultureInfo.CurrentCulture, $"{stats.QueuedCount:N0} queued");
+        return new AdminTileValue(stats.SentLast24HoursCount.ToString("N0", CultureInfo.CurrentCulture),
+            Detail: "sent in 24h", Severity: stats.IsPaused ? TileSeverity.Warning : TileSeverity.Normal, Secondary: state);
     }
 
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
         [
             new(ChromeSlots.WidgetGallery, typeof(EmailGalleryViewComponent)),
+            new("community-activity", typeof(CommunityEmailActivityViewComponent)),
         ];
 
     void ISectionConfiguration.DeclareSettings(IConfiguration configuration, ConfigurationRegistry registry)
@@ -162,10 +168,12 @@ public sealed class Section :
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            "email-outbox-process", typeof(ProcessEmailOutboxJob), "*/1 * * * *");
+            "email-outbox-process", typeof(ProcessEmailOutboxJob), "*/1 * * * *",
+            "Sends the emails waiting in the outbox.");
 
         yield return new RecurringJobDescriptor(
-            "email-outbox-cleanup", typeof(CleanupEmailOutboxJob), "0 3 * * 0");
+            "email-outbox-cleanup", typeof(CleanupEmailOutboxJob), "15 2 * * 0",
+            "Deletes stored copies of sent emails older than 120 days.");
     }
 
     IEnumerable<SettingsTab> ISectionSettings.Tabs() =>

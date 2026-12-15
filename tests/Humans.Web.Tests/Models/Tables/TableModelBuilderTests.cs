@@ -17,7 +17,7 @@ public class TableModelBuilderTests
     private static readonly List<Row> Rows = [new() { Name = "a", Amount = 1m }, new() { Name = "b", Amount = 2m }];
 
     [HumansFact]
-    public void Builder_preserves_column_order_headers_and_formats()
+    public void Build_Columns_KeepOrderHeadersFormats()
     {
         var table = TableModel.For(Rows)
             .Column("Name", r => r.Name)
@@ -31,11 +31,10 @@ public class TableModelBuilderTests
         table.Columns[2].Format.Should().Be(CellFormat.Template);
         table.RowCount.Should().Be(2);
         table.Mode.Should().Be(TableMode.Client);
-        table.EmptyMessage.Should().Be("No results");
     }
 
     [HumansFact]
-    public void RowData_renders_encoded_data_attributes()
+    public void RowData_Rendered_EncodesAttributes()
     {
         var table = TableModel.For(Rows)
             .Column("Name", r => r.Name)
@@ -48,7 +47,7 @@ public class TableModelBuilderTests
     }
 
     [HumansFact]
-    public void Link_and_Human_columns_render_their_cells()
+    public void LinkHumanColumns_Rendered_ShowCells()
     {
         var id = Guid.NewGuid();
         var table = TableModel.For(Rows)
@@ -65,7 +64,7 @@ public class TableModelBuilderTests
     }
 
     [HumansFact]
-    public void ServerMode_captures_sort_state_pager_and_hidden_fields()
+    public void ServerMode_Built_CapturesSortPagerFields()
     {
         var pager = new PagerViewModel(totalPages: 3, currentPage: 1, action: "Index");
         var table = TableModel.For(Rows)
@@ -89,7 +88,7 @@ public class TableModelBuilderTests
     }
 
     [HumansFact]
-    public void Sort_captures_descending_first_per_column()
+    public void Sort_DescendingFirst_IsCaptured()
     {
         var table = TableModel.For(Rows)
             .Column("Name", r => r.Name, c => c.Sort("name"))
@@ -101,7 +100,7 @@ public class TableModelBuilderTests
     }
 
     [HumansFact]
-    public void RowHref_and_RowCss_delegate_to_the_typed_lambdas()
+    public void RowHrefCss_Rendered_UseTypedLambdas()
     {
         var table = TableModel.For(Rows)
             .Column("Name", r => r.Name)
@@ -115,7 +114,7 @@ public class TableModelBuilderTests
     }
 
     [HumansFact]
-    public void Each_footer_call_adds_a_row()
+    public void Footer_EachCall_AddsRow()
     {
         var table = TableModel.For(Rows)
             .Column("Name", r => r.Name)
@@ -126,5 +125,124 @@ public class TableModelBuilderTests
         table.FooterRows.Should().HaveCount(2);
         table.FooterRows[0][1].CssClass.Should().Be("text-end");
         table.FooterRows[1][0].Text.Should().Be("Balance");
+    }
+
+    [HumansFact]
+    public void ActInPlace_WithId_MarksTable()
+    {
+        var table = TableModel.For(Rows).Column("Name", r => r.Name).Id("t").ActInPlace().Build();
+
+        table.ActInPlace.Should().BeTrue();
+    }
+
+    [HumansFact]
+    public void ActInPlace_NotCalled_StaysOff()
+    {
+        TableModel.For(Rows).Column("Name", r => r.Name).Build().ActInPlace.Should().BeFalse();
+    }
+
+    [HumansFact]
+    public void ActInPlace_WithoutId_Builds()
+    {
+        var table = TableModel.For(Rows).Column("Name", r => r.Name).ActInPlace().Build();
+
+        table.ActInPlace.Should().BeTrue();
+        table.Id.Should().BeNull();
+    }
+
+    [HumansFact]
+    public void Build_Default_HeaderNoDetailNoGroups()
+    {
+        var table = TableModel.For(Rows).Column("Name", r => r.Name).Build();
+
+        table.NoHeader.Should().BeFalse();
+        table.HasDetail.Should().BeFalse();
+        table.Detail(Rows[0]).Should().BeNull();
+        table.Grouped.Should().BeFalse();
+        table.GroupKey(Rows[0]).Should().BeNull();
+    }
+
+    [HumansFact]
+    public void NoHeader_Called_HidesHeader()
+    {
+        var table = TableModel.For(Rows).Column("Name", r => r.Name).NoHeader().Build();
+
+        table.NoHeader.Should().BeTrue();
+    }
+
+    [HumansFact]
+    public void Detail_Content_RendersHtml()
+    {
+        var table = TableModel.For(Rows)
+            .Column("Name", r => r.Name)
+            .Detail(r => new HtmlString($"<p>{r.Name}</p>"))
+            .Build();
+
+        table.HasDetail.Should().BeTrue();
+        Render(table.Detail(Rows[0])!).Should().Be("<p>a</p>");
+    }
+
+    [HumansFact]
+    public void Detail_NullOrBlank_HasNoDetail()
+    {
+        var table = TableModel.For(Rows)
+            .Column("Name", r => r.Name)
+            .Detail(r => string.Equals(r.Name, "a", StringComparison.Ordinal) ? null : new HtmlString(" \t "))
+            .Build();
+
+        table.HasDetail.Should().BeTrue();
+        table.Detail(Rows[0]).Should().BeNull();
+        table.Detail(Rows[1]).Should().BeNull();
+    }
+
+    [HumansFact]
+    public void GroupBy_NoHeadingTemplate_ShowsEncodedKey()
+    {
+        var table = TableModel.For(Rows)
+            .Column("Name", r => r.Name)
+            .GroupBy(r => r.Amount > 1m ? "Big & bold" : "Small")
+            .Build();
+
+        table.Grouped.Should().BeTrue();
+        table.GroupKey(Rows[0]).Should().Be("Small");
+        Render(table.GroupHeading(Rows[1])).Should().Be("Big &amp; bold");
+    }
+
+    [HumansFact]
+    public void GroupBy_HeadingTemplate_RendersTemplate()
+    {
+        var table = TableModel.For(Rows)
+            .Column("Name", r => r.Name)
+            .GroupBy(r => r.Name, r => new HtmlString($"<strong>{r.Name}</strong>"))
+            .Build();
+
+        Render(table.GroupHeading(Rows[0])).Should().Be("<strong>a</strong>");
+    }
+
+    [HumansFact]
+    public void Phone_Undeclared_IsNull()
+    {
+        var table = TableModel.For(Rows).Column("Name", r => r.Name).Build();
+
+        table.Columns[0].Phone.Should().BeNull();
+    }
+
+    [HumansFact]
+    public void Phone_Declared_SetsPriority()
+    {
+        var table = TableModel.For(Rows)
+            .Column("Name", r => r.Name, c => c.Phone(PhonePriority.Primary))
+            .Column("Amount", r => r.Amount, c => c.Currency().Phone(PhonePriority.Detail))
+            .Template("", _ => new HtmlString("<a>x</a>"), c => c.NoSort().Phone(PhonePriority.Action))
+            .Build();
+
+        table.Columns.Select(c => c.Phone).Should().Equal(PhonePriority.Primary, PhonePriority.Detail, PhonePriority.Action);
+    }
+
+    private static string Render(IHtmlContent content)
+    {
+        using var writer = new StringWriter();
+        content.WriteTo(writer, System.Text.Encodings.Web.HtmlEncoder.Default);
+        return writer.ToString();
     }
 }

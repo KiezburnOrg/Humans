@@ -7,7 +7,7 @@ namespace Humans.Integration.Tests.Controllers;
 /// <summary>Renders every Onboarding page through the real app.</summary>
 /// <remarks>
 /// Failures render as a 200 with degraded content: unbound tags ship as markup, and a mis-bound key renders as its
-/// name. Two <c>OnboardingResource</c> call sites live outside the section; <c>OnboardingLocalizerBindingTests</c> is
+/// name. No <c>OnboardingResource</c> call site lives outside the section; <c>OnboardingLocalizerBindingTests</c> is
 /// the static half covering every call site. The progress banner is an internal view component on every
 /// authenticated page, so a discovery miss 500s the whole app.
 /// </remarks>
@@ -26,15 +26,14 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_review_queue_renders_its_copy_and_the_shell_owned_widgets()
+    public async Task ReviewQueue_Renders_ShellWidgets()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var response = await Client.GetAsync("/Consent/ReviewQueue", ct);
+        var response = await Client.GetAsync("/Consent/ReviewQueue");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /Consent/ReviewQueue");
 
         html.Should().Contain("Onboarding Review Queue");           // Consent_Queue_Title
@@ -45,33 +44,31 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_review_detail_page_renders_for_a_seeded_human()
+    public async Task ReviewDetail_SeededHuman_Renders()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var adminId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
         // The detail route doesn't require the user to be queued, so the admin's own page covers <vc:human>, the
         // ProfileCard invocation and the whole label set.
-        var response = await Client.GetAsync($"/Consent/ReviewQueue/{adminId}", ct);
+        var response = await Client.GetAsync($"/Consent/ReviewQueue/{adminId}");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /Consent/ReviewQueue/{id}");
 
         html.Should().Contain("Legal Name");        // Consent_Queue_LegalName
-        html.Should().Contain("Onboarding Review Queue");  // Consent_Queue_Title, on the breadcrumb
+        html.Should().Contain("Onboarding Review Queue");  // Consent_Queue_Title, in the page title
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_widget_name_step_renders_its_form()
+    public async Task NameStep_Renders_Form()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/OnboardingWidget/Names", ct);
+        var response = await Client.GetAsync("/OnboardingWidget/Names");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /OnboardingWidget/Names");
 
         html.Should().Contain("Continue");   // Onboarding_Continue
@@ -82,15 +79,14 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_widget_shift_step_renders_through_shells_rota_component()
+    public async Task ShiftStep_Renders_UsesRotaComponent()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/OnboardingWidget/Shifts", ct);
+        var response = await Client.GetAsync("/OnboardingWidget/Shifts");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /OnboardingWidget/Shifts");
 
         // The rota tables come from Shell's OnboardingShiftsList, invoked by name; an unresolvable InvokeAsync throws,
@@ -100,16 +96,15 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task A_shell_page_renders_the_sections_internal_view_component()
+    public async Task ShellPage_Renders_InternalViewComponent()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
         // The banner is internal and on every authenticated page; without SectionViewComponentFeatureProvider this 500s.
-        var response = await Client.GetAsync("/Teams", ct);
+        var response = await Client.GetAsync("/Teams");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /Teams as a fully-onboarded persona");
     }
 
@@ -118,15 +113,14 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     /// misbound keys shipped that way. Asserting the copy is present is what makes the no-key check mean something.
     /// </summary>
     [HumansFact(Timeout = 120000)]
-    public async Task The_progress_banner_renders_its_copy_to_a_human_still_onboarding()
+    public async Task ProgressBanner_Onboarding_RendersCopy()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsMidOnboardingAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/Teams", ct);
+        var response = await Client.GetAsync("/Teams");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
 
         html.Should().Contain("Continue setup",
             "the banner must render for a human who has not finished onboarding — if this fails "
@@ -135,28 +129,27 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Onboarding_pages_render_in_spanish_from_the_sections_satellite_assemblies()
+    public async Task OnboardingPages_Spanish_UseSatelliteAssemblies()
     {
         // The neutral set is embedded in the main assembly and fallback is silent, so only Spanish proves the
         // satellites. HtmlEncoder escapes non-ASCII, so the checks stay on ASCII runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
         // Accept-Language doesn't reach a signed-in user: the PreferredLanguage provider short-circuits the chain. Switch
         // the way the UI does.
-        var page = await (await Client.GetAsync("/OnboardingWidget/Names", ct)).Content.ReadAsStringAsync(ct);
+        var page = await (await Client.GetAsync("/OnboardingWidget/Names")).Content.ReadAsStringAsync();
         var token = ExtractAntiForgeryToken(page);
         token.Should().NotBeNullOrEmpty();
         await Client.PostAsync("/Language/SetLanguage", new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("__RequestVerificationToken", token),
                 new KeyValuePair<string, string>("culture", "es"),
-            ]), ct);
+            ]));
 
-        var response = await Client.GetAsync("/OnboardingWidget/Names", ct);
+        var response = await Client.GetAsync("/OnboardingWidget/Names");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /OnboardingWidget/Names (es)");
 
         html.Should().Contain("Continuar");                                    // Onboarding_Continue
@@ -168,12 +161,11 @@ public class OnboardingPageRenderTests(HumansTestDatabase database) : Integratio
     /// Cookie auth redirects an authenticated-but-unauthorized request to <c>AccessDeniedPath</c>: a 302, not a 403.
     /// </summary>
     [HumansFact(Timeout = 120000)]
-    public async Task A_plain_volunteer_is_bounced_off_the_review_queue()
+    public async Task ReviewQueue_Volunteer_IsDenied()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/Consent/ReviewQueue", ct);
+        var response = await Client.GetAsync("/Consent/ReviewQueue");
         response.StatusCode.Should().Be(HttpStatusCode.Found);
         response.Headers.Location?.AbsolutePath.Should().Be("/Account/AccessDenied",
             because: "the queue must be denied, not sent to sign in");

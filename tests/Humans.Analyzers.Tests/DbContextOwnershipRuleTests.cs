@@ -5,8 +5,6 @@ namespace Humans.Analyzers.Tests;
 
 public class DbContextOwnershipRuleTests
 {
-    // The analyzer keys off the full names of UsersDbContext, the IRepository marker and
-    // GrandfatheredAttribute; all are stubbed so the synthetic compilation can resolve them.
     private const string Stubs = """
         namespace Microsoft.EntityFrameworkCore
         {
@@ -23,15 +21,6 @@ public class DbContextOwnershipRuleTests
         {
             public interface IRepository { }
             public interface IUserRepository : IRepository { }
-        }
-
-        namespace Humans.Base.Attributes
-        {
-            [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-            public sealed class GrandfatheredAttribute : System.Attribute
-            {
-                public GrandfatheredAttribute(string ruleId, string justification, string since, string issueRef) { }
-            }
         }
 
         namespace Microsoft.EntityFrameworkCore.Design
@@ -52,7 +41,7 @@ public class DbContextOwnershipRuleTests
         string.Equals(d.Id, "HUM0009", StringComparison.Ordinal);
 
     [HumansFact]
-    public async Task Fires_error_on_non_repository_class_using_UsersDbContext()
+    public async Task Analyze_NonRepositoryUsersDbContext_Fires()
     {
         var source = Stubs + """
 
@@ -78,7 +67,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_error_on_non_repository_class_using_a_section_DbContext()
+    public async Task Analyze_NonRepositorySectionDbContext_Fires()
     {
         var source = Stubs + """
 
@@ -104,7 +93,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_on_repository_implementation()
+    public async Task Analyze_Repository_IsSilent()
     {
         var source = Stubs + """
 
@@ -128,7 +117,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_on_design_time_dbcontext_factory()
+    public async Task Analyze_DesignTimeFactory_IsSilent()
     {
         var source = Stubs + """
 
@@ -151,7 +140,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_on_infrastructure_hosting_lifecycle_service()
+    public async Task Analyze_HostingLifecycleService_IsSilent()
     {
         var source = Stubs + """
 
@@ -174,7 +163,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Still_fires_on_hosted_lifecycle_service_outside_hosting_bootstrap_namespace()
+    public async Task Analyze_LifecycleServiceOutsideHosting_Fires()
     {
         var source = Stubs + """
 
@@ -197,7 +186,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_field_reference_not_just_constructor_param()
+    public async Task Analyze_FieldReference_Fires()
     {
         var source = Stubs + """
 
@@ -219,7 +208,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_on_method_parameter()
+    public async Task Analyze_MethodParameter_Fires()
     {
         var source = Stubs + """
 
@@ -241,69 +230,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Downgrades_to_warning_when_class_has_Grandfathered_for_HUM0009()
-    {
-        var source = Stubs + """
-
-            namespace Humans.Infrastructure.Jobs
-            {
-                [Humans.Base.Attributes.Grandfathered(
-                    ruleId: "HUM0009",
-                    justification: "Pending migration to repository pattern.",
-                    since: "2026-05-12",
-                    issueRef: "nobodies-collective/Humans#701")]
-                public sealed class SomeJob
-                {
-                    public SomeJob(Humans.Infrastructure.Data.UsersDbContext dbContext)
-                    {
-                    }
-                }
-            }
-            """;
-
-        var diagnostics = await AnalyzerTestHarness.RunAsync(
-            new SectionRulesAnalyzer(),
-            "Humans.Infrastructure",
-            source);
-
-        var hits = diagnostics.Where(IsHum0009).ToList();
-        hits.Should().ContainSingle();
-        hits[0].Severity.Should().Be(DiagnosticSeverity.Warning);
-    }
-
-    [HumansFact]
-    public async Task Grandfathered_for_a_different_rule_still_fires_error()
-    {
-        var source = Stubs + """
-
-            namespace Humans.Infrastructure.Jobs
-            {
-                [Humans.Base.Attributes.Grandfathered(
-                    ruleId: "HUM0042",
-                    justification: "Different rule.",
-                    since: "2026-05-12",
-                    issueRef: "nobodies-collective/Humans#0")]
-                public sealed class SomeJob
-                {
-                    public SomeJob(Humans.Infrastructure.Data.UsersDbContext dbContext)
-                    {
-                    }
-                }
-            }
-            """;
-
-        var diagnostics = await AnalyzerTestHarness.RunAsync(
-            new SectionRulesAnalyzer(),
-            "Humans.Infrastructure",
-            source);
-
-        var hits = diagnostics.Where(IsHum0009).ToList();
-        hits.Should().ContainSingle();
-        hits[0].Severity.Should().Be(DiagnosticSeverity.Error);
-    }
-
-    [HumansFact]
-    public async Task Fires_on_UsersDbContext_as_generic_type_argument_of_base_class()
+    public async Task Analyze_BaseClassTypeArgument_Fires()
     {
         // Pins the recursive type-argument walk in TypeReferences. Without it
         // the analyzer would silently miss UserStore<…, UsersDbContext, …>
@@ -335,7 +262,7 @@ public class DbContextOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Message_names_the_actual_DbContext_type_used()
+    public async Task Message_UsedDbContext_NamesItsType()
     {
         // Detection is structural (any DbContext-derived type), so the message
         // must name the actual context used rather than a hardcoded

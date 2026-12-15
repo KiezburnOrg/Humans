@@ -3,7 +3,7 @@ using Humans.Auth.Data;
 using Humans.Auth.Domain;
 using AwesomeAssertions;
 using Humans.Consent.Services;
-using Humans.AuditLog.Services;
+using Humans.Audit.Services;
 using Humans.Budget.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Base.Constants;
@@ -12,20 +12,19 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
-using Xunit;
 using Humans.Users.Contracts;
 using Humans.Users.Data;
 
 namespace Humans.Integration.Tests.AccountMerge;
 
 /// <summary>
-/// Per-user reads on AuditLog, Consent and BudgetAuditLog surface the merged source's rows through
+/// Per-user reads on AuditLog, Consent and BudgetChange surface the merged source's rows through
 /// <c>UserInfo.MergedUserIds</c>.
 /// </summary>
 public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact(Timeout = 30_000)]
-    public async Task AuditLog_ReadByUserId_FollowsMergedToUserIdChain()
+    public async Task AuditLog_ReadByUserId_FollowsMergeChain()
     {
         var description = $"chain-follow-audit-{Guid.NewGuid():N}";
 
@@ -40,17 +39,17 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
 
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var auditReader = assertScope.ServiceProvider.GetRequiredService<IAuditLogReader>();
-        var entries = await auditReader.GetByUserAsync(targetId, count: 100, ct: TestContext.Current.CancellationToken);
+        var entries = await auditReader.GetByUserAsync(targetId, count: 100);
 
         entries.Should().Contain(
             e => e.Description == description
-                 && e.EntityType == "User"
-                 && e.EntityId == sourceId,
+                 && e.SubjectType == "User"
+                 && e.SubjectId == sourceId,
             "chain-follow surfaces the source-attributed audit entry under target reads");
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task ConsentRecords_ReadByUserId_FollowsMergedToUserIdChain()
+    public async Task ConsentRecords_ReadByUserId_FollowsMergeChain()
     {
         Guid versionId;
 
@@ -72,16 +71,16 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
         // Only the source consented to this version, so a match under a target read proves the union.
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var consentService = assertScope.ServiceProvider.GetRequiredService<IConsentManagement>();
-        var dashboard = await consentService.GetConsentDashboardAsync(targetId, TestContext.Current.CancellationToken);
+        var dashboard = await consentService.GetConsentDashboardAsync(targetId);
 
         dashboard.History.Should().Contain(
             h => h.DocumentVersionId == versionId,
             "chain-follow surfaces the source-attributed consent record under target reads");
     }
 
-    // Only the GDPR contributor path chain-follows; the year-scoped GetAuditLogAsync is not a per-user read.
+    // Only the GDPR contributor path chain-follows; the year-scoped GetChangesAsync is not a per-user read.
     [HumansFact(Timeout = 30_000)]
-    public async Task BudgetAuditLog_ContributeForUserAsync_FollowsMergedToUserIdChain()
+    public async Task BudgetChange_ContributeForUser_FollowsMergeChain()
     {
         var description = $"chain-follow-budget-{Guid.NewGuid():N}";
 
@@ -91,7 +90,7 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
         {
             var builder = new MergeFixtureBuilder(scope, sourceId, targetId);
             var budgetYearId = builder.SeedBudgetYearNow($"BY-{Guid.NewGuid():N}".Substring(0, 6));
-            builder.WithSourceBudgetAuditLog(budgetYearId, description);
+            builder.WithSourceBudgetChange(budgetYearId, description);
             await builder.SaveAllAsync();
         }
 
@@ -104,7 +103,7 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var budgetService = assertScope.ServiceProvider.GetRequiredService<IBudgetService>();
         var contributor = (IUserDataContributor)budgetService;
-        var slices = await contributor.ContributeForUserAsync(targetId, TestContext.Current.CancellationToken);
+        var slices = await contributor.ContributeForUserAsync(targetId, CancellationToken.None);
 
         // The fold never mutates the row, so chain-follow is the only way the target's export sees it.
         slices.Should().ContainSingle();
@@ -115,7 +114,7 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
             .Select(o => o.GetType().GetProperty("Description")?.GetValue(o) as string)
             .Where(d => d is not null);
         found.Should().Contain(description,
-            "chain-follow surfaces the source-attributed BudgetAuditLog row under target's GDPR export");
+            "chain-follow surfaces the source-attributed BudgetChange row under target's GDPR export");
     }
 
     private async Task<Guid> SeedAdminUserAsync()
@@ -154,7 +153,7 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
             CreatedAt = now,
             CreatedByUserId = adminId,
         });
-        await authDb.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await authDb.SaveChangesAsync();
         return adminId;
     }
 
@@ -163,9 +162,9 @@ public class ChainFollowReadTests(HumansTestDatabase database) : IntegrationTest
         await using var scope = Factory.Services.CreateAsyncScope();
         // The self-service shape: the account that asked is kept and its pending address confirmed.
         var request = await scope.ServiceProvider.GetRequiredService<UsersDbContext>().AccountMergeRequests
-            .AsNoTracking().SingleAsync(r => r.Id == requestId, TestContext.Current.CancellationToken);
+            .AsNoTracking().SingleAsync(r => r.Id == requestId);
         await scope.ServiceProvider.GetRequiredService<IAccountMergeService>().MergeAsync(
             request.TargetUserId, request.SourceUserId, adminUserId,
-            pendingEmailIdToVerify: request.PendingEmailId, ct: TestContext.Current.CancellationToken);
+            pendingEmailIdToVerify: request.PendingEmailId);
     }
 }

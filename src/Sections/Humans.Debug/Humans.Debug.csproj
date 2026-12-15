@@ -21,23 +21,24 @@
   <ItemGroup>
     <!-- Base for QueryStatistics, InMemoryLogSink and the dashboard card's UserInfo. -->
     <ProjectReference Include="..\..\Humans.Base\Humans.Base.csproj" />
-    <!-- The user grid's Marketing column reads ICommunicationPreferenceService (Users decomposition commit 14). -->
-    <ProjectReference Include="..\Humans.Email.Contracts\Humans.Email.Contracts.csproj" />
+    <!-- The users grid and Community both read marketing preferences. -->
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <!--
       The users debug page and the dashboard card read Shifts, Tickets and Consent through their
       contracts; DataMigrationService audits through IAuditLogService in Base. Consent keeps
-      its public surface in a Contracts/ folder, so the main project is the reference. The widget
-      gallery itself references no section: every section-owned card arrives through the
-      ChromeSlots.WidgetGallery slot.
+      its public surface in a Contracts/ folder, so the main project is the reference.
     -->
     <ProjectReference Include="..\Humans.Shifts\Humans.Shifts.csproj" />
     <ProjectReference Include="..\Humans.Tickets.Contracts\Humans.Tickets.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Consent\Humans.Consent.csproj" />
-    <!-- The user-set membership card reads ISettingsService. -->
+    <!-- Community compares the same roster across the active event, teams, tiers and barrios. -->
     <ProjectReference Include="..\Humans.Settings\Humans.Settings.csproj" />
+    <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Governance\Humans.Governance.csproj" />
+    <ProjectReference Include="..\Humans.Camps.Contracts\Humans.Camps.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -46,12 +47,12 @@
       the build with NU1010 under Central Package Management; Sdk.Razor's framework reference
       already covers it.
     -->
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="NodaTime" />
     <PackageReference Include="Serilog" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Keep the section's docs visible in Solution Explorer. -->
     <None Include="**\*.md" />
   </ItemGroup>
 

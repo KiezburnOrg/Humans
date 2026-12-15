@@ -14,9 +14,6 @@ public class ApplicationServicesTakeNoMemoryCacheRule
     [
         SectionType("Humans.Camps.Services.CampContactService"),
         SectionType("Humans.Consent.Services.LegalDocumentService"),
-        // Nav-badge counts: each wraps a real query and evicts its own key. AdminDashboardService is not here: its
-        // reads are already served by CachingUserService.
-        SectionType("Humans.Governance.Services.ApplicationDecisionService"),  // ApplicationDecisionService.VotingBadgeCacheKey(userId)
         // Rendered guide pages fetched from GitHub: not an entity read, and Guide owns no tables to decorate, so the
         // service is the cache.
         SectionType("Humans.Guide.Services.GuideContentService"),
@@ -34,7 +31,7 @@ public class ApplicationServicesTakeNoMemoryCacheRule
             $"{fullName} not found in any section assembly — did the section move or rename it?");
 
     [HumansFact]
-    public void Application_services_do_not_take_IMemoryCache_unless_allowlisted()
+    public void ApplicationServices_NotAllowlisted_TakeNoMemoryCache()
     {
         var assemblies = ApplicationSweepScope.Assemblies();
 

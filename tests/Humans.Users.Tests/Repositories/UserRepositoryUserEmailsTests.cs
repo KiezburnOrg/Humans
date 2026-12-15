@@ -26,8 +26,7 @@ public sealed class UserRepositoryUserEmailTests : IDisposable
             .AddInterceptors(new FailedReconcileSave(failure)).Options;
         var repo = new UserRepository(new TestDbContextFactory(options));
         var row = new UserEmail { Id = Guid.NewGuid(), UserId = Guid.NewGuid(), Email = "name@example.test", IsVerified = true };
-        Func<Task> reconcile = () => repo.ApplyUserEmailReconcilePlanAsync(null, null, row,
-            Xunit.TestContext.Current.CancellationToken);
+        Func<Task> reconcile = () => repo.ApplyUserEmailReconcilePlanAsync(null, null, row);
 
         if (race)
             (await reconcile.Should().ThrowAsync<OAuthReconcileConcurrencyException>()).Which.InnerException.Should().BeSameAs(failure);
@@ -47,10 +46,7 @@ public sealed class UserRepositoryUserEmailTests : IDisposable
 
     public UserRepositoryUserEmailTests()
     {
-        var options = new DbContextOptionsBuilder<UsersDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
+        var options = TestDbOptions.InMemory<UsersDbContext>();
         _dbContext = new UsersDbContext(options);
         _repo = new UserRepository(new TestDbContextFactory(options));
     }
@@ -68,15 +64,15 @@ public sealed class UserRepositoryUserEmailTests : IDisposable
     [Xunit.InlineData("first.last@example.test", "firstlast@example.test", false)]
     [Xunit.InlineData("alex_smith@example.test", "alexXsmith@example.test", false)]
     [Xunit.InlineData("percent%name@example.test", "percentXname@example.test", false)]
-    public async Task BatchLookup_UsesLiteralCaseInsensitiveAndGmailIdentityRules(
+    public async Task BatchLookup_Addresses_MatchByGmailIdentity(
         string stored, string target, bool matches)
     {
         using var culture = new CultureScope("tr");
         var row = new UserEmail { Id = Guid.NewGuid(), UserId = Guid.NewGuid(), Email = stored };
         _dbContext.UserEmails.Add(row);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
-        var result = await _repo.GetUserEmailsByEmailsAsync([target], Xunit.TestContext.Current.CancellationToken);
+        var result = await _repo.GetUserEmailsByEmailsAsync([target]);
 
         result.Select(email => email.Id).Should().BeEquivalentTo(matches ? [row.Id] : Array.Empty<Guid>());
     }
@@ -87,10 +83,10 @@ public sealed class UserRepositoryUserEmailTests : IDisposable
         var alias = new UserEmail { Id = Guid.NewGuid(), UserId = Guid.NewGuid(), Email = "first.last+tag@gmail.com" };
         var exact = new UserEmail { Id = Guid.NewGuid(), UserId = Guid.NewGuid(), Email = "firstlast@gmail.com" };
         _dbContext.UserEmails.AddRange(alias, exact);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
 
         var result = await _repo.GetUserEmailsByEmailsAsync(
-            ["firstlast@gmail.com", "FIRSTLAST@gmail.com"], Xunit.TestContext.Current.CancellationToken);
+            ["firstlast@gmail.com", "FIRSTLAST@gmail.com"]);
 
         result.Select(email => email.Id).Should().Equal(exact.Id, alias.Id);
     }

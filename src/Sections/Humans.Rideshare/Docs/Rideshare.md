@@ -4,9 +4,9 @@
   src/Humans.Base/Constants/RoleNames.cs
   src/Humans.Base/Authorization/PolicyNames.cs
   src/Sections/Humans.Rideshare/RideshareNotificationSources.cs
-  src/Humans.Base/AuditLog/IAuditLogService.cs
+  src/Humans.Base/Audit/IAuditLogService.cs
   src/Sections/Humans.Settings/Contracts/ISettingsService.cs
-  src/Sections/Humans.Notifications.Contracts/INotificationEmitter.cs
+  src/Sections/Humans.Notifications/Contracts/INotificationEmitter.cs
   src/Humans.Base/Users/IUserService.cs
   src/Humans.Base/Users/UserInfo.cs
   src/Humans.Base/Users/IUserMerge.cs
@@ -22,6 +22,8 @@
 
 Members organizing rides to and from the burn: drivers post offers, riders post requests, and
 a map board lets people spot each other by eye. No booking, no payment, no automated matching.
+
+Mutation results carry access failures or untranslated refusals. Controllers return members to Mine after successful saves; created rows are read through the snapshot.
 
 ## Concepts
 
@@ -84,7 +86,7 @@ a map board lets people spot each other by eye. No booking, no payment, no autom
 
 **Indexes / constraints:** non-unique on `UserId`, `Year` and `EventSettingsId`; no database FK to users.
 
-**Derived (not stored):** `SeatsRemaining`, `IsFull`, `LastTravelDate`, `IsJoinable`.
+**Derived (not stored):** `SeatsRemaining`, `IsFull`, travel-date coverage and `IsJoinable`.
 
 ### RideshareRequest
 
@@ -256,8 +258,9 @@ a map board lets people spot each other by eye. No booking, no payment, no autom
 - **Declines are private.** No reason is required or stored; the declined party sees neutral language only, never a score or a broadcast reason.
 - **Driver discretion is absolute.** Accept/decline is the posting owner's call; the app never prompts for or records a justification.
 - **Coarse locations only.** Only city-level points are geocoded and sent to the routing provider; profile location is a pre-fill the user can always override. Offer and request labels accept the full 256-character profile city in forms and storage, without shortening it.
-- **Rosters are admin-and-driver only.** A trip's accepted riders are visible to that trip's driver (via `Mine`) and to RideshareAdmin/Admin (Day roster); never on the public board. The rider on a roster row is the request's owner when the driver answered a pin, else the interest's `FromUserId`.
+- **Roster visibility.** A trip's accepted riders are visible to that trip's driver (via `Mine`) and to RideshareAdmin/Board/Admin (Day roster); never on the public board. The rider on a roster row is the request's owner when the driver answered a pin, else the interest's `FromUserId`.
 - **Rule failures are localized.** Mutation services return a refusal carrying a `RideshareResource` key and format arguments; member and admin controllers localize it and preserve the form or toast flow. Dependency faults propagate without becoming refusal feedback. Not-found and unauthorized exceptions retain their separate 404/403 paths. Offer/request form annotations use the shared required, maximum-length and numeric-range translations in all supported cultures.
+- **Writes act for the caller.** Every write reads the caller (`ICurrentUserContext`, the survivor for a merged-away cookie), never a user id argument; nobody and system callers get `AccessDeniedException`. Saving settings also takes RideshareAdmin or Admin, read from `ISystemRoleService`.
 - **Ownership gates edits.** Only `trip.UserId` may update or cancel that trip; only `request.UserId` may update or cancel that request. A cancelled trip or request cannot be edited.
 - **Admin settings require posted destination coordinates.** Missing latitude or longitude returns the form with field errors before any settings save or audit; an explicitly posted zero is valid. Existing coordinate bounds still apply.
 - **Offer and request forms require posted choices and counts.** Direction, vehicle type, luggage capacity/load, cost sharing, detour willingness, fuel contribution, duration, seats and party size cannot silently fall back to initial values when omitted. Invalid forms show field errors before any save; explicitly posted zero-valued choices and both true and false checkbox values remain valid.
@@ -291,7 +294,7 @@ a map board lets people spot each other by eye. No booking, no payment, no autom
   `LinkedTripId` set on both rows).
 - When an offer is edited and the member point, waypoints, or direction changed, or no route was
   stored: the route is recomputed and re-stored.
-- When an interest is created: `INotificationEmitter` notifies the posting owner (`Actionable`),
+- When an interest is created: `INotificationEmitter` notifies the posting owner (`Actionable`, keyed `rideshare-interest:{interestId}`),
   best-effort — name/recipient lookup, message preparation and delivery failures are caught and logged,
   never surfaced after the interest is saved. The same boundary applies to acceptance and decline.
   Reads and persistence honor caller cancellation; after a successful save, notification lookups and
@@ -301,6 +304,7 @@ a map board lets people spot each other by eye. No booking, no payment, no autom
   remaining recomputes on next read.
 - When an interest is declined: the interest's author gets a neutral `Informational`
   notification with no reason.
+- `RideshareService` contributes pending decisions in the active event to live work for the eligible posting owner: the driver for direct interests, or the rider for answers to their request. Cancelled or incompatible postings and inactive viewers yield no live prompt. Acceptance, decline, withdrawal and posting cancellation resolve the prompt after the mutation commits; reading it never removes the work.
 - When settings are saved: `IAuditLogService.LogAsync(RideshareAuditActions.RideshareSettingsUpdated, ...)`
   records the change.
 - After every write, `CachingRideshareService` clears its snapshot cache so the next read
@@ -315,12 +319,12 @@ a map board lets people spot each other by eye. No booking, no payment, no autom
   then drops interests the fold made self-interest (rider on their own trip, driver answering
   their own request) and duplicate pending interests on one trip/request (earliest wins).
   Idempotent; the decorator clears the snapshot cache afterwards.
-- **Settings**: `ISettingsService.GetActiveEventSettings()` — the active event everything anchors to;
+- **Settings**: controllers read the active event id directly through `ISettingsService.GetActiveEventSettings()`, without a Rideshare service proxy;
   `GetAllEventSettingsAsync()` — resolves stored event ids and their names.
   The decorator implements `IEventSettingsChangeListener` and clears every snapshot when event metadata changes.
-- **Notifications**: `INotificationEmitter.SendAsync` — interest created/accepted/declined notifications. Its sources are declared in `RideshareNotificationSources` (`src/Sections/Humans.Rideshare/RideshareNotificationSources.cs`), one `NotificationSourceDefinition` each: `RideshareInterestReceived` (actionable, to the trip/request owner: someone expresses interest in a ride); `RideshareInterestAccepted` (informational, to the interested user: owner accepts the interest); `RideshareInterestDeclined` (informational, to the interested user: owner declines the interest).
+- **Notifications**: `INotificationEmitter.SendAsync`, `INotificationAutoResolve.ResolveBySourceKeyAsync` and `INotificationMeterContributor` — interest created/accepted/declined notifications. Its sources are declared in `RideshareNotificationSources` (`src/Sections/Humans.Rideshare/RideshareNotificationSources.cs`), one `NotificationSourceDefinition` each: `RideshareInterestReceived` (actionable, to the trip/request owner: someone expresses interest in a ride); `RideshareInterestAccepted` (informational, to the interested user: owner accepts the interest); `RideshareInterestDeclined` (informational, to the interested user: owner declines the interest).
   Notices are delivered to the canonical user ID resolved for the recipient (falling back to the supplied ID when unavailable), localized to each recipient's supported preferred language (English for missing, blank, malformed or unsupported values), including trip dates, action labels and the fallback actor name when no burner name is available, `actionUrl: "/Rideshare/Mine"`.
-- **AuditLog**: `IAuditLogService.LogAsync` — settings updates.
+- **Audit**: `IAuditLogService.LogAsync` — settings updates.
 - **Gdpr**: `IUserDataContributor` — exports `RideshareTrips`, `RideshareRequests` and
   `RideshareInterests` for the resolved survivor, including requests under archived account IDs;
   erasure deletes the user's interests, then their
@@ -367,8 +371,8 @@ keeping unavailable routing from blocking a save (see Invariants). Expected tran
 failures retain their reason; unexpected faults log Error with the original exception and retain the null fallback.
 Caller cancellation propagates without a provider-failure log.
 
-The route-provider base URL must be absolute HTTP(S). Malformed or unsupported URLs leave the client endpoint unset,
-so service resolution still succeeds; geocoding and directions warn and return null without sending a request or
-choosing a fallback endpoint. Known-point offers can still save without route geometry.
+The provider builds absolute request URLs from the configured base URL at each call, preserving its path prefix.
+Registration adds no malformed-URL validation or tolerance. URI and HTTP failures use the ordinary provider-failure
+path, so known-point offers can still save without route geometry.
 
 `RideshareService` owns express, accept, decline and withdraw operations, including posting-owner checks, request compatibility and accepted-seat calculations. It receives the same static mutation lock used by offer/request edits and cancellations, so the shared boundary still covers every read/check/write through persistence; notifications remain after release. Posting updates and snapshot projection reuse its capacity calculations. Actor checks, refusal order, timestamps, cancellation and notice recipients are unchanged.

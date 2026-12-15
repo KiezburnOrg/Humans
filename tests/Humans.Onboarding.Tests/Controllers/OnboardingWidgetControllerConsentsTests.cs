@@ -1,4 +1,3 @@
-using Humans.Testing;
 using System.Security.Claims;
 using Humans.Consent.Contracts;
 using Humans.Onboarding.Services;
@@ -87,13 +86,13 @@ public class OnboardingWidgetControllerConsentsTests
         profile: profile);
 
     [HumansFact]
-    public async Task Consents_Get_StubProfile_RedirectsToNames_WithLocalizedInfo()
+    public async Task ConsentsGet_StubProfile_RedirectsToNames()
     {
         // A nameless user at the consent step would only get a refused form: bounce them to Names.
         var userId = Guid.NewGuid();
         var ctrl = BuildSut(userId, isStub: true);
 
-        var result = await ctrl.Consents(TestContext.Current.CancellationToken);
+        var result = await ctrl.Consents();
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Names), redirect.ActionName);
@@ -118,7 +117,6 @@ public class OnboardingWidgetControllerConsentsTests
                     "Privacy Policy",
                     "1.2",
                     new Dictionary<string, string>(StringComparer.Ordinal) { ["es"] = "# Politica", ["en"] = "# Policy" },
-                    Instant.FromUnixTimeSeconds(0),
                     "Updated section 4",
                     HasAlreadyConsented: false,
                     ConsentedAt: null,
@@ -127,7 +125,7 @@ public class OnboardingWidgetControllerConsentsTests
                 TotalRequired: 2));
         var ctrl = BuildSut(userId);
 
-        var result = await ctrl.Consents(TestContext.Current.CancellationToken);
+        var result = await ctrl.Consents();
 
         var view = Assert.IsType<ViewResult>(result);
         var vm = Assert.IsType<ConsentsStepViewModel>(view.Model);
@@ -138,7 +136,7 @@ public class OnboardingWidgetControllerConsentsTests
     }
 
     [HumansFact]
-    public async Task Consents_Get_NothingLeftToSign_RedirectsThroughIndex()
+    public async Task ConsentsGet_NothingLeftToSign_RedirectsToIndex()
     {
         // Nothing left to sign → back through the Index dispatcher. The consent-suspension
         // self-heal for this case lives in IOnboardingService.GetNextUnsignedConsentAsync
@@ -148,14 +146,14 @@ public class OnboardingWidgetControllerConsentsTests
             .Returns(new NextConsentStepData(NextConsentStepOutcome.NothingLeftToSign, null, 0, 1));
         var ctrl = BuildSut(userId);
 
-        var result = await ctrl.Consents(TestContext.Current.CancellationToken);
+        var result = await ctrl.Consents();
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(OnboardingWidgetController.Index), redirect.ActionName);
     }
 
     [HumansFact]
-    public async Task Consents_Get_DocumentUnavailable_StopsInsteadOfBouncingOffTheDispatcher()
+    public async Task ConsentsGet_DocumentUnavailable_Stops()
     {
         // Handing an unloadable unsigned document back to the dispatcher loops: it still answers "consents".
         var userId = Guid.NewGuid();
@@ -163,7 +161,7 @@ public class OnboardingWidgetControllerConsentsTests
             .Returns(new NextConsentStepData(NextConsentStepOutcome.DocumentUnavailable, null, 0, 1));
         var ctrl = BuildSut(userId);
 
-        var result = await ctrl.Consents(TestContext.Current.CancellationToken);
+        var result = await ctrl.Consents();
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal("Home", redirect.ControllerName);

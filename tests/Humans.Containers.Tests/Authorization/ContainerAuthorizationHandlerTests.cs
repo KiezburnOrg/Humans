@@ -4,10 +4,11 @@ using Humans.Camps.Contracts;
 using Humans.CityPlanning.Contracts;
 using Humans.Containers.Authorization;
 using Humans.Containers.Contracts;
+using Humans.Containers.Services;
+using Humans.Auth.Contracts;
 using Humans.Base.Enums;
 using Humans.Settings.Contracts;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using NodaTime;
 using NSubstitute;
 using Xunit;
@@ -19,95 +20,52 @@ public sealed class ContainerAuthorizationHandlerTests
 {
     private static readonly Guid CampId = Guid.NewGuid();
     private static readonly Guid LeadUserId = Guid.NewGuid();
+    private static readonly Guid ActiveEventId = Guid.NewGuid();
+    private static readonly Guid OtherEventId = Guid.NewGuid();
 
     private readonly ICampService _campService = Substitute.For<ICampService>();
     private readonly ICityPlanningService _cityPlanningService = Substitute.For<ICityPlanningService>();
     private readonly ISettingsService _settings = Substitute.For<ISettingsService>();
     private readonly IUserService _users = Substitute.For<IUserService>();
+    private readonly ISystemRoleService _roles = Substitute.For<ISystemRoleService>();
+    private readonly FakeCurrentUserContext _caller = new();
     private readonly ContainerAuthorizationHandler _handler;
 
     public ContainerAuthorizationHandlerTests()
     {
         _users.GetUserInfoAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(call => UserInfo.Create(new User { Id = call.Arg<Guid>() }, [], [], profile: null));
-        _settings.GetActiveEventSettings().Returns(ActiveEvent(2027));
-        _handler = new ContainerAuthorizationHandler(_campService, _cityPlanningService, _settings, _users, new HttpContextAccessor());
+        _settings.GetActiveEventSettings().Returns(ActiveEvent());
+        _handler = new ContainerAuthorizationHandler(
+            new ContainersCaller(_caller, _users, _roles, _campService, _cityPlanningService, _settings));
         _cityPlanningService.IsCityPlanningTeamMemberAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(false);
     }
 
-    [HumansTheory]
-    [InlineData("User")]
-    [InlineData("Team")]
-    [InlineData("Camp")]
-    [InlineData("Placement")]
-    public async Task AuthorizationReads_PropagateAbandonedRequests(string boundary)
-    {
-        using var request = new CancellationTokenSource();
-        var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext { RequestAborted = request.Token } };
-        var observed = CancellationToken.None;
-        void Read(string name, CancellationToken ct)
-        {
-            if (string.Equals(name, boundary, StringComparison.Ordinal))
-            {
-                observed = ct;
-                request.Cancel();
-            }
-            ct.ThrowIfCancellationRequested();
-        }
-        _users.GetUserInfoAsync(LeadUserId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("User", call.Arg<CancellationToken>());
-            return UserInfo.Create(new User { Id = LeadUserId }, [], [], profile: null);
-        });
-        _cityPlanningService.IsCityPlanningTeamMemberAsync(LeadUserId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("Team", call.Arg<CancellationToken>());
-            return false;
-        });
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("Placement", call.Arg<CancellationToken>());
-            return true;
-        });
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            Read("Camp", call.Arg<CancellationToken>());
-            return new List<CampInfo> { CreateCampInfo(2027, true) };
-        });
-        var handler = new ContainerAuthorizationHandler(_campService, _cityPlanningService, _settings, _users, http);
-        var resource = new ContainerAuthorizationTarget(CampId);
-        var context = new AuthorizationHandlerContext([ContainerOperationRequirement.Place], CreateUserWithId(LeadUserId), resource);
-        Func<Task> authorize = () => handler.HandleAsync(context);
-        await authorize.Should().ThrowAsync<OperationCanceledException>();
-        observed.Should().Be(request.Token);
-        context.HasSucceeded.Should().BeFalse();
-    }
-
     [HumansFact]
-    public async Task Place_CampLead_UsesTheActiveEventYear()
+    public async Task Place_CampLead_UsesTheActiveEvent()
     {
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(true);
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(year: 2027, isLead: true)]);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(true);
+        _campService.GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(ActiveEventId, isLead: true)]);
 
         var result = await EvaluateAsync(
-            CreateUserWithId(LeadUserId),
+            LeadUserId,
             ContainerOperationRequirement.Place);
 
         result.Should().BeTrue();
-        await _campService.Received(1).GetCampsForYearAsync(2027, Arg.Any<CancellationToken>());
+        await _campService.Received(1).GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
     public async Task Place_CampLead_DeniesWhenContainerPlacementIsClosed()
     {
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(false);
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(year: 2027, isLead: true)]);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(false);
+        _campService.GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(ActiveEventId, isLead: true)]);
 
         var result = await EvaluateAsync(
-            CreateUserWithId(LeadUserId),
+            LeadUserId,
             ContainerOperationRequirement.Place);
 
         result.Should().BeFalse();
@@ -117,12 +75,12 @@ public sealed class ContainerAuthorizationHandlerTests
     public async Task Manage_CampLead_AllowedEvenWhenPlacementIsClosed()
     {
         // Container CRUD (Manage) is not phase-gated; only Place is.
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(false);
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(year: 2027, isLead: true)]);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(false);
+        _campService.GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(ActiveEventId, isLead: true)]);
 
         var result = await EvaluateAsync(
-            CreateUserWithId(LeadUserId),
+            LeadUserId,
             ContainerOperationRequirement.Manage);
 
         result.Should().BeTrue();
@@ -131,12 +89,12 @@ public sealed class ContainerAuthorizationHandlerTests
     [HumansFact]
     public async Task Manage_LeadOfAnotherCamp_Denied()
     {
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(true);
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(year: 2027, isLead: false)]);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(true);
+        _campService.GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(ActiveEventId, isLead: false)]);
 
         var result = await EvaluateAsync(
-            CreateUserWithId(LeadUserId),
+            LeadUserId,
             ContainerOperationRequirement.Manage);
 
         result.Should().BeFalse();
@@ -145,16 +103,12 @@ public sealed class ContainerAuthorizationHandlerTests
     [HumansFact]
     public async Task Manage_CampAdmin_AllowedWithoutCampLookup()
     {
-        var admin = new ClaimsPrincipal(new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
-            new Claim(ClaimTypes.Role, CampsRoles.CampsAdmin)
-        ], "TestAuth"));
+        var admin = CampsAdmin();
 
         var result = await EvaluateAsync(admin, ContainerOperationRequirement.Manage);
 
         result.Should().BeTrue();
-        await _campService.DidNotReceive().GetCampsForYearAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
+        await _campService.DidNotReceive().GetCampsForEventAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
@@ -164,11 +118,11 @@ public sealed class ContainerAuthorizationHandlerTests
             .Returns(true);
 
         var result = await EvaluateAsync(
-            CreateUserWithId(LeadUserId),
+            LeadUserId,
             ContainerOperationRequirement.Manage);
 
         result.Should().BeTrue();
-        await _campService.DidNotReceive().GetCampsForYearAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
+        await _campService.DidNotReceive().GetCampsForEventAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -176,42 +130,38 @@ public sealed class ContainerAuthorizationHandlerTests
     [InlineData(false)]
     public async Task Place_MapAdmin_AllowedWhilePlacementIsClosed(bool campAdmin)
     {
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(false);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(false);
         var user = campAdmin
-            ? new ClaimsPrincipal(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
-                new Claim(ClaimTypes.Role, CampsRoles.CampsAdmin)
-            ], "TestAuth"))
-            : CreateUserWithId(LeadUserId);
+            ? CampsAdmin()
+            : LeadUserId;
         _cityPlanningService.IsCityPlanningTeamMemberAsync(LeadUserId, Arg.Any<CancellationToken>())
             .Returns(!campAdmin);
 
-        var result = await EvaluateAsync(user, ContainerOperationRequirement.Place, 2027);
+        var result = await EvaluateAsync(user, ContainerOperationRequirement.Place, ActiveEventId);
 
         result.Should().BeTrue();
-        await _campService.DidNotReceive().GetCampsForYearAsync(Arg.Any<int>(), Arg.Any<CancellationToken>());
+        await _campService.DidNotReceive().GetCampsForEventAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
     [InlineData(true, true, true)]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
-    public async Task Place_ExplicitYear_UsesThatYearsPhase(bool open, bool lead, bool allowed)
+    public async Task Place_ExplicitEvent_UsesThatEventsPhase(bool open, bool lead, bool allowed)
     {
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(true);
-        _cityPlanningService.IsContainerPlacementOpenAsync(2026, Arg.Any<CancellationToken>()).Returns(open);
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(2027, true)]);
-        _campService.GetCampsForYearAsync(2026, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(2026, lead)]);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(true);
+        _cityPlanningService.IsContainerPlacementOpenAsync(OtherEventId, Arg.Any<CancellationToken>()).Returns(open);
+        _campService.GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(ActiveEventId, true)]);
+        _campService.GetCampsForEventAsync(OtherEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(OtherEventId, lead)]);
 
-        var result = await EvaluateAsync(CreateUserWithId(LeadUserId), ContainerOperationRequirement.Place, 2026);
+        var result = await EvaluateAsync(LeadUserId, ContainerOperationRequirement.Place, OtherEventId);
 
         result.Should().Be(allowed);
-        // Settings for a request-supplied year are read (and so created) only for its camp lead.
-        await _cityPlanningService.Received(lead ? 1 : 0).IsContainerPlacementOpenAsync(2026, Arg.Any<CancellationToken>());
-        await _campService.DidNotReceive().GetCampsForYearAsync(2027, Arg.Any<CancellationToken>());
+        // Settings for a request-supplied event are read (and so created) only for its camp lead.
+        await _cityPlanningService.Received(lead ? 1 : 0).IsContainerPlacementOpenAsync(OtherEventId, Arg.Any<CancellationToken>());
+        await _campService.DidNotReceive().GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>());
     }
 
     [HumansTheory]
@@ -224,11 +174,11 @@ public sealed class ContainerAuthorizationHandlerTests
             .Returns(UserInfo.Create(new User { Id = LeadUserId }, [], [], profile: null));
         _cityPlanningService.IsCityPlanningTeamMemberAsync(LeadUserId, Arg.Any<CancellationToken>())
             .Returns(teamMember);
-        _cityPlanningService.IsContainerPlacementOpenAsync(2027, Arg.Any<CancellationToken>()).Returns(true);
-        _campService.GetCampsForYearAsync(2027, Arg.Any<CancellationToken>())
-            .Returns([CreateCampInfo(2027, true)]);
+        _cityPlanningService.IsContainerPlacementOpenAsync(ActiveEventId, Arg.Any<CancellationToken>()).Returns(true);
+        _campService.GetCampsForEventAsync(ActiveEventId, Arg.Any<CancellationToken>())
+            .Returns([CreateCampInfo(ActiveEventId, true)]);
 
-        var allowed = await EvaluateAsync(CreateUserWithId(cookieId), ContainerOperationRequirement.Place, 2027);
+        var allowed = await EvaluateAsync(cookieId, ContainerOperationRequirement.Place, ActiveEventId);
 
         allowed.Should().BeTrue();
     }
@@ -239,30 +189,31 @@ public sealed class ContainerAuthorizationHandlerTests
         _users.GetUserInfoAsync(LeadUserId, Arg.Any<CancellationToken>()).Returns((UserInfo?)null);
         _cityPlanningService.IsCityPlanningTeamMemberAsync(LeadUserId, Arg.Any<CancellationToken>()).Returns(true);
 
-        var allowed = await EvaluateAsync(CreateUserWithId(LeadUserId), ContainerOperationRequirement.Place, 2027);
+        var allowed = await EvaluateAsync(LeadUserId, ContainerOperationRequirement.Place, ActiveEventId);
 
         allowed.Should().BeFalse();
         _cityPlanningService.ReceivedCalls().Should().BeEmpty();
         _campService.ReceivedCalls().Should().BeEmpty();
     }
 
-    private async Task<bool> EvaluateAsync(ClaimsPrincipal user, ContainerOperationRequirement requirement, int? year = null)
+    private async Task<bool> EvaluateAsync(Guid userId, ContainerOperationRequirement requirement, Guid? eventId = null)
     {
+        _caller.AsUser(userId);
         var context = new AuthorizationHandlerContext(
             [requirement],
-            user,
-            new ContainerAuthorizationTarget(CampId) { Year = year });
+            new ClaimsPrincipal(),
+            new ContainerAuthorizationTarget(CampId) { EventSettingsId = eventId });
 
         await _handler.HandleAsync(context);
         return context.HasSucceeded;
     }
 
-    private static EventSettingsInfo ActiveEvent(int year) => new(
-        Id: Guid.NewGuid(), EventName: "Test", Year: year, TimeZoneId: "Europe/Madrid",
+    private static EventSettingsInfo ActiveEvent(int year = 2027) => new(
+        Id: ActiveEventId, EventName: "Test", Year: year, TimeZoneId: "Europe/Madrid",
         GateOpeningDate: new LocalDate(year, 7, 1), BuildStartOffset: -14, EventEndOffset: 6, StrikeEndOffset: 9,
         EarlyEntryCapacity: new Dictionary<int, int>(), BarriosEarlyEntryAllocation: null, EarlyEntryClose: null);
 
-    private static CampInfo CreateCampInfo(int year, bool isLead) =>
+    private static CampInfo CreateCampInfo(Guid eventId, bool isLead) =>
         new(
             CampId,
             Slug: "lead-camp",
@@ -275,7 +226,7 @@ public sealed class ContainerAuthorizationHandlerTests
                 new CampSeasonInfo(
                     Guid.NewGuid(),
                     CampId,
-                    year,
+                    eventId == ActiveEventId ? 2027 : 2026,
                     null,
                     "Lead Camp",
                     string.Empty,
@@ -293,14 +244,15 @@ public sealed class ContainerAuthorizationHandlerTests
                     EeGrantedCount: null,
                     JoinedMemberCount: null)
                 {
-                    LeadUserIds = isLead ? [LeadUserId] : []
+                    LeadUserIds = isLead ? [LeadUserId] : [],
+                    EventSettingsId = eventId
                 }
             ]);
 
-    private static ClaimsPrincipal CreateUserWithId(Guid userId) =>
-        new(new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
-            new Claim(ClaimTypes.Name, "lead@example.com")
-        ], "TestAuth"));
+    private Guid CampsAdmin()
+    {
+        var userId = Guid.NewGuid();
+        _roles.HasActiveRoleAsync(userId, CampsRoles.CampsAdmin, Arg.Any<CancellationToken>()).Returns(true);
+        return userId;
+    }
 }

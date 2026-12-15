@@ -28,10 +28,26 @@ namespace Humans.Tickets.Tests.ViewComponents;
 
 public class TicketDashboardViewTests
 {
+    [HumansFact]
+    public async Task Index_RetiredVendor_RendersHistoricalReport()
+    {
+        var html = await RenderAsync("Index", new TicketDashboardViewModel
+        {
+            Stats = new TicketDashboardStats { TicketsSold = 1, Revenue = 120m }
+        });
+
+        Assert.Contains("All-event sales", html, StringComparison.Ordinal);
+        Assert.Contains("Gross Revenue", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Syncing...", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Full Re-sync", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Sync Now", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Ticket vendor not configured", html, StringComparison.Ordinal);
+    }
+
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TicketStubLists_OrderNamesIgnoringCase_AndPutVoidsLast(bool holdingsCard)
+    public async Task TicketStubLists_Voids_ComeLast(bool holdingsCard)
     {
         var stubs = new List<TicketStubInfo>
         {
@@ -56,12 +72,14 @@ public class TicketDashboardViewTests
     {
         var html = await RenderAsync("Index", new TicketDashboardViewModel
         {
-            IsConfigured = true,
-            FeesByPaymentMethod =
-            [
-                new() { PaymentMethod = "Lower fees", TotalStripeFees = 2m },
-                new() { PaymentMethod = "Higher fees", TotalStripeFees = 20m }
-            ]
+            Stats = new TicketDashboardStats
+            {
+                FeesByPaymentMethod =
+                [
+                    new() { PaymentMethod = "Lower fees", TotalStripeFees = 2m },
+                    new() { PaymentMethod = "Higher fees", TotalStripeFees = 20m }
+                ]
+            }
         });
 
         var higher = html.IndexOf("Higher fees", StringComparison.Ordinal);
@@ -84,10 +102,10 @@ public class TicketDashboardViewTests
             "Codes" => new TicketCodeTrackingViewModel
             {
                 Campaigns = [new CampaignCodeSummaryDto { CampaignTitle = "Example campaign" }],
-                Codes = [new CodeDetailDto { Code = expected }],
+                Data = new CodeTrackingData { Codes = [new CodeDetailDto { Code = expected }] },
             },
             "WhoHasntBought" => new WhoHasntBoughtViewModel { Humans = [new WhoHasntBoughtRowDto { Email = expected }] },
-            "SalesAggregates" => new TicketSalesAggregatesViewModel
+            "SalesAggregates" => new TicketSalesAggregates
             {
                 WeeklySales = [new WeeklySalesAggregate { WeekLabel = "Example week" }],
                 QuarterlySales = [new QuarterlySalesAggregate { QuarterLabel = "Example quarter" }],
@@ -99,13 +117,13 @@ public class TicketDashboardViewTests
         };
 
         var html = await RenderAsync(page, model);
-        Assert.Contains(expected, html);
+        Assert.Contains(expected, html, StringComparison.Ordinal);
         if (string.Equals(page, "SalesAggregates", StringComparison.Ordinal))
         {
-            Assert.Contains("Example week", html);
-            Assert.Contains("Example quarter", html);
-            Assert.Contains("Example ticket", html);
-            Assert.Contains("Example campaign", html);
+            Assert.Contains("Example week", html, StringComparison.Ordinal);
+            Assert.Contains("Example quarter", html, StringComparison.Ordinal);
+            Assert.Contains("Example ticket", html, StringComparison.Ordinal);
+            Assert.Contains("Example campaign", html, StringComparison.Ordinal);
         }
     }
 
@@ -120,15 +138,15 @@ public class TicketDashboardViewTests
         Assert.Equal(vip, html.Contains("title=\"Taxable portion\"", StringComparison.Ordinal));
         if (vip)
         {
-            Assert.Contains("315.00", html);
-            Assert.Contains("85.00", html);
-            Assert.DoesNotContain(").ToString", html);
+            Assert.Contains("315.00", html, StringComparison.Ordinal);
+            Assert.Contains("85.00", html, StringComparison.Ordinal);
+            Assert.DoesNotContain(").ToString", html, StringComparison.Ordinal);
         }
     }
 
     [HumansTheory]
     [MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
-    public async Task GuestOrders_RenderAmountInUiCultureAndKeepCurrencyCode(string culture)
+    public async Task GuestOrders_Amount_UsesUiCulture(string culture)
     {
         var expected = $"{1234.5m.ToString("N2", CultureInfo.GetCultureInfo(culture))} USD";
         var orders = new List<UserTicketOrderSummary>
@@ -138,13 +156,13 @@ public class TicketDashboardViewTests
         var html = await RenderAsync("GuestTicketOrders", orders, culture,
             "/Views/Shared/Components/GuestTicketOrders/Default.cshtml");
 
-        Assert.Contains(System.Text.Encodings.Web.HtmlEncoder.Default.Encode(expected), html);
-        Assert.DoesNotContain("€", html);
+        Assert.Contains(System.Text.Encodings.Web.HtmlEncoder.Default.Encode(expected), html, StringComparison.Ordinal);
+        Assert.DoesNotContain("€", html, StringComparison.Ordinal);
     }
 
     [HumansTheory]
     [MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
-    public async Task DashboardNumbers_UseUiCultureAcrossCardsRowsAndTotals(string language)
+    public async Task DashboardNumbers_Rendered_UseUiCulture(string language)
     {
         var ui = CultureInfo.GetCultureInfo(language);
         var count = 1234.ToString("N0", ui);
@@ -154,28 +172,27 @@ public class TicketDashboardViewTests
         var rate = $"{12.5m.ToString(ui)}%";
         var index = await RenderAsync("Index", new TicketDashboardViewModel
         {
-            IsConfigured = true,
-            TicketsSold = 1234,
-            TicketsRemaining = 1234,
-            TotalCapacity = 1234,
-            BreakEvenTarget = 1234,
-            Revenue = 1234,
-            NetRevenue = 1234,
-            AveragePrice = 1234.5m,
-            TotalStripeFees = 1234,
-            TotalApplicationFees = 1234,
-            FeesByPaymentMethod = [new FeeBreakdownByMethod
+            Stats = new TicketDashboardStats
             {
-                TotalAmount = 1234, TotalStripeFees = 1234.5m, TotalApplicationFees = 1234.5m,
-                EffectiveRate = 12.5m,
-            }],
-            RecentOrders = [new RecentOrder { Amount = 1234 }],
-            DailySales = [new DailySales { Date = "2026-07-01", RollingAverage = 12.5m }],
+                TicketsSold = 1234,
+                Revenue = 1234,
+                NetRevenue = 1234,
+                GrossAveragePrice = 1234.5m,
+                TotalStripeFees = 1234,
+                TotalApplicationFees = 1234,
+                FeesByPaymentMethod = [new FeeBreakdownByMethod
+                {
+                    TotalAmount = 1234, TotalStripeFees = 1234.5m, TotalApplicationFees = 1234.5m,
+                    EffectiveRate = 12.5m,
+                }],
+                RecentOrders = [new RecentOrder { Amount = 1234 }],
+                DailySalesPoints = [new DailySales { Date = "2026-07-01", RollingAverage = 12.5m }],
+            },
         }, language);
         Assert.True(index.Split(System.Text.Encodings.Web.HtmlEncoder.Default.Encode(count)).Length >= 8);
         Assert.True(index.Split(System.Text.Encodings.Web.HtmlEncoder.Default.Encode(amount)).Length >= 4);
-        Assert.Contains(rate, index);
-        Assert.Contains("\"rollingAverage\":12.5", index);
+        Assert.Contains(rate, index, StringComparison.Ordinal);
+        Assert.Contains("\"rollingAverage\":12.5", index, StringComparison.Ordinal);
 
         var orders = await RenderAsync("Orders", new TicketOrdersViewModel
         {
@@ -191,11 +208,11 @@ public class TicketDashboardViewTests
         {
             Attendees = [new AttendeeRow { Price = 1234.5m }],
         }, language);
-        Assert.Contains(System.Text.Encodings.Web.HtmlEncoder.Default.Encode(amount), attendees);
-        Assert.Contains(taxable, attendees);
-        Assert.Contains(vip, attendees);
+        Assert.Contains(System.Text.Encodings.Web.HtmlEncoder.Default.Encode(amount), attendees, StringComparison.Ordinal);
+        Assert.Contains(taxable, attendees, StringComparison.Ordinal);
+        Assert.Contains(vip, attendees, StringComparison.Ordinal);
 
-        var aggregates = await RenderAsync("SalesAggregates", new TicketSalesAggregatesViewModel
+        var aggregates = await RenderAsync("SalesAggregates", new TicketSalesAggregates
         {
             WeeklySales = [new WeeklySalesAggregate
             {
@@ -227,30 +244,30 @@ public class TicketDashboardViewTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MemberTicketCard_SellingInHumans_OffersTheBuyPage_WhateverTheVendorSync(bool vendorConfigured)
+    public async Task MemberTicketCard_SellingInHumans_OffersBuyPage(bool vendorConfigured)
     {
         var html = await RenderAsync("MemberTicketStatus",
-            new MemberTicketStatusViewModel(Guid.NewGuid(), vendorConfigured, 0, 2027, null) { SellsInHumans = true },
+            new MemberTicketStatusViewModel(Guid.NewGuid(), vendorConfigured, 0, Guid.NewGuid(), null) { SellsInHumans = true },
             viewPath: "/Views/Shared/Components/MemberTicketStatus/Default.cshtml");
 
-        Assert.Contains("Buy tickets", html);
-        Assert.DoesNotContain("Get your ticket", html);
-        Assert.DoesNotContain("t info isn", html);
+        Assert.Contains("Buy tickets", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Get your ticket", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("t info isn", html, StringComparison.Ordinal);
     }
 
     [HumansFact]
-    public async Task MemberTicketCard_NothingSellingAndNoVendor_SaysNotConfigured()
+    public async Task MemberTicketCard_NothingSellingNoVendor_SaysNotConfigured()
     {
         var html = await RenderAsync("MemberTicketStatus",
-            new MemberTicketStatusViewModel(Guid.NewGuid(), false, 0, 2027, null),
+            new MemberTicketStatusViewModel(Guid.NewGuid(), false, 0, Guid.NewGuid(), null),
             viewPath: "/Views/Shared/Components/MemberTicketStatus/Default.cshtml");
 
-        Assert.Contains("t info isn", html);
-        Assert.DoesNotContain("Buy tickets", html);
+        Assert.Contains("t info isn", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Buy tickets", html, StringComparison.Ordinal);
     }
 
     [HumansFact]
-    public async Task PlatformStatusPage_ListsStuckOrdersAndUnsettledRefunds()
+    public async Task PlatformStatusPage_StuckOrders_AreListed()
     {
         var at = Instant.FromUtc(2027, 3, 1, 12, 0);
         var stuck = new TicketCheckoutOrder
@@ -288,11 +305,11 @@ public class TicketDashboardViewTests
 
         var html = await RenderAsync("Platform", model, viewPath: "/Views/Tickets/Admin/Platforms/Index.cshtml");
 
-        Assert.Contains("Stuck orders", html);
-        Assert.Contains(stuck.Reference, html);
-        Assert.Contains("issue by hand", html);
-        Assert.Contains("Failed refunds", html);
-        Assert.Contains("card expired", html);
+        Assert.Contains("Stuck orders", html, StringComparison.Ordinal);
+        Assert.Contains(stuck.Reference, html, StringComparison.Ordinal);
+        Assert.Contains("issue by hand", html, StringComparison.Ordinal);
+        Assert.Contains("Failed refunds", html, StringComparison.Ordinal);
+        Assert.Contains("card expired", html, StringComparison.Ordinal);
     }
 
     private static async Task<string> RenderAsync(string page, object model, string cultureName = "en", string? viewPath = null)

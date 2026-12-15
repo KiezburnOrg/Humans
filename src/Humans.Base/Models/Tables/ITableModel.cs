@@ -13,18 +13,22 @@ public interface ITableModel
     IReadOnlyList<ITableColumn> Columns { get; }
     IEnumerable<object> Rows { get; }
     int RowCount { get; }
+    /// <summary>Custom empty text; empty means the shared view supplies its localized default.</summary>
     string EmptyMessage { get; }
     string? Id { get; }
 
     /// <summary>Extra classes appended to the canonical "table table-sm table-hover mb-0".</summary>
     string? ExtraCssClass { get; }
 
+    /// <summary>Row POST forms submit in the background and swap in only this table (site.js).</summary>
+    bool ActInPlace { get; }
+
     bool HasSearchBox { get; }
     string SearchParamName { get; }
     string? SearchValue { get; }
     string SearchPlaceholder { get; }
 
-    /// <summary>Server mode: current sort state, echoed as hidden form fields and toggled by header links.</summary>
+    /// <summary>Current sort state: client mode marks the caller-sorted column; server mode also echoes it as hidden form fields and toggles header links.</summary>
     string? SortBy { get; }
     bool SortDesc { get; }
 
@@ -42,6 +46,24 @@ public interface ITableModel
 
     /// <summary>Encoded <c>data-*</c> attributes for the row's <c>tr</c>, for page scripts that filter rows.</summary>
     IHtmlContent RowData(object row);
+
+    /// <summary>Header row hidden visually (kept for screen readers); no sort controls or filter row.</summary>
+    bool NoHeader { get; }
+
+    /// <summary>Whether rows may carry an expandable detail row, so the table renders a toggle column.</summary>
+    bool HasDetail { get; }
+
+    /// <summary>The row's expandable detail content; null when it has none (no toggle).</summary>
+    IHtmlContent? Detail(object row);
+
+    /// <summary>Whether rows are grouped under heading rows; grouped tables don't client-sort.</summary>
+    bool Grouped { get; }
+
+    /// <summary>The row's group key; a heading row precedes each run of rows sharing a key.</summary>
+    string? GroupKey(object row);
+
+    /// <summary>Content of the heading row opened by this row.</summary>
+    IHtmlContent GroupHeading(object row);
 }
 
 /// <summary>Arguments for the Human view component in a <see cref="CellFormat.Human"/> cell.</summary>
@@ -54,7 +76,7 @@ public interface ITableColumn
     string Header { get; }
     CellFormat Format { get; }
 
-    /// <summary>Server mode: the sortBy query value for this column; null = not server-sortable.</summary>
+    /// <summary>Sort key: identifies the initial client sort or the server sortBy query value; null = not server-sortable.</summary>
     string? SortKey { get; }
 
     /// <summary>Server mode: first click on an inactive column sorts descending (date/amount convention).</summary>
@@ -73,6 +95,9 @@ public interface ITableColumn
 
     string? CellCssClass { get; }
     string? HeaderCssClass { get; }
+
+    /// <summary>Where the cell goes when the table renders as phone cards; null = undeclared.</summary>
+    PhonePriority? Phone { get; }
 
     /// <summary>Fully formatted cell content for one row.</summary>
     IHtmlContent Cell(object row);

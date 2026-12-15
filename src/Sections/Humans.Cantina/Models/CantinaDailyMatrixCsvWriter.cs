@@ -3,7 +3,6 @@ using System.Globalization;
 using Humans.Base.Csv;
 using Humans.Base.Extensions;
 using Humans.Cantina.Services.Dtos;
-using NodaTime;
 
 namespace Humans.Cantina.Models;
 
@@ -12,11 +11,9 @@ internal static class CantinaDailyMatrixCsvWriter
 {
     public static byte[] Write(DailyMatrixDto dto)
     {
-        ArgumentNullException.ThrowIfNull(dto);
-
         return HumansCsv.WriteBytes(csv =>
         {
-            csv.WriteRow(string.Format(CultureInfo.InvariantCulture, "Cantina — {0}", FormatIsoDate(dto.CalendarDate)));
+            csv.WriteRow(string.Format(CultureInfo.InvariantCulture, "Cantina — {0}", dto.CalendarDate.ToInvariantDate() ?? "(no active event)"));
             csv.WriteRow(string.Format(CultureInfo.InvariantCulture, "Total on site: {0}", dto.TotalOnSite));
             csv.WriteRow(string.Format(CultureInfo.InvariantCulture, "Unanswered: {0}", dto.UnansweredCount));
             csv.WriteBlankLine();
@@ -57,25 +54,19 @@ internal static class CantinaDailyMatrixCsvWriter
 
             if (dto.People.Count > 0)
             {
-                var totals = new List<string>(cols.Count) { "TOTALS" };
+                var totals = new List<object>(cols.Count) { "TOTALS" };
                 foreach (var d in diet)
-                    totals.Add(CountAsString(dto.CountDietaryPreference(d)));
+                    totals.Add(dto.CountDietaryPreference(d));
                 foreach (var a in allergyChips)
-                    totals.Add(CountAsString(dto.CountAllergy(a)));
-                totals.Add(CountAsString(dto.CountAllergy(DietaryOptions.OtherOption)));
+                    totals.Add(dto.CountAllergy(a));
+                totals.Add(dto.CountAllergy(DietaryOptions.OtherOption));
                 totals.Add("—"); // free text can't be summed
                 foreach (var i in intoleranceChips)
-                    totals.Add(CountAsString(dto.CountIntolerance(i)));
-                totals.Add(CountAsString(dto.CountIntolerance(DietaryOptions.OtherOption)));
+                    totals.Add(dto.CountIntolerance(i));
+                totals.Add(dto.CountIntolerance(DietaryOptions.OtherOption));
                 totals.Add("—");
                 csv.WriteRow([.. totals]);
             }
         });
     }
-
-    private static string CountAsString(int n) => n.ToString(CultureInfo.InvariantCulture);
-
-    // Invariant ISO: a CSV cell is machine-read as often as it is eyeballed.
-    private static string FormatIsoDate(LocalDate? d) =>
-        d.HasValue ? d.Value.ToInvariantDate() : "(no active event)";
 }

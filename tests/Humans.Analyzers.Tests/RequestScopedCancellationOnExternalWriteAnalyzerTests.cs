@@ -7,8 +7,7 @@ namespace Humans.Analyzers.Tests;
 public class RequestScopedCancellationOnExternalWriteAnalyzerTests
 {
     // Stubs mirror the production shapes the analyzer matches by name:
-    // the MVC verb attributes, HttpContext.RequestAborted, and the two
-    // Humans.Base.Attributes markers.
+    // the MVC verb attributes, HttpContext.RequestAborted, and ExternalWriteAttribute.
     private const string Stubs = """
         namespace Microsoft.AspNetCore.Http
         {
@@ -36,11 +35,6 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
         {
             [System.AttributeUsage(System.AttributeTargets.Method)]
             public sealed class ExternalWriteAttribute : System.Attribute { }
-
-            public sealed class GrandfatheredAttribute : System.Attribute
-            {
-                public GrandfatheredAttribute(string ruleId, string justification, string since, string issueRef) { }
-            }
         }
 
         namespace Humans.Base.Interfaces
@@ -83,7 +77,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
         """;
 
     [HumansFact]
-    public async Task Fires_when_post_action_passes_RequestAborted_to_external_write()
+    public async Task Analyze_PostPassesRequestAborted_Fires()
     {
         var diagnostics = await RunAsync(Controller("""
                     [Microsoft.AspNetCore.Mvc.HttpPost]
@@ -97,7 +91,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Fires_when_post_action_passes_its_own_cancellation_token_parameter()
+    public async Task Analyze_PostPassesOwnToken_Fires()
     {
         var diagnostics = await RunAsync(Controller("""
                     [Microsoft.AspNetCore.Mvc.HttpPost]
@@ -113,7 +107,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     [InlineData("HttpPut")]
     [InlineData("HttpDelete")]
     [InlineData("HttpPatch")]
-    public async Task Fires_for_every_state_changing_verb(string verb)
+    public async Task Analyze_StateChangingVerbs_AllFire(string verb)
     {
         var diagnostics = await RunAsync(Controller($$"""
                     [Microsoft.AspNetCore.Mvc.{{verb}}]
@@ -125,7 +119,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_for_get_action_because_reads_may_be_abandoned()
+    public async Task Analyze_GetAction_IsSilent()
     {
         var diagnostics = await RunAsync(Controller("""
                     [Microsoft.AspNetCore.Mvc.HttpGet]
@@ -137,7 +131,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_when_token_is_None()
+    public async Task Analyze_TokenNone_IsSilent()
     {
         var diagnostics = await RunAsync(Controller("""
                     [Microsoft.AspNetCore.Mvc.HttpPost]
@@ -149,7 +143,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_when_target_method_is_not_marked()
+    public async Task Analyze_UnmarkedTarget_IsSilent()
     {
         var diagnostics = await RunAsync(Controller("""
                     [Microsoft.AspNetCore.Mvc.HttpPost]
@@ -161,7 +155,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Fires_when_called_through_the_implementing_class()
+    public async Task Analyze_ViaImplementingClass_Fires()
     {
         const string implementation = """
 
@@ -197,21 +191,7 @@ public class RequestScopedCancellationOnExternalWriteAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Downgrades_to_warning_when_action_is_grandfathered()
-    {
-        var diagnostics = await RunAsync(Controller("""
-                    [Microsoft.AspNetCore.Mvc.HttpPost]
-                    [Humans.Base.Attributes.Grandfathered("HUM0033", "legacy", "2026-08-05", "nobodies-collective/Humans#950")]
-                    public System.Threading.Tasks.Task Execute() =>
-                        _sync.SyncAsync(HttpContext.RequestAborted);
-            """));
-
-        diagnostics.Should().ContainSingle(d => IsHum0033(d))
-            .Which.Severity.Should().Be(DiagnosticSeverity.Warning);
-    }
-
-    [HumansFact]
-    public async Task Fires_inside_a_section_assembly()
+    public async Task Analyze_SectionAssembly_Fires()
     {
         // The Section : ISection entry point is what makes AssemblyScope.IsSection
         // recognise the "Humans.Store" compilation below as a section.

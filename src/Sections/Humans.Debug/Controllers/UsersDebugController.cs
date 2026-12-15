@@ -28,18 +28,17 @@ internal sealed class UsersDebugController(
 
     [HttpGet("")]
     public async Task<IActionResult> Index(int page = 1, int pageSize = DefaultPageSize,
-                               string sort = "displayName", string dir = "asc",
-                               CancellationToken ct = default)
+                               string sortBy = "burnerName", bool sortDesc = false)
     {
         pageSize = pageSize.ClampPageSize(MinPageSize, MaxPageSize);
         if (page < 1) page = 1;
 
-        var snapshot = await _userService.GetAllRawUserInfosAsync(ct);
-        var reviews = await consentService.GetConsentReviewsAsync(ct);
+        var snapshot = await _userService.GetAllRawUserInfosAsync();
+        var reviews = await consentService.GetConsentReviewsAsync();
         // Any-year Ticketed/Attended participation — diagnostic only.
-        var ticketHolders = (await tickets.GetAllParticipationsAsync(ct))
+        var ticketHolders = (await tickets.GetAllParticipationsAsync())
             .Where(p => p.HasTicket).Select(p => p.UserId).ToHashSet();
-        var marketing = await preferences.GetPreferencesForCategoryAsync(MessageCategory.Marketing, ct);
+        var marketing = await preferences.GetPreferencesForCategoryAsync(MessageCategory.Marketing);
         // Kiez Burn fork: legal names are the Board's; an admin outside it sees the column empty.
         var isBoard = RoleChecks.IsBoard(User);
         var allRows = snapshot
@@ -48,15 +47,12 @@ internal sealed class UsersDebugController(
             .Select(r => isBoard ? r : r with { LegalName = string.Empty })
             .ToList();
 
-        var sorted = ApplySort(allRows, sort, dir);
+        var sorted = ApplySort(allRows, sortBy, sortDesc);
         var total = sorted.Count;
         var paged = sorted.Skip((int)Math.Min(((long)page - 1) * pageSize, total)).Take(pageSize).ToList();
 
-        return View(new UsersDebugViewModel(paged, total, page, pageSize, sort, dir));
+        return View(new UsersDebugViewModel(paged, total, page, pageSize, sortBy, sortDesc));
     }
-
-    // Null-first ascending semantics for tri-state booleans — null < false < true.
-    private static int NullableBoolRank(bool? b) => b is null ? 0 : b.Value ? 2 : 1;
 
     private static readonly IReadOnlyDictionary<string, Comparison<UserDebugRow>> SortComparisons =
         new Dictionary<string, Comparison<UserDebugRow>>(StringComparer.Ordinal)
@@ -64,24 +60,23 @@ internal sealed class UsersDebugController(
             ["userId"] = (a, b) => a.UserId.CompareTo(b.UserId),
             ["hasProfile"] = (a, b) => a.HasProfile.CompareTo(b.HasProfile),
             ["hasTicket"] = (a, b) => a.HasTicket.CompareTo(b.HasTicket),
-            ["marketing"] = (a, b) => NullableBoolRank(a.MarketingOptedOut).CompareTo(NullableBoolRank(b.MarketingOptedOut)),
+            ["marketing"] = (a, b) => Nullable.Compare(a.MarketingOptedIn, b.MarketingOptedIn),
             ["burnerName"] = (a, b) => string.Compare(a.BurnerName, b.BurnerName, StringComparison.OrdinalIgnoreCase),
             ["legalName"] = (a, b) => string.Compare(a.LegalName, b.LegalName, StringComparison.OrdinalIgnoreCase),
-            ["hasName"] = (a, b) => NullableBoolRank(a.HasName).CompareTo(NullableBoolRank(b.HasName)),
-            ["hasConsent"] = (a, b) => NullableBoolRank(a.HasConsent).CompareTo(NullableBoolRank(b.HasConsent)),
+            ["hasName"] = (a, b) => Nullable.Compare(a.HasName, b.HasName),
+            ["hasConsent"] = (a, b) => Nullable.Compare(a.ConsentReviewCleared, b.ConsentReviewCleared),
             ["createdAt"] = (a, b) => a.CreatedAt.CompareTo(b.CreatedAt),
             ["lastSignInAt"] = (a, b) => (a.LastSignInAt ?? Instant.MinValue).CompareTo(b.LastSignInAt ?? Instant.MinValue),
         };
 
-    private static List<UserDebugRow> ApplySort(List<UserDebugRow> rows, string sort, string dir)
+    private static List<UserDebugRow> ApplySort(List<UserDebugRow> rows, string sortBy, bool sortDesc)
     {
-        var asc = string.Equals(dir, "asc", StringComparison.OrdinalIgnoreCase);
-        var comparison = SortComparisons.GetValueOrDefault(sort,
-            (a, b) => string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase));
+        var comparison = SortComparisons.GetValueOrDefault(sortBy,
+            (a, b) => string.Compare(a.BurnerName, b.BurnerName, StringComparison.OrdinalIgnoreCase));
 
         // OrderBy, not List.Sort: stable for ties.
         var sorted = rows.OrderBy(r => r, Comparer<UserDebugRow>.Create(comparison)).ToList();
-        if (!asc) sorted.Reverse();
+        if (sortDesc) sorted.Reverse();
         return sorted;
     }
 }

@@ -1,11 +1,13 @@
+using System.Globalization;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Finance.Data;
 using Humans.Finance.Domain;
 using Humans.Finance.Models;
 using Humans.Finance.Services;
 using Humans.Holded.Contracts;
 using Humans.Pleo.Contracts;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
@@ -20,11 +22,12 @@ internal static class TestPleo
     public static PleoBooking Booking() => new(
         FixedOrgTimeZone.Madrid,
         Substitute.For<IPleoService>(), TestContacts.Holded(), Substitute.For<IHoldedWrite>(),
-        Substitute.For<IFinanceRepository>(), Substitute.For<IAuditLogService>(), new PleoBookingState(),
+        Substitute.For<IFinanceRepository>(), Substitute.For<IAuditLogService>(), new PleoBookingState(), TestFinanceCaller.Create(new()),
         SystemClock.Instance, NullLogger<PleoBooking>.Instance);
 
     public static PleoBookingRunner Runner() =>
-        new(Substitute.For<IServiceScopeFactory>(), NullLogger<PleoBookingRunner>.Instance);
+        new(Substitute.For<IServiceScopeFactory>(), new TestCallerContext(new HttpContextAccessor()),
+            NullLogger<PleoBookingRunner>.Instance);
 }
 
 public class PleoBookingTests
@@ -85,7 +88,7 @@ public class PleoBookingTests
             .ReturnsForAnyArgs(c => { _uploads.Add(c.Arg<PleoReceiptUpload>()); return Task.CompletedTask; });
 
         _write.EnsureExpenseAccountAsync(default, default!)
-            .ReturnsForAnyArgs(c => new HoldedExpenseAccountOutcome("acc-" + c.Arg<int>(), false));
+            .ReturnsForAnyArgs(c => new HoldedExpenseAccountOutcome("acc-" + c.Arg<int>().ToString(CultureInfo.InvariantCulture), false));
         _write.CreatePurchaseDocumentAsync(default!).ReturnsForAnyArgs(c =>
         {
             _created.Add(c.Arg<HoldedPurchaseDocumentInput>());
@@ -98,7 +101,7 @@ public class PleoBookingTests
             .ReturnsForAnyArgs(new PleoReceiptFile([1, 2, 3], "application/pdf"));
     }
 
-    private PleoBooking Booking() => new(FixedOrgTimeZone.Madrid, _pleo, _holded, _write, _repo, Substitute.For<IAuditLogService>(), _state,
+    private PleoBooking Booking() => new(FixedOrgTimeZone.Madrid, _pleo, _holded, _write, _repo, Substitute.For<IAuditLogService>(), _state, TestFinanceCaller.Create(new()),
         new FakeClock(Instant.FromUtc(2026, 11, 5, 12, 0)), NullLogger<PleoBooking>.Instance);
 
     private void GivenEntries(params PleoEntryInfo[] entries) =>
@@ -117,14 +120,14 @@ public class PleoBookingTests
 
     private void GivenPurchase(string pleoId, decimal total, bool approved = true, decimal? pending = 0m) =>
         _docs.Add(new HoldedPurchaseDocInfo("doc-" + pleoId, PleoBooking.Number(pleoId), "Pleo card purchases", Contact,
-            null, new LocalDate(2026, 6, 10), total, total, approved, null, [], null,
+            null, new LocalDate(2026, 6, 10), total, approved, null, [], null,
             "https://app.holded.com/doc-" + pleoId, pending));
 
     private PleoSnapshot Snapshot(params PleoEntryInfo[] entries) =>
         new(entries, _ledger, new HashSet<int>(), Chart, _docs, _expenseLines, _claims, _uploads);
 
     [HumansFact]
-    public void Readiness_NeedsAmountAndAnOpenMappedAccount_ButNotAReceipt()
+    public void Readiness_NoReceipt_IsStillReady()
     {
         PleoBooking.Readiness(Entry("a", -10m), Open).Should().Be(PleoSpendState.Ready);
         PleoBooking.Readiness(Entry("a", 10m), Open).Should().Be(PleoSpendState.Ready, "a mapped refund is ready too");
@@ -136,7 +139,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public void Classify_BookedByPurchaseNumberOrPleoIdOnALine_NeverByAmountAndDate()
+    public void Classify_Booked_ByPurchaseNumberOrPleoId()
     {
         GivenPurchase("bought", 30m);
         GivenPurchase("half", 40m, approved: true, pending: 40m);
@@ -171,7 +174,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Book_ChargeIsAPurchasePaidFromPleo_WithEveryReceipt_OldestFirst()
+    public async Task Book_Charge_IsPurchasePaidFromPleo()
     {
         GivenEntries(Entry("new", -10m, day: 20), Entry("old", -12.5m, day: 2, receipts: ["r1", "r2"]));
 
@@ -195,7 +198,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Book_RefundIsANegativePurchaseOnItsOwnAccount_PaidBackIntoPleo_AndASameDayReversalNetsToZero()
+    public async Task Book_Refund_IsNegativePurchase()
     {
         GivenEntries(
             Entry("charge", -90.27m, day: 3, merchant: "DIA"),
@@ -216,7 +219,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Book_SkipsWhatHoldedHas_AndFinishesAHalfDonePurchaseWithoutRecreatingIt()
+    public async Task Book_HalfDonePurchase_IsFinishedNotRecreated()
     {
         GivenPurchase("done", 30m);
         GivenPurchase("half", 40m, approved: false, pending: 40m);
@@ -237,7 +240,7 @@ public class PleoBookingTests
     [InlineData(-40, 0)]
     [InlineData(25, null)]
     [InlineData(25, 0)]
-    public async Task Book_ADraftLeftByAFailedApproval_IsApprovedAndPaidInFull(int amount, int? mirrorPending)
+    public async Task Book_DraftFromFailedApproval_IsApprovedThenPaid(int amount, int? mirrorPending)
     {
         // Holded omits a draft's balance; the mirror must not read that as already paid.
         GivenPurchase("draft", -amount, approved: false, pending: mirrorPending);
@@ -253,7 +256,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Book_AClaimedEntryHoldedDoesNotList_IsNeverCreatedAgain()
+    public async Task Book_ClaimedEntryNotListed_IsNotRecreated()
     {
         _claims.Add("lost");
         GivenEntries(Entry("lost", -10m));
@@ -266,7 +269,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Book_RefusedCreateReleasesTheClaim_AnUnreadableOrTimedOutCreateKeepsIt()
+    public async Task Book_RefusedCreate_ReleasesClaim()
     {
         GivenEntries(Entry("a", -10m, day: 1), Entry("b", -11m, day: 2), Entry("c", -12m, day: 3), Entry("d", -13m, day: 4));
         _write.CreatePurchaseDocumentAsync(default!).ReturnsForAnyArgs(
@@ -300,7 +303,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Book_RefusedWithoutTheContactAndTreasurySettings()
+    public async Task Book_MissingSettings_IsRefused()
     {
         _repo.GetSettingsAsync().ReturnsForAnyArgs(new FinanceSettings());
         GivenEntries(Entry("a", -10m));
@@ -348,7 +351,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public async Task Corrections_RecategorisedAndRepricedEachPostOne_AndNoneOncePosted()
+    public async Task Corrections_RecategorisedOrRepriced_PostOneEach()
     {
         GivenPurchase("moved", 50m);
         GivenPurchase("repriced", 20m);
@@ -374,7 +377,7 @@ public class PleoBookingTests
     }
 
     [HumansFact]
-    public void Corrections_ARefundMovedCreditsTheNewAccount_AndAnEntryGoneFromPleoIsListedOnly()
+    public void Corrections_MovedRefund_CreditsNewAccount()
     {
         GivenPurchase("refund", -30m);
         GivenPurchase("gone", 15m);

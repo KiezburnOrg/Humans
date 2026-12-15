@@ -1,5 +1,4 @@
 using Humans.Base.Controllers;
-using Humans.Permissions.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Tasks.Authorization;
 using Humans.Tasks.Domain;
@@ -10,7 +9,6 @@ using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Localization;
-using Microsoft.Extensions.Logging;
 
 namespace Humans.Tasks.Controllers;
 
@@ -18,80 +16,109 @@ namespace Humans.Tasks.Controllers;
 [Route("Tasks")]
 internal sealed class TasksController(
     ITaskService tasks,
-    IPermissionService permissions,
     ITeamService teams,
     ISettingsService settings,
     IUserService userService,
-    IAuthorizationService authorization,
     IStringLocalizer<TasksResource> localizer,
     ILogger<TasksController> logger) : HumansControllerBase(userService)
 {
     [HttpGet("")]
-    public async Task<IActionResult> Index([FromQuery] TaskListFilter filter, CancellationToken ct)
+    public async Task<IActionResult> Index([FromQuery] TaskListFilter filter)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
+        if (await AccessAsync() is not { } access) return Unauthorized();
 
-        var listed = (await tasks.GetListedTasksAsync(filter.ToScope(), ct)).Where(access.CanSee).ToList();
+        var all = await tasks.GetTasksAsync();
+        var listed = tasks.Listed(all, filter.ToScope()).ToList();
         var teamChoices = TeamsOf(listed);
-        filter.DropUnoffered(teamChoices, withFinished: true);
+        var statuses = TaskRowFilter.StatusChoices(withFinished: true);
+        filter.DropUnoffered(teamChoices, statuses);
         var visible = TaskRowOrder.Order(listed.Where(filter.Matches)).ToList();
         return View(new TaskListViewModel(
-            visible, await EventsAsync(currentEventId: null, ct), filter, await ManagedTeamsAsync(access, currentTeamId: null, ct),
-            teamChoices, access.PlacesOn(visible), access.BlockersOn(visible, await tasks.GetTasksAsync(ct))));
+            visible, await EventsAsync(currentEventId: null), filter, await ManagedTeamsAsync(access, currentTeamId: null),
+            teamChoices, statuses, access.PlacesOn(visible), access.BlockersOn(visible, all)));
     }
 
     [HttpGet("Open")]
-    public async Task<IActionResult> Open([FromQuery] TaskRowFilter filter, CancellationToken ct)
+    public async Task<IActionResult> Open([FromQuery] TaskRowFilter filter)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
+        if (await AccessAsync() is not { } access) return Unauthorized();
 
-        var open = (await tasks.GetListedTasksAsync(scope: null, ct))
-            .Where(t => access.CanSee(t) && !t.IsFinished && t.OpenSlots > 0)
+        var all = await tasks.GetTasksAsync();
+        var open = tasks.Listed(all)
+            .Where(t => !t.IsFinished && t.OpenSlots > 0)
             .ToList();
         var teamChoices = TeamsOf(open);
-        filter.DropUnoffered(teamChoices, withFinished: false);
+        var statuses = TaskRowFilter.StatusChoices(withFinished: false);
+        filter.DropUnoffered(teamChoices, statuses);
         var shown = TaskRowOrder.Order(open.Where(filter.Matches)).ToList();
         return View(new OpenBoardViewModel(
-            shown, open.Sum(t => t.OpenSlots), open.Count(t => t.Priority == SlotPriority.Critical), filter, teamChoices,
-            access.PlacesOn(shown), access.BlockersOn(shown, await tasks.GetTasksAsync(ct))));
+            shown, open.Sum(t => t.OpenSlots), open.Count(t => t.Priority == SlotPriority.Critical), filter, teamChoices, statuses,
+            access.PlacesOn(shown), access.BlockersOn(shown, all)));
+    }
+
+    /// <summary>
+    /// The same visibility and filters as the lists; a team's own view is the team filter, kept for a team the viewer
+    /// can see even when it has nothing listed, so its tasks page's link lands on its empty timeline.
+    /// </summary>
+    [HttpGet("Timeline")]
+    public async Task<IActionResult> Timeline([FromQuery] TaskListFilter filter)
+    {
+        if (await AccessAsync() is not { } access) return Unauthorized();
+
+        var all = await tasks.GetTasksAsync();
+        var listed = tasks.Listed(all, filter.ToScope()).ToList();
+        var teamChoices = TeamsOf(listed);
+        if (filter.Team is { } teamId && teamChoices.All(t => t.Id != teamId)
+            && await teams.GetTeamAsync(teamId) is { Slug.Length: > 0 } team
+            && access.CanSeeTeam(team.Id, team.IsHidden, all.Where(t => t.Owner.Id == team.Id)))
+        {
+            teamChoices = [.. teamChoices.Append(new TeamChoice(team.Id, team.Name, team.Slug))
+                .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)];
+        }
+
+        var statuses = TaskRowFilter.StatusChoices(withFinished: true);
+        filter.Undated = false;
+        filter.DropUnoffered(teamChoices, statuses);
+        var shown = TaskRowOrder.Order(listed.Where(filter.Matches)).ToList();
+        return View(new TimelinePageViewModel(
+            filter, await EventsAsync(currentEventId: null), teamChoices, statuses, TaskTimeline.Build(shown, all, access.CanSee)));
     }
 
     [HttpGet("Team/{slug}")]
-    public async Task<IActionResult> Team(string slug, [FromQuery] TaskListFilter filter, CancellationToken ct)
+    public async Task<IActionResult> Team(string slug, [FromQuery] TaskListFilter filter)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await FindTeamAsync(slug, ct) is not { } team) return NotFound();
+        if (await AccessAsync() is not { } access) return Unauthorized();
+        if (await FindTeamAsync(slug) is not { } team) return NotFound();
 
-        var onTeam = (await tasks.GetTasksAsync(ct)).Where(t => t.Owner.Id == team.Id).ToList();
-        if (!access.CanSeeTeam(team.Id, team.IsHidden, onTeam)) return NotFound();
+        var all = await tasks.GetTasksAsync();
+        if (!access.CanSeeTeam(team.Id, team.IsHidden, all.Where(t => t.Owner.Id == team.Id))) return NotFound();
 
         var addForm = new TaskForm { TeamId = team.Id, EventId = settings.GetActiveEventSettings()?.Id };
-        return View(await TeamPageAsync(team, access, onTeam, filter, addForm, ct));
+        return View(await TeamPageAsync(team, access, all, filter, addForm));
     }
 
     [HttpGet("{id:guid}")]
-    public async Task<IActionResult> Details(Guid id, CancellationToken ct)
+    public async Task<IActionResult> Details(Guid id)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await tasks.GetTaskAsync(id, ct) is not { } task || !access.CanSee(task)) return NotFound();
+        if (await AccessAsync() is not { } access) return Unauthorized();
+        if (await tasks.GetTaskAsync(id) is not { } task) return NotFound();
 
-        return View(await TaskPageAsync(task, access, TaskForm.From(task), editOpen: false, ct));
+        return View(await TaskPageAsync(task, access, TaskForm.From(task), editOpen: false));
     }
 
     [HttpPost("Team/{slug}/Add")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Add(string slug, TaskForm form, CancellationToken ct)
+    public async Task<IActionResult> Add(string slug, TaskForm form)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await FindTeamAsync(slug, ct) is not { } team) return NotFound();
-        if (!access.Manages(team.Id) || form.TeamId != team.Id) return Forbid();
+        if (await AccessAsync() is not { } access) return Unauthorized();
+        if (await FindTeamAsync(slug) is not { } team) return NotFound();
+        if (form.TeamId != team.Id) return Forbid();
 
-        var result = ModelState.IsValid ? await tasks.CreateAsync(form.ToInput(), access.UserId, ct) : Unreadable();
+        var result = ModelState.IsValid ? await tasks.CreateAsync(form.ToInput()) : Unreadable();
         if (!result.Succeeded)
         {
             SetError(result.Refusal!);
-            var onTeam = (await tasks.GetTasksAsync(ct)).Where(t => t.Owner.Id == team.Id).ToList();
-            return View(nameof(Team), await TeamPageAsync(team, access, onTeam, new TaskListFilter(), form, ct));
+            return View(nameof(Team), await TeamPageAsync(team, access, await tasks.GetTasksAsync(), new TaskListFilter(), form));
         }
 
         SetSuccess(localizer["Tasks_Added", result.Task!.Title].Value);
@@ -100,17 +127,16 @@ internal sealed class TasksController(
 
     [HttpPost("{id:guid}/Edit")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Edit(Guid id, TaskForm form, CancellationToken ct)
+    public async Task<IActionResult> Edit(Guid id, TaskForm form)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await tasks.GetTaskAsync(id, ct) is not { } task || !access.CanSee(task)) return NotFound();
-        if (!access.Manages(task) || (form.TeamId != task.Owner.Id && !access.CanMove(task, form.TeamId))) return Forbid();
+        if (await AccessAsync() is not { } access) return Unauthorized();
+        if (await tasks.GetTaskAsync(id) is not { } task) return NotFound();
 
-        var result = ModelState.IsValid ? await tasks.UpdateAsync(id, form.ToInput(), access.UserId, ct) : Unreadable();
+        var result = ModelState.IsValid ? await tasks.UpdateAsync(id, form.ToInput()) : Unreadable();
         if (!result.Succeeded)
         {
             SetError(result.Refusal!);
-            return View(nameof(Details), await TaskPageAsync(task, access, form, editOpen: true, ct));
+            return View(nameof(Details), await TaskPageAsync(task, access, form, editOpen: true));
         }
 
         SetSuccess(localizer["Tasks_Saved", result.Task!.Title].Value);
@@ -119,17 +145,16 @@ internal sealed class TasksController(
 
     [HttpPost("{id:guid}/Status")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> SetStatus(Guid id, StatusForm form, CancellationToken ct)
+    public async Task<IActionResult> SetStatus(Guid id, StatusForm form)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await tasks.GetTaskAsync(id, ct) is not { } task || !access.CanSee(task)) return NotFound();
-        if (!access.CanSetStatus(task, form.Status)) return Forbid();
+        if (await AccessAsync() is not { } access) return Unauthorized();
+        if (await tasks.GetTaskAsync(id) is not { } task) return NotFound();
 
-        var result = ModelState.IsValid ? await tasks.SetStatusAsync(id, form.Status, form.BlockedNote, access.UserId, ct) : Unreadable();
+        var result = ModelState.IsValid ? await tasks.SetStatusAsync(id, form.Status, form.BlockedNote) : Unreadable();
         if (!result.Succeeded)
         {
             SetError(result.Refusal!);
-            return View(nameof(Details), await TaskPageAsync(task, access, TaskForm.From(task), editOpen: false, ct, form));
+            return View(nameof(Details), await TaskPageAsync(task, access, TaskForm.From(task), editOpen: false, form));
         }
 
         SetSuccess(localizer["Tasks_StatusChanged"].Value);
@@ -138,69 +163,59 @@ internal sealed class TasksController(
 
     [HttpPost("{id:guid}/Assign")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Assign(Guid id, Guid userId, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (task, access) => access.Manages(task),
-            (task, access) => tasks.AssignAsync(id, userId, access.UserId, ct), "Tasks_Assigned");
+    public async Task<IActionResult> Assign(Guid id, Guid userId) =>
+        await ChangeAsync(id, () => tasks.AssignAsync(id, userId), _ => "Tasks_Assigned");
 
     [HttpPost("{id:guid}/Unassign")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Unassign(Guid id, Guid userId, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (task, access) => access.Manages(task),
-            (task, access) => tasks.UnassignAsync(id, userId, access.UserId, ct), "Tasks_Unassigned");
+    public async Task<IActionResult> Unassign(Guid id, Guid userId) =>
+        await ChangeAsync(id, () => tasks.UnassignAsync(id, userId), _ => "Tasks_Unassigned");
 
     [HttpPost("{id:guid}/Waits/Add")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> AddDependency(Guid id, Guid dependsOn, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (task, access) => access.Manages(task), async (task, access) =>
-            await tasks.GetTaskAsync(dependsOn, ct) is { } other && access.CanSee(other)
-                ? await tasks.AddDependencyAsync(id, dependsOn, access.UserId, ct)
-                : new TaskResult(Refusal: localizer["Tasks_Refusal_NoTask"].Value), "Tasks_DependencyAdded");
+    public async Task<IActionResult> AddDependency(Guid id, Guid dependsOn) =>
+        await ChangeAsync(id, () => tasks.AddDependencyAsync(id, dependsOn), _ => "Tasks_DependencyAdded");
 
     [HttpPost("{id:guid}/Waits/Remove")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> RemoveDependency(Guid id, Guid dependsOn, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (task, access) => access.Manages(task),
-            (task, access) => tasks.RemoveDependencyAsync(id, dependsOn, access.UserId, ct), "Tasks_DependencyRemoved");
+    public async Task<IActionResult> RemoveDependency(Guid id, Guid dependsOn) =>
+        await ChangeAsync(id, () => tasks.RemoveDependencyAsync(id, dependsOn), _ => "Tasks_DependencyRemoved");
 
-    // Claim, release and withdraw only ever act on the signed-in person, so seeing the task is the whole check; the
-    // service refuses a full, finished or already-held task in words, which a stale page needs more than a 403.
+    // The service refuses a full, finished or already-held task in words, which a stale page needs more than a 403.
     [HttpPost("{id:guid}/Claim")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Claim(Guid id, string? returnUrl, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (_, _) => true, (task, access) => tasks.ClaimAsync(id, access.UserId, ct),
+    public async Task<IActionResult> Claim(Guid id, string? returnUrl) =>
+        await ChangeAsync(id, () => tasks.ClaimAsync(id),
             task => task.NeedsApproval ? "Tasks_Requested" : "Tasks_Claimed", returnUrl);
 
     [HttpPost("{id:guid}/Release")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Release(Guid id, string? returnUrl, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (_, _) => true, (task, access) => tasks.ReleaseAsync(id, access.UserId, ct), "Tasks_Released", returnUrl);
+    public async Task<IActionResult> Release(Guid id, string? returnUrl) =>
+        await ChangeAsync(id, () => tasks.ReleaseAsync(id), _ => "Tasks_Released", returnUrl);
 
     [HttpPost("{id:guid}/Withdraw")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Withdraw(Guid id, string? returnUrl, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (_, _) => true, (task, access) => tasks.WithdrawRequestAsync(id, access.UserId, ct), "Tasks_Withdrawn", returnUrl);
+    public async Task<IActionResult> Withdraw(Guid id, string? returnUrl) =>
+        await ChangeAsync(id, () => tasks.WithdrawRequestAsync(id), _ => "Tasks_Withdrawn", returnUrl);
 
     [HttpPost("{id:guid}/Approve")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Approve(Guid id, Guid userId, string? returnUrl, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (task, access) => access.Manages(task),
-            (task, access) => tasks.ApproveRequestAsync(id, userId, access.UserId, ct), "Tasks_Approved", returnUrl);
+    public async Task<IActionResult> Approve(Guid id, Guid userId, string? returnUrl) =>
+        await ChangeAsync(id, () => tasks.ApproveRequestAsync(id, userId), _ => "Tasks_Approved", returnUrl);
 
     [HttpPost("{id:guid}/Decline")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Decline(Guid id, Guid userId, string? reason, string? returnUrl, CancellationToken ct) =>
-        await ChangeAsync(id, ct, (task, access) => access.Manages(task),
-            (task, access) => tasks.DeclineRequestAsync(id, userId, reason, access.UserId, ct), "Tasks_Declined", returnUrl);
+    public async Task<IActionResult> Decline(Guid id, Guid userId, string? reason, string? returnUrl) =>
+        await ChangeAsync(id, () => tasks.DeclineRequestAsync(id, userId, reason), _ => "Tasks_Declined", returnUrl);
 
     [HttpPost("{id:guid}/Delete")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    public async Task<IActionResult> Delete(Guid id)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await tasks.GetTaskAsync(id, ct) is not { } task || !access.CanSee(task)) return NotFound();
-        if (!access.Manages(task)) return Forbid();
+        if (await AccessAsync() is not { } access) return Unauthorized();
+        if (await tasks.GetTaskAsync(id) is not { } task) return NotFound();
 
-        var result = await tasks.DeleteAsync(id, access.UserId, ct);
+        var result = await tasks.DeleteAsync(id);
         if (!result.Succeeded)
         {
             SetError(result.Refusal!);
@@ -211,34 +226,26 @@ internal sealed class TasksController(
         return RedirectToAction(nameof(Team), new { slug = task.TeamSlug.Length > 0 ? task.TeamSlug : task.Owner.Id.ToString() });
     }
 
-    /// <summary>The shape of every small write on a task page: find it, check who may, run it, say what happened.</summary>
-    private Task<IActionResult> ChangeAsync(
-        Guid id, CancellationToken ct,
-        Func<TaskInfo, TasksAccess, bool> allowed,
-        Func<TaskInfo, TasksAccess, Task<TaskResult>> change,
-        string successKey,
-        string? returnUrl = null) =>
-        ChangeAsync(id, ct, allowed, change, _ => successKey, returnUrl);
-
-    /// <summary>The message may take the task's title as <c>{0}</c>. A write posted from a list goes back to that list when <paramref name="returnUrl"/> is local.</summary>
+    /// <summary>
+    /// A task the person cannot see is not found; the service checks the rest. The message may take the task's title as
+    /// <c>{0}</c>. A write posted from a list goes back to that list when <paramref name="returnUrl"/> is local.
+    /// </summary>
     private async Task<IActionResult> ChangeAsync(
-        Guid id, CancellationToken ct,
-        Func<TaskInfo, TasksAccess, bool> allowed,
-        Func<TaskInfo, TasksAccess, Task<TaskResult>> change,
+        Guid id,
+        Func<Task<TaskResult>> change,
         Func<TaskInfo, string> successKey,
         string? returnUrl = null)
     {
-        if (await AccessAsync(ct) is not { } access) return Unauthorized();
-        if (await tasks.GetTaskAsync(id, ct) is not { } task || !access.CanSee(task)) return NotFound();
-        if (!allowed(task, access)) return Forbid();
+        if (await AccessAsync() is null) return Unauthorized();
+        if (await tasks.GetTaskAsync(id) is not { } task) return NotFound();
 
-        var result = await change(task, access);
+        var result = await change();
         if (result.Succeeded) SetSuccess(localizer[successKey(task), task.Title].Value);
         else SetError(result.Refusal!);
-        return Url.IsLocalUrl(returnUrl) ? LocalRedirect(returnUrl!) : RedirectToAction(nameof(Details), new { id });
+        return Url.IsLocalUrl(returnUrl) ? LocalRedirect(returnUrl) : RedirectToAction(nameof(Details), new { id });
     }
 
-    private Task<TasksAccess?> AccessAsync(CancellationToken ct) => TasksAccess.ForAsync(User, permissions, authorization, ct);
+    private Task<TasksAccess?> AccessAsync() => tasks.GetAccessAsync();
 
     /// <summary>A field that did not bind (a malformed date or event id) would otherwise reach the service as "none".</summary>
     private TaskResult Unreadable()
@@ -261,24 +268,25 @@ internal sealed class TasksController(
     }
 
     private async Task<TeamPageViewModel> TeamPageAsync(
-        TeamInfo team, TasksAccess access, IReadOnlyList<TaskInfo> onTeam, TaskListFilter filter, TaskForm addForm, CancellationToken ct)
+        TeamInfo team, TasksAccess access, IReadOnlyList<TaskInfo> all, TaskListFilter filter, TaskForm addForm)
     {
-        filter.DropUnoffered(teams: null, withFinished: true);
-        var listed = TaskRowOrder.Order((await tasks.GetListedTasksAsync(filter.ToScope(), ct))
-                .Where(t => t.Owner.Id == team.Id && access.CanSee(t) && filter.MatchesWithinTeam(t)))
+        var statuses = TaskRowFilter.StatusChoices(withFinished: true);
+        filter.DropUnoffered(teams: null, statuses);
+        var listed = TaskRowOrder.Order(tasks.Listed(all, filter.ToScope())
+                .Where(t => t.Owner.Id == team.Id && filter.MatchesWithinTeam(t)))
             .ToList();
         var canAdd = access.CanAddTo(team);
         return new TeamPageViewModel(
-            team.Id, team.Name, team.Slug, listed, filter, canAdd, addForm, await EventsAsync(addForm.EventId, ct),
-            access.PlacesOn(listed), access.BlockersOn(listed, await tasks.GetTasksAsync(ct)),
-            access.Manages(team.Id) ? RequestsOn(onTeam) : []);
+            team.Id, team.Name, team.Slug, listed, filter, canAdd, addForm, await EventsAsync(addForm.EventId), statuses,
+            access.PlacesOn(listed), access.BlockersOn(listed, all),
+            access.Manages(team.Id) ? RequestsOn(all.Where(t => t.Owner.Id == team.Id)) : []);
     }
 
     private async Task<TaskPageViewModel> TaskPageAsync(
-        TaskInfo task, TasksAccess access, TaskForm editForm, bool editOpen, CancellationToken ct, StatusForm? statusForm = null)
+        TaskInfo task, TasksAccess access, TaskForm editForm, bool editOpen, StatusForm? statusForm = null)
     {
-        var all = await tasks.GetTasksAsync(ct);
-        var visibleById = all.Where(access.CanSee).ToDictionary(t => t.Id);
+        var all = await tasks.GetTasksAsync();
+        var visibleById = all.ToDictionary(t => t.Id);
         var canManage = access.Manages(task);
         var waitingOn = task.WaitingOn
             .Select(l => visibleById.ContainsKey(l.Id) ? new DependencyRow(l.Id, l.Title, l.Status) : new DependencyRow(l.Id, null, null))
@@ -293,7 +301,7 @@ internal sealed class TasksController(
                 .Select(t => new DependencyChoice(t.Id, $"{t.TeamName}: {t.Title}"))
                 .ToList()
             : [];
-        var teamChoices = canManage ? await ManagedTeamsAsync(access, task.Owner.Id, ct) : [];
+        var teamChoices = canManage ? await ManagedTeamsAsync(access, task.Owner.Id) : [];
 
         return new TaskPageViewModel(
             task,
@@ -304,7 +312,7 @@ internal sealed class TasksController(
             editForm,
             editOpen,
             teamChoices,
-            canManage ? await EventsAsync(task.EventId, ct) : [],
+            canManage ? await EventsAsync(task.EventId) : [],
             statusForm ?? new StatusForm { Status = task.Status, BlockedNote = task.BlockedNote },
             access.PlaceOn(task),
             canManage ? RequestsOn([task]) : []);
@@ -326,21 +334,21 @@ internal sealed class TasksController(
             .Select(r => new RequestRow(r.Task, r.Assignment.UserId))];
 
     /// <summary>Teams that can hold tasks and that the person manages, plus the task's own team so the form never drops it.</summary>
-    private async Task<IReadOnlyList<TeamChoice>> ManagedTeamsAsync(TasksAccess access, Guid? currentTeamId, CancellationToken ct) =>
-        [.. (await teams.GetTeamsAsync(ct)).Values
+    private async Task<IReadOnlyList<TeamChoice>> ManagedTeamsAsync(TasksAccess access, Guid? currentTeamId) =>
+        [.. (await teams.GetTeamsAsync()).Values
             .Where(t => t.Id == currentTeamId || access.CanAddTo(t))
             .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(t => new TeamChoice(t.Id, t.Name, t.Slug))];
 
     /// <summary>Events a task can be tied to: every one not withdrawn, plus the one the task already has.</summary>
-    private async Task<IReadOnlyList<EventOption>> EventsAsync(Guid? currentEventId, CancellationToken ct) =>
-        [.. (await settings.GetAllEventSettingsAsync(ct))
+    private async Task<IReadOnlyList<EventOption>> EventsAsync(Guid? currentEventId) =>
+        [.. (await settings.GetAllEventSettingsAsync())
             .Where(e => e.Status != EventSettingsStatus.Deleted || e.Id == currentEventId)
             .OrderByDescending(e => e.GateOpeningDate)
             .Select(e => new EventOption(e.Id, e.EventName))];
 
     /// <summary>The slug, the custom slug or the team id.</summary>
-    private async Task<TeamInfo?> FindTeamAsync(string slug, CancellationToken ct) =>
-        await teams.GetTeamBySlugAsync(slug, ct)
-        ?? (Guid.TryParse(slug, out var id) ? await teams.GetTeamAsync(id, ct) : null);
+    private async Task<TeamInfo?> FindTeamAsync(string slug) =>
+        await teams.GetTeamBySlugAsync(slug)
+        ?? (Guid.TryParse(slug, out var id) ? await teams.GetTeamAsync(id) : null);
 }

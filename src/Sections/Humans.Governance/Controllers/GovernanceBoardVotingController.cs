@@ -21,18 +21,15 @@ internal sealed class GovernanceBoardVotingController(
     IStringLocalizer<GovernanceResource> localizer) : HumansControllerBase(userService)
 {
     [HttpGet("")]
-    public async Task<IActionResult> BoardVoting(CancellationToken ct)
+    public async Task<IActionResult> BoardVoting()
     {
-        var (applications, boardMembers) = await applicationDecisionService.GetBoardVotingDashboardAsync(ct);
+        var (applications, boardMembers) = await applicationDecisionService.GetBoardVotingDashboardAsync();
 
         var viewModel = new BoardVotingDashboardViewModel
         {
             BoardMembers = boardMembers
                 .OrderBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .Select(m => new BoardVoteMemberViewModel
-                {
-                    UserId = m.UserId
-                })
+                .Select(m => m.UserId)
                 .ToList(),
             Applications = applications
                 .OrderBy(a => a.MembershipTier)
@@ -44,15 +41,11 @@ internal sealed class GovernanceBoardVotingController(
                     ApplicationId = a.ApplicationId,
                     UserId = a.UserId,
                     MembershipTier = a.MembershipTier,
-                    SubmittedAt = a.SubmittedAt.ToDateTimeUtc()
+                    SubmittedAt = a.SubmittedAt
                 };
                 foreach (var vote in a.Votes)
                 {
-                    appVm.VotesByBoardMember[vote.BoardMemberUserId] = new BoardVoteCellViewModel
-                    {
-                        Vote = vote.Vote,
-                        Note = vote.Note
-                    };
+                    appVm.VotesByBoardMember[vote.BoardMemberUserId] = vote;
                 }
                 return appVm;
             }).ToList(),
@@ -62,17 +55,16 @@ internal sealed class GovernanceBoardVotingController(
     }
 
     [HttpGet("{applicationId:guid}")]
-    public async Task<IActionResult> BoardVotingDetail(Guid applicationId, CancellationToken ct)
+    public async Task<IActionResult> BoardVotingDetail(Guid applicationId)
     {
-        var application = await applicationDecisionService.GetBoardVotingDetailAsync(applicationId, ct);
+        var application = await applicationDecisionService.GetBoardVotingDetailAsync(applicationId);
         if (application is null)
             return NotFound();
 
-        var currentUser = await GetCurrentUserInfoAsync(ct);
-        if (currentUser is null)
+        if (GetCurrentUserId() is not { } currentUserId)
             return NotFound();
 
-        var currentVote = application.Votes.FirstOrDefault(v => v.BoardMemberUserId == currentUser.Id);
+        var currentVote = application.Votes.FirstOrDefault(v => v.BoardMemberUserId == currentUserId);
         var isAdmin = RoleChecks.IsAdmin(User);
 
         var viewModel = new BoardVotingDetailViewModel
@@ -87,15 +79,8 @@ internal sealed class GovernanceBoardVotingController(
             AdditionalInfo = application.AdditionalInfo,
             SignificantContribution = application.SignificantContribution,
             RoleUnderstanding = application.RoleUnderstanding,
-            SubmittedAt = application.SubmittedAt.ToDateTimeUtc(),
+            SubmittedAt = application.SubmittedAt,
             Votes = application.Votes
-                .Select(v => new BoardVoteDetailItemViewModel
-                {
-                    BoardMemberUserId = v.BoardMemberUserId,
-                    Vote = v.Vote,
-                    Note = v.Note,
-                    VotedAt = v.VotedAt.ToDateTimeUtc()
-                })
                 .OrderBy(v => v.VotedAt)
                 .ToList(),
             CurrentUserVote = currentVote?.Vote,
@@ -111,8 +96,7 @@ internal sealed class GovernanceBoardVotingController(
     [Authorize(Policy = PolicyNames.BoardOnly)]
     public async Task<IActionResult> Vote(Guid applicationId, [BindRequired] VoteChoice vote, string? note)
     {
-        var currentUser = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (currentUser is null)
+        if (GetCurrentUserId() is not { } currentUserId)
             return NotFound();
         if (!ModelState.IsValid)
         {
@@ -120,33 +104,24 @@ internal sealed class GovernanceBoardVotingController(
             return BadRequest(ModelState);
         }
 
-        try
-        {
-            var result = await applicationDecisionService.CastBoardVoteAsync(
-                applicationId, currentUser.Id, vote, note);
+        var result = await applicationDecisionService.CastBoardVoteAsync(
+            applicationId, currentUserId, vote, note);
 
-            if (!result.Success)
+        if (!result.Success)
+        {
+            SetError(result.ErrorKey switch
             {
-                SetError(result.ErrorKey switch
-                {
-                    "NotFound" => localizer["Governance_BoardVoting_ApplicationNotFound"].Value,
-                    "NoteTooLong" => localizer["Governance_BoardVoting_NoteTooLong"].Value,
-                    _ => localizer["Governance_BoardVoting_ApplicationNotVotable"].Value
-                });
-                return result.ErrorKey is "NoteTooLong"
-                    ? RedirectToAction(nameof(BoardVotingDetail), new { applicationId })
-                    : RedirectToAction(nameof(BoardVoting));
-            }
+                "NotFound" => localizer["Governance_BoardVoting_ApplicationNotFound"].Value,
+                "NoteTooLong" => localizer["Governance_BoardVoting_NoteTooLong"].Value,
+                _ => localizer["Governance_BoardVoting_ApplicationNotVotable"].Value
+            });
+            return result.ErrorKey is "NoteTooLong"
+                ? RedirectToAction(nameof(BoardVotingDetail), new { applicationId })
+                : RedirectToAction(nameof(BoardVoting));
+        }
 
-            SetSuccess(localizer["Governance_BoardVoting_VoteSaved"].Value);
-            return RedirectToAction(nameof(BoardVotingDetail), new { applicationId });
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to cast board vote for application {ApplicationId}", applicationId);
-            SetError(localizer["Governance_BoardVoting_ApplicationNotVotable"].Value);
-            return RedirectToAction(nameof(BoardVoting));
-        }
+        SetSuccess(localizer["Governance_BoardVoting_VoteSaved"].Value);
+        return RedirectToAction(nameof(BoardVotingDetail), new { applicationId });
     }
 
     [HttpPost("Finalize")]
@@ -154,8 +129,7 @@ internal sealed class GovernanceBoardVotingController(
     [Authorize(Policy = PolicyNames.AdminOnly)]
     public async Task<IActionResult> Finalize(BoardVotingFinalizeModel model)
     {
-        var currentUser = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (currentUser is null)
+        if (GetCurrentUserId() is not { } currentUserId)
             return NotFound();
         if (!ModelState.IsValid)
         {
@@ -177,34 +151,26 @@ internal sealed class GovernanceBoardVotingController(
             return RedirectToAction(nameof(BoardVotingDetail), new { applicationId = model.ApplicationId });
         }
 
-        try
-        {
-            var result = model.Approved
-                ? await applicationDecisionService.ApproveAsync(
-                    model.ApplicationId, currentUser.Id,
-                    model.DecisionNote, meetingDate.Value)
-                : await applicationDecisionService.RejectAsync(
-                    model.ApplicationId, currentUser.Id,
-                    model.DecisionNote ?? string.Empty, meetingDate.Value);
+        var result = model.Approved
+            ? await applicationDecisionService.ApproveAsync(
+                model.ApplicationId, currentUserId,
+                model.DecisionNote, meetingDate.Value)
+            : await applicationDecisionService.RejectAsync(
+                model.ApplicationId, currentUserId,
+                model.DecisionNote ?? string.Empty, meetingDate.Value);
 
-            if (!result.Success)
-            {
-                logger.LogWarning("Finalize failed for application {ApplicationId}: {ErrorKey}",
-                    model.ApplicationId, result.ErrorKey);
-                var (messageKey, returnToDetail) = FinalizeErrorMessage(result.ErrorKey);
-                SetError(localizer[messageKey].Value);
-                return returnToDetail
-                    ? RedirectToAction(nameof(BoardVotingDetail), new { applicationId = model.ApplicationId })
-                    : RedirectToAction(nameof(BoardVoting));
-            }
-
-            SetSuccess(localizer["Governance_BoardVoting_Finalized"].Value);
-        }
-        catch (Exception ex)
+        if (!result.Success)
         {
-            logger.LogError(ex, "Failed to finalize application {ApplicationId}", model.ApplicationId);
-            SetError(localizer["Governance_BoardVoting_ApplicationNotVotable"].Value);
+            logger.LogWarning("Finalize failed for application {ApplicationId}: {ErrorKey}",
+                model.ApplicationId, result.ErrorKey);
+            var (messageKey, returnToDetail) = FinalizeErrorMessage(result.ErrorKey);
+            SetError(localizer[messageKey].Value);
+            return returnToDetail
+                ? RedirectToAction(nameof(BoardVotingDetail), new { applicationId = model.ApplicationId })
+                : RedirectToAction(nameof(BoardVoting));
         }
+
+        SetSuccess(localizer["Governance_BoardVoting_Finalized"].Value);
         return RedirectToAction(nameof(BoardVoting));
     }
 

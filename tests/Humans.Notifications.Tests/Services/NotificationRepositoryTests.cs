@@ -16,9 +16,7 @@ public class NotificationRepositoryTests : IDisposable
 
     public NotificationRepositoryTests()
     {
-        var options = new DbContextOptionsBuilder<NotificationsDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<NotificationsDbContext>();
 
         _dbContext = new NotificationsDbContext(options);
         _repo = new NotificationRepository(new TestDbContextFactory<NotificationsDbContext>(options));
@@ -36,12 +34,12 @@ public class NotificationRepositoryTests : IDisposable
         var userId = Guid.NewGuid();
         var notification = CreateNotification(userId);
 
-        await _repo.AddRangeAsync([notification], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([notification]);
 
         var stored = await _dbContext.Notifications
             .AsNoTracking()
             .Include(n => n.Recipients)
-            .SingleAsync(TestContext.Current.CancellationToken);
+            .SingleAsync();
         stored.Title.Should().Be("Test");
         stored.Recipients.Should().ContainSingle(r => r.UserId == userId);
     }
@@ -55,131 +53,25 @@ public class NotificationRepositoryTests : IDisposable
         await _repo.AddRangeAsync([
             CreateNotification(u1),
             CreateNotification(u2)
-        ], TestContext.Current.CancellationToken);
+        ]);
 
-        (await _dbContext.Notifications.AsNoTracking().CountAsync(TestContext.Current.CancellationToken)).Should().Be(2);
-    }
-
-    [HumansTheory]
-    [InlineData(" % done ", "50% done", "50X done", false)]
-    [InlineData(" % done ", "50% done", "50X done", true)]
-    [InlineData("A_B", "a_b", "axb", false)]
-    [InlineData("A_B", "a_b", "axb", true)]
-    [InlineData("a\\b", "A\\B", "ab", false)]
-    [InlineData("a\\b", "A\\B", "ab", true)]
-    [InlineData("HeLLo", "say hello", "unrelated", false)]
-    [InlineData("HeLLo", "say hello", "unrelated", true)]
-    public async Task GetInboxAsync_SearchesLiteralTextWithinTheSelectedInbox(
-        string search, string matchingText, string nonmatchingText, bool searchBody)
-    {
-        var userId = Guid.NewGuid();
-        var matching = CreateNotification(userId);
-        var nonmatching = CreateNotification(userId);
-        var otherUser = CreateNotification(Guid.NewGuid());
-        var alreadyRead = CreateNotification(userId);
-        var resolved = CreateNotification(userId);
-        var otherSource = CreateNotification(userId, NotificationClass.Informational, TestSources.Plain, null);
-        foreach (var notification in new[] { matching, otherUser, alreadyRead, resolved, otherSource })
-        {
-            if (searchBody) notification.Body = matchingText;
-            else notification.Title = matchingText;
-        }
-        if (searchBody) nonmatching.Body = nonmatchingText;
-        else nonmatching.Title = nonmatchingText;
-        alreadyRead.Recipients.Single().ReadAt = _now;
-        resolved.ResolvedAt = _now;
-        await _repo.AddRangeAsync(
-            [matching, nonmatching, otherUser, alreadyRead, resolved, otherSource],
-            TestContext.Current.CancellationToken);
-
-        var result = await _repo.GetInboxAsync(
-            userId, search, NotificationInboxFilter.Shifts, [TestSources.TeamUpdate.Name],
-            NotificationInboxTab.Unread, _now - Duration.FromDays(7),
-            TestContext.Current.CancellationToken);
-
-        result.Should().ContainSingle().Which.Notification.Id.Should().Be(matching.Id);
+        (await _dbContext.Notifications.AsNoTracking().CountAsync()).Should().Be(2);
     }
 
     [HumansFact]
-    public async Task ResolveAsync_ReturnsNotFound_ForMissingNotification()
+    public async Task MarkRead_SelectedDelivery_ChangesOnlyItsRecipient()
     {
-        var outcome = await _repo.ResolveAsync(Guid.NewGuid(), Guid.NewGuid(), _now, NotificationClass.Actionable, TestContext.Current.CancellationToken);
-
-        outcome.Success.Should().BeFalse();
-        outcome.NotFound.Should().BeTrue();
-    }
-
-    [HumansFact]
-    public async Task ResolveAsync_ReturnsForbidden_WhenActorNotRecipient()
-    {
-        var recipient = Guid.NewGuid();
-        var actor = Guid.NewGuid();
-        var n = CreateNotification(recipient, NotificationClass.Actionable);
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
-
-        var outcome = await _repo.ResolveAsync(n.Id, actor, _now, NotificationClass.Actionable, TestContext.Current.CancellationToken);
-
-        outcome.Success.Should().BeFalse();
-        outcome.Forbidden.Should().BeTrue();
-    }
-
-    [HumansFact]
-    public async Task ResolveAsync_SetsResolvedFields()
-    {
-        var userId = Guid.NewGuid();
-        var n = CreateNotification(userId, NotificationClass.Actionable);
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
-
-        var outcome = await _repo.ResolveAsync(n.Id, userId, _now, NotificationClass.Actionable, TestContext.Current.CancellationToken);
-
-        outcome.Success.Should().BeTrue();
-
-        var stored = await _dbContext.Notifications.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
-        stored.ResolvedAt.Should().Be(_now);
-        stored.ResolvedByUserId.Should().Be(userId);
-    }
-
-    [HumansFact]
-    public async Task DismissAsync_ForbidsActionable()
-    {
-        var userId = Guid.NewGuid();
-        var n = CreateNotification(userId, NotificationClass.Actionable);
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
-
-        var outcome = await _repo.ResolveAsync(n.Id, userId, _now, NotificationClass.Informational, TestContext.Current.CancellationToken);
-
-        outcome.Success.Should().BeFalse();
-        outcome.Forbidden.Should().BeTrue();
-    }
-
-    [HumansFact]
-    public async Task DismissAsync_PermitsInformational()
-    {
-        var userId = Guid.NewGuid();
-        var n = CreateNotification(userId);
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
-
-        var outcome = await _repo.ResolveAsync(n.Id, userId, _now, NotificationClass.Informational, TestContext.Current.CancellationToken);
-
-        outcome.Success.Should().BeTrue();
-        var stored = await _dbContext.Notifications.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
-        stored.ResolvedAt.Should().Be(_now);
-    }
-
-    [HumansFact]
-    public async Task MarkAllReadAsync_UpdatesAllUnreadRecipientRows()
-    {
-        var userId = Guid.NewGuid();
-        await _repo.AddRangeAsync([CreateNotification(userId)], TestContext.Current.CancellationToken);
-        await _repo.AddRangeAsync([CreateNotification(userId)], TestContext.Current.CancellationToken);
-
-        await _repo.MarkAllReadAsync(userId, _now, TestContext.Current.CancellationToken);
-
-        var recipients = await _dbContext.NotificationRecipients
-            .AsNoTracking()
-            .Where(nr => nr.UserId == userId)
-            .ToListAsync(TestContext.Current.CancellationToken);
-        recipients.Should().HaveCount(2).And.OnlyContain(nr => nr.ReadAt == _now);
+        var viewer = Guid.NewGuid();
+        var selected = CreateNotification(viewer);
+        var foreign = CreateNotification(Guid.NewGuid());
+        var other = CreateNotification(viewer);
+        await _repo.AddRangeAsync([selected, foreign, other]);
+        await _repo.MarkReadAsync(viewer, [selected.Id, foreign.Id], _now);
+        await _repo.MarkReadAsync(viewer, [selected.Id], _now + Duration.FromDays(1));
+        var receipts = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync();
+        receipts.Where(r => r.ReadAt is not null).Should().ContainSingle()
+            .Which.NotificationId.Should().Be(selected.Id);
+        receipts.Single(r => r.NotificationId == selected.Id).ReadAt.Should().Be(_now);
     }
 
     [HumansFact]
@@ -197,59 +89,27 @@ public class NotificationRepositoryTests : IDisposable
 
         var unresolved = CreateNotification(userId);
 
-        await _repo.AddRangeAsync([old, recent, unresolved], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([old, recent, unresolved]);
 
-        var deleted = await _repo.DeleteResolvedOlderThanAsync(_now - Duration.FromDays(7), TestContext.Current.CancellationToken);
-
-        deleted.Should().Be(1);
-        (await _dbContext.Notifications.AsNoTracking().CountAsync(TestContext.Current.CancellationToken)).Should().Be(2);
-    }
-
-    [HumansFact]
-    public async Task DeleteUnresolvedInformationalOlderThanAsync_IgnoresActionable()
-    {
-        var userId = Guid.NewGuid();
-        var cutoff = _now - Duration.FromDays(30);
-
-        var staleInfo = CreateNotification(userId, createdAt: _now - Duration.FromDays(40));
-        var staleActionable = CreateNotification(userId, NotificationClass.Actionable, createdAt: _now - Duration.FromDays(40));
-
-        await _repo.AddRangeAsync([staleInfo, staleActionable], TestContext.Current.CancellationToken);
-
-        var deleted = await _repo.DeleteUnresolvedInformationalOlderThanAsync(cutoff, TestContext.Current.CancellationToken);
+        var deleted = await _repo.DeleteResolvedOlderThanAsync(_now - Duration.FromDays(7));
 
         deleted.Should().Be(1);
-        var remaining = await _dbContext.Notifications.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
-        remaining.Class.Should().Be(NotificationClass.Actionable);
+        (await _dbContext.Notifications.AsNoTracking().CountAsync()).Should().Be(2);
     }
 
     [HumansFact]
-    public async Task GetUnreadBadgeCountsAsync_SplitsByClass()
-    {
-        var userId = Guid.NewGuid();
-        await _repo.AddRangeAsync([CreateNotification(userId, NotificationClass.Actionable)], TestContext.Current.CancellationToken);
-        await _repo.AddRangeAsync([CreateNotification(userId, NotificationClass.Actionable)], TestContext.Current.CancellationToken);
-        await _repo.AddRangeAsync([CreateNotification(userId)], TestContext.Current.CancellationToken);
-
-        var (actionable, informational) = await _repo.GetUnreadBadgeCountsAsync(userId, TestContext.Current.CancellationToken);
-
-        actionable.Should().Be(2);
-        informational.Should().Be(1);
-    }
-
-    [HumansFact]
-    public async Task ReassignRecipientsToUserAsync_MovesRowsFromSourceToTarget_PreservingReadAt()
+    public async Task ReassignRecipientsToUserAsync_SourceRows_MoveToTarget()
     {
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
 
         var n = CreateNotification(source);
         n.Recipients.Single().ReadAt = _now;
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([n]);
 
-        await _repo.ReassignRecipientsToUserAsync(source, target, TestContext.Current.CancellationToken);
+        await _repo.ReassignRecipientsToUserAsync(source, target);
 
-        var rows = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync();
         rows.Should().ContainSingle();
         rows[0].UserId.Should().Be(target);
         rows[0].NotificationId.Should().Be(n.Id);
@@ -257,7 +117,7 @@ public class NotificationRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task ReassignRecipientsToUserAsync_CollapsesDuplicateOnSameNotification_TargetWins()
+    public async Task ReassignRecipientsToUserAsync_BothAreRecipients_TargetWins()
     {
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
@@ -274,18 +134,18 @@ public class NotificationRepositoryTests : IDisposable
         };
         n.Recipients.Add(new NotificationRecipient { NotificationId = n.Id, UserId = source });
         n.Recipients.Add(new NotificationRecipient { NotificationId = n.Id, UserId = target, ReadAt = _now });
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([n]);
 
-        await _repo.ReassignRecipientsToUserAsync(source, target, TestContext.Current.CancellationToken);
+        await _repo.ReassignRecipientsToUserAsync(source, target);
 
-        var rows = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync();
         rows.Should().ContainSingle(r => r.NotificationId == n.Id && r.UserId == target);
         rows.Single().ReadAt.Should().Be(_now);
         rows.Should().NotContain(r => r.UserId == source);
     }
 
     [HumansFact]
-    public async Task ReassignRecipientsToUserAsync_ReFKsNotificationResolvedByUserId_FromSourceToTarget()
+    public async Task ReassignRecipientsToUserAsync_ResolvedBySource_PointsAtTarget()
     {
         var source = Guid.NewGuid();
         var target = Guid.NewGuid();
@@ -294,11 +154,11 @@ public class NotificationRepositoryTests : IDisposable
         var n = CreateNotification(target, NotificationClass.Actionable);
         n.ResolvedAt = _now;
         n.ResolvedByUserId = source;
-        await _repo.AddRangeAsync([n], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([n]);
 
-        await _repo.ReassignRecipientsToUserAsync(source, target, TestContext.Current.CancellationToken);
+        await _repo.ReassignRecipientsToUserAsync(source, target);
 
-        var resolved = await _dbContext.Notifications.AsNoTracking().SingleAsync(TestContext.Current.CancellationToken);
+        var resolved = await _dbContext.Notifications.AsNoTracking().SingleAsync();
         resolved.ResolvedByUserId.Should().Be(target);
         resolved.ResolvedAt.Should().Be(_now);
     }
@@ -310,12 +170,12 @@ public class NotificationRepositoryTests : IDisposable
         var target = Guid.NewGuid();
         var bystander = Guid.NewGuid();
 
-        await _repo.AddRangeAsync([CreateNotification(source)], TestContext.Current.CancellationToken);
-        await _repo.AddRangeAsync([CreateNotification(bystander)], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([CreateNotification(source)]);
+        await _repo.AddRangeAsync([CreateNotification(bystander)]);
 
-        await _repo.ReassignRecipientsToUserAsync(source, target, TestContext.Current.CancellationToken);
+        await _repo.ReassignRecipientsToUserAsync(source, target);
 
-        var rows = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+        var rows = await _dbContext.NotificationRecipients.AsNoTracking().ToListAsync();
         rows.Should().ContainSingle(r => r.UserId == target);
         rows.Should().ContainSingle(r => r.UserId == bystander);
         rows.Should().NotContain(r => r.UserId == source);
@@ -324,7 +184,7 @@ public class NotificationRepositoryTests : IDisposable
     [HumansTheory]
     [InlineData("vote-1", 1)]
     [InlineData(null, 2)]
-    public async Task ResolveBySourceAsync_OptionalKeyPreservesOtherRecipientsAndSources(string? key, int expectedResolved)
+    public async Task ResolveBySourceAsync_WithKey_LeavesOthersOpen(string? key, int expectedResolved)
     {
         var voter = Guid.NewGuid();
         var otherVoter = Guid.NewGuid();
@@ -332,12 +192,11 @@ public class NotificationRepositoryTests : IDisposable
         var second = CreateNotification(voter, NotificationClass.Actionable, TestSources.Approval, "vote-2");
         var otherRecipient = CreateNotification(otherVoter, NotificationClass.Actionable, TestSources.Approval, "vote-1");
         var otherSource = CreateNotification(voter, NotificationClass.Actionable, TestSources.Plain, "vote-1");
-        var ct = TestContext.Current.CancellationToken;
-        await _repo.AddRangeAsync([first, second, otherRecipient, otherSource], ct);
+        await _repo.AddRangeAsync([first, second, otherRecipient, otherSource]);
 
-        await _repo.ResolveBySourceAsync(voter, TestSources.Approval.Name, _now, ct, key);
+        await _repo.ResolveBySourceAsync(voter, TestSources.Approval.Name, _now, sourceKey: key);
 
-        var stored = await _dbContext.Notifications.AsNoTracking().ToListAsync(ct);
+        var stored = await _dbContext.Notifications.AsNoTracking().ToListAsync();
         stored.Count(n => n.ResolvedAt == _now).Should().Be(expectedResolved);
         stored.Single(n => n.Id == first.Id).ResolvedByUserId.Should().Be(voter);
         stored.Single(n => n.Id == otherRecipient.Id).ResolvedAt.Should().BeNull();
@@ -345,7 +204,7 @@ public class NotificationRepositoryTests : IDisposable
     }
 
     [HumansFact]
-    public async Task ResolveBySourceKeyAsync_ResolvesOnlyMatchingSourceAndKey_AcrossRecipients()
+    public async Task ResolveBySourceKeyAsync_ResolvesOnlyMatchingKey()
     {
         var u1 = Guid.NewGuid();
         var u2 = Guid.NewGuid();
@@ -359,13 +218,13 @@ public class NotificationRepositoryTests : IDisposable
         // Same key, different source — must NOT resolve.
         var diff = CreateNotification(u1, NotificationClass.Informational, TestSources.Approval, "issue-1");
 
-        await _repo.AddRangeAsync([a, b, other, diff], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([a, b, other, diff]);
 
         await _repo.ResolveBySourceKeyAsync(
-            TestSources.Plain.Name, "issue-1", _now, actor, TestContext.Current.CancellationToken);
+            TestSources.Plain.Name, "issue-1", _now, actor);
 
         var byId = await _dbContext.Notifications.AsNoTracking()
-            .ToDictionaryAsync(n => n.Id, TestContext.Current.CancellationToken);
+            .ToDictionaryAsync(n => n.Id);
         byId[a.Id].ResolvedAt.Should().Be(_now);
         byId[a.Id].ResolvedByUserId.Should().Be(actor);
         byId[b.Id].ResolvedAt.Should().Be(_now);
@@ -376,13 +235,12 @@ public class NotificationRepositoryTests : IDisposable
     [HumansFact]
     public async Task ResolveBySourceKeyAsync_LeavesNotificationUnresolved_WhenNothingMatches()
     {
-        var ct = TestContext.Current.CancellationToken;
         var notification = CreateNotification(Guid.NewGuid(), NotificationClass.Actionable, TestSources.Plain, "issue-1");
-        await _repo.AddRangeAsync([notification], ct);
+        await _repo.AddRangeAsync([notification]);
 
-        await _repo.ResolveBySourceKeyAsync(TestSources.Plain.Name, "nope", _now, null, ct);
+        await _repo.ResolveBySourceKeyAsync(TestSources.Plain.Name, "nope", _now, null);
 
-        var stored = await _dbContext.Notifications.AsNoTracking().SingleAsync(ct);
+        var stored = await _dbContext.Notifications.AsNoTracking().SingleAsync();
         stored.ResolvedAt.Should().BeNull();
         stored.ResolvedByUserId.Should().BeNull();
     }
@@ -398,15 +256,14 @@ public class NotificationRepositoryTests : IDisposable
         var resolvedApp = CreateNotification(userId, NotificationClass.Actionable, TestSources.Retired, null);
         resolvedApp.ResolvedAt = _now;
 
-        await _repo.AddRangeAsync([retiredApp, retiredConsent, liveIssue, resolvedApp], TestContext.Current.CancellationToken);
+        await _repo.AddRangeAsync([retiredApp, retiredConsent, liveIssue, resolvedApp]);
 
         var deleted = await _repo.DeleteUnresolvedBySourcesAsync(
-            [TestSources.Retired.Name, TestSources.RetiredToo.Name],
-            TestContext.Current.CancellationToken);
+            [TestSources.Retired.Name, TestSources.RetiredToo.Name]);
 
         deleted.Should().Be(2);
         var remaining = await _dbContext.Notifications.AsNoTracking()
-            .Select(n => n.Id).ToListAsync(TestContext.Current.CancellationToken);
+            .Select(n => n.Id).ToListAsync();
         remaining.Should().BeEquivalentTo([liveIssue.Id, resolvedApp.Id]);
     }
 

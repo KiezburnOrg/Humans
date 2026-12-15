@@ -6,7 +6,6 @@ using Humans.Users.Services;
 using Humans.Users.Tests.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
-using Xunit;
 
 namespace Humans.Users.Tests.Services.Users;
 
@@ -50,7 +49,7 @@ public sealed class UserServiceGetByEmailOrAlternateTests : ServiceTestHarness
             ]);
 
         var result = await _service.GetByEmailOrAlternateAsync(
-            "alice@example.com", TestContext.Current.CancellationToken);
+            "alice@example.com");
 
         result.Should().NotBeNull();
         result.Id.Should().Be(userId);
@@ -70,14 +69,14 @@ public sealed class UserServiceGetByEmailOrAlternateTests : ServiceTestHarness
             ]);
 
         var result = await _service.GetByEmailOrAlternateAsync(
-            "a.b@gmail.com", TestContext.Current.CancellationToken);
+            "a.b@gmail.com");
 
         result.Should().NotBeNull();
         result.Id.Should().Be(userId);
     }
 
     [HumansFact]
-    public async Task GetByEmailOrAlternateAsync_OnlyUnverifiedRowMatches_ReturnsNull()
+    public async Task GetByEmailOrAlternateAsync_OnlyUnverifiedMatch_ReturnsNull()
     {
         var userId = Guid.NewGuid();
         // Stub the reads GetUserInfoAsync would need, so the ONLY thing standing between
@@ -91,7 +90,7 @@ public sealed class UserServiceGetByEmailOrAlternateTests : ServiceTestHarness
             ]);
 
         var result = await _service.GetByEmailOrAlternateAsync(
-            "alice@example.com", TestContext.Current.CancellationToken);
+            "alice@example.com");
 
         // Security-relevant: an unverified address must never resolve to an account —
         // this is the only row on file for the address and it is still not enough.
@@ -105,7 +104,7 @@ public sealed class UserServiceGetByEmailOrAlternateTests : ServiceTestHarness
             .Returns([]);
 
         var result = await _service.GetByEmailOrAlternateAsync(
-            "nobody@example.com", TestContext.Current.CancellationToken);
+            "nobody@example.com");
 
         result.Should().BeNull();
     }

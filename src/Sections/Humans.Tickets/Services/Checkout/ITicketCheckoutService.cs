@@ -6,24 +6,20 @@ using NodaTime;
 namespace Humans.Tickets.Services.Checkout;
 
 /// <summary>
-/// The checkout lane: Humans prices the order, the event's ticketing platform takes the money. Controllers enforce
-/// role policies; the service enforces buyer and holder access to individual orders and tickets.
+/// The checkout lane: Humans prices the order, the event's ticketing platform takes the money. The team's commands read
+/// the caller and require Tickets Admin or Admin (overrides and cancelling an event: Admin), throwing
+/// AccessDeniedException; the service also enforces buyer and holder access to individual orders and tickets.
 /// </summary>
 internal interface ITicketCheckoutService : ITicketingPlatformEvents
 {
-    IReadOnlyList<PlatformInfo> Platforms { get; }
-
-    /// <summary>Runs the platform's read-only check, for an event when its id in the platform is given; null for an unknown key.</summary>
-    Task<IReadOnlyList<PlatformFinding>?> CheckPlatformAsync(string key, string? platformEventRef, CancellationToken ct = default);
-
     Task<IReadOnlyList<TicketingSettings>> ListTicketingSettingsAsync(CancellationToken ct = default);
 
     Task<TicketingSettings?> GetTicketingSettingsAsync(Guid id, CancellationToken ct = default);
 
-    Task<CheckoutMutationResult> SaveTicketingSettingsAsync(TicketingSettingsSave save, Guid actorUserId, CancellationToken ct = default);
+    Task<CheckoutMutationResult> SaveTicketingSettingsAsync(TicketingSettingsSave save, CancellationToken ct = default);
 
     /// <summary>The ticketing team opens or pauses resale by hand; resale offers wait in the queue while it is paused.</summary>
-    Task<CheckoutMutationResult> SetResaleOpenAsync(Guid settingsId, bool open, Guid actorUserId, CancellationToken ct = default);
+    Task<CheckoutMutationResult> SetResaleOpenAsync(Guid settingsId, bool open, CancellationToken ct = default);
 
     /// <summary>One page per event selling through Humans (not Closed); several events may sell at once.</summary>
     Task<IReadOnlyList<BuyPage>> GetBuyPagesAsync(Guid userId, CancellationToken ct = default);
@@ -41,10 +37,10 @@ internal interface ITicketCheckoutService : ITicketingPlatformEvents
 
     Task<OrderDetail?> GetOrderDetailAsync(Guid orderId, CancellationToken ct = default);
 
-    /// <summary>Refreshes an order only for its buyer or a holder, returning only what that viewer may see.</summary>
-    Task<BuyOrder?> GetBuyOrderAsync(Guid orderId, Guid viewerId, CancellationToken ct = default);
+    /// <summary>Reads platform status only for a caller who is the buyer or a holder, returning only what they may see. Never cancels or replays refunds.</summary>
+    Task<BuyOrder?> GetBuyOrderAsync(Guid orderId, CancellationToken ct = default);
 
-    /// <summary>Asks the order's platform for its state and applies it. Null when the order does not exist.</summary>
+    /// <summary>Reads and applies platform status without cancelling or replaying refunds. Null when the order does not exist.</summary>
     Task<TicketCheckoutOrder?> RefreshOrderAsync(Guid orderId, CancellationToken ct = default);
 
     /// <summary>
@@ -53,18 +49,22 @@ internal interface ITicketCheckoutService : ITicketingPlatformEvents
     /// </summary>
     [ExternalWrite]
     Task<CheckoutMutationResult> RefundAsync(
-        Guid orderId, long amountMinor, string reason, Guid actorUserId, CancellationToken ct = default);
+        Guid orderId, long amountMinor, string reason, CancellationToken ct = default);
 
     /// <summary>The buyer abandons an unpaid order.</summary>
     [ExternalWrite]
     Task<CheckoutMutationResult> CancelAsync(Guid orderId, Guid userId, CancellationToken ct = default);
 
-    Task<IReadOnlyList<TicketCheckoutTicket>> GetTicketsForOrderAsync(Guid orderId, CancellationToken ct = default);
-
     Task<TicketCheckoutTicket?> GetTicketAsync(Guid id, CancellationToken ct = default);
 
     /// <summary>Appends a ticket delivery step (emailed, resent, skipped) to the order's timeline.</summary>
     Task RecordDeliveryAsync(Guid orderId, TicketCheckoutOrderEventKind kind, string detail, Guid? actorUserId, CancellationToken ct = default);
+
+    /// <summary>Tickets whose holder's invitation to volunteer has come due.</summary>
+    Task<IReadOnlyList<TicketCheckoutTicket>> GetJoinInvitationsDueAsync(CancellationToken ct = default);
+
+    /// <summary>Sets when each ticket's invitation to volunteer is due; null clears it once sent.</summary>
+    Task SetJoinInvitationDueAsync(IReadOnlyCollection<Guid> ticketIds, Instant? dueAt, CancellationToken ct = default);
 
     /// <summary>Every ticket the person holds or held, any event and state, newest first.</summary>
     Task<IReadOnlyList<TicketCheckoutTicket>> GetTicketsForHolderAsync(Guid userId, CancellationToken ct = default);
@@ -103,7 +103,7 @@ internal interface ITicketCheckoutService : ITicketingPlatformEvents
     /// price or discount ticket may move too.
     /// </summary>
     Task<CheckoutMutationResult> RenameTicketAsync(
-        Guid ticketId, string holderName, string holderEmail, string reason, bool overrideRules, Guid actorUserId, CancellationToken ct = default);
+        Guid ticketId, string holderName, string holderEmail, string reason, bool overrideRules, CancellationToken ct = default);
 
     /// <summary>
     /// Voids a valid ticket or one in resale, and its dependents, withdrawing any open offer, and refunds
@@ -112,19 +112,19 @@ internal interface ITicketCheckoutService : ITicketingPlatformEvents
     /// </summary>
     [ExternalWrite]
     Task<CheckoutMutationResult> VoidTicketAsync(
-        Guid ticketId, string reason, long refundMinor, Guid actorUserId, CancellationToken ct = default);
+        Guid ticketId, string reason, long refundMinor, CancellationToken ct = default);
 
     /// <summary>Admin override: a voided ticket works again, unless its holder holds another or the event is cancelled.</summary>
-    Task<CheckoutMutationResult> RestoreTicketAsync(Guid ticketId, string reason, Guid actorUserId, CancellationToken ct = default);
+    Task<CheckoutMutationResult> RestoreTicketAsync(Guid ticketId, string reason, CancellationToken ct = default);
 
     /// <summary>The ticketing team takes a holder's ticket out of the resale queue; the holder keeps it.</summary>
-    Task<CheckoutMutationResult> WithdrawOfferForHolderAsync(Guid offerId, string reason, Guid actorUserId, CancellationToken ct = default);
+    Task<CheckoutMutationResult> WithdrawOfferForHolderAsync(Guid offerId, string reason, CancellationToken ct = default);
 
     /// <summary>
     /// Super admin only, never undone: closes sales for good; the reconcile job then voids every ticket, refunds every
     /// paid order what its tickets cost (donations stay) and emails each buyer.
     /// </summary>
-    Task<CheckoutMutationResult> CancelEventAsync(Guid settingsId, string reason, Guid actorUserId, CancellationToken ct = default);
+    Task<CheckoutMutationResult> CancelEventAsync(Guid settingsId, string reason, CancellationToken ct = default);
 
     /// <summary>A cancellation's progress and money, or what cancelling now would do; null for unknown ticketing settings.</summary>
     Task<CancellationProgress?> GetCancellationProgressAsync(Guid settingsId, CancellationToken ct = default);
@@ -135,7 +135,7 @@ internal interface ITicketCheckoutService : ITicketingPlatformEvents
     /// companion without one holds no account.
     /// </summary>
     Task<CheckoutMutationResult> IssueCompanionAsync(
-        Guid parentTicketId, string holderName, string? holderEmail, string reason, bool overrideCapacity, Guid actorUserId,
+        Guid parentTicketId, string holderName, string? holderEmail, string reason, bool overrideCapacity,
         CancellationToken ct = default);
 
     /// <summary>
@@ -156,52 +156,29 @@ internal interface ITicketCheckoutService : ITicketingPlatformEvents
     /// companion's own account), declining tells the holder why. Audited either way.
     /// </summary>
     Task<CheckoutMutationResult> DecideCompanionRequestAsync(
-        Guid requestId, bool approve, string? note, Guid actorUserId, CancellationToken ct = default);
+        Guid requestId, bool approve, string? note, CancellationToken ct = default);
 
     /// <summary>Refreshes every open order and sweeps the resale queue; returns how many changed.</summary>
     [ExternalWrite]
     Task<int> ReconcileOpenOrdersAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Re-reads each paid order with a chargeback and mails the ticketing team one list of those still open whose order
+    /// holds a live ticket; returns how many it listed.
+    /// </summary>
+    [ExternalWrite]
+    Task<int> RemindOpenChargebacksAsync(CancellationToken ct = default);
 
     /// <summary>The evening batch of resale refunds to holders whose tickets sold and whose buyers' payments held.</summary>
     [ExternalWrite]
     Task<ResaleRefundBatch> RunResaleRefundBatchAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Financial reconciliation of one platform for [<paramref name="from"/>, <paramref name="to"/>): Humans' orders
-    /// against the platform's own list. Reads only. Null for an unknown platform; a platform that cannot be read gives a
-    /// result carrying the error, never a partial comparison.
+    /// Asks each event's platform, once, to erase the event's personal data after its post-event hold has passed; one
+    /// audit row per event. A platform that fails is logged and asked again on the next run. Returns how many erased.
     /// </summary>
-    Task<TicketRecon?> ReconcilePlatformAsync(string platformKey, Instant from, Instant to, CancellationToken ct = default);
-
-    /// <summary>
-    /// Fee and payout reconciliation of one platform for [<paramref name="from"/>, <paramref name="to"/>): the payment
-    /// account's own movements against Humans' orders. Reads only. Null for an unknown or unconfigured platform and for one
-    /// whose payment account Humans cannot read; an account that cannot be read gives a result carrying the error.
-    /// </summary>
-    Task<TicketPaymentRecon?> ReconcilePaymentsAsync(string platformKey, Instant from, Instant to, CancellationToken ct = default);
-
-    /// <summary>Every order opened on one platform, newest first, with its stuck orders and unsettled refunds; null for an unknown key.</summary>
-    Task<PlatformLedger?> GetPlatformLedgerAsync(string platformKey, CancellationToken ct = default);
-
-    /// <summary>The platforms some event's ticketing settings sell through, for the reconciliation page and its daily run.</summary>
-    Task<IReadOnlyList<string>> GetPlatformsInUseAsync(CancellationToken ct = default);
+    Task<int> EraseHeldEventDataAsync(CancellationToken ct = default);
 }
-
-internal sealed record PlatformInfo(string Key, bool IsConfigured, PlatformSetup Setup);
-
-/// <summary>
-/// <paramref name="Paid"/>: paid orders as reconciliation counts them, free orders left out. <paramref name="Stuck"/>:
-/// orders still open well past their expiry, which neither a webhook nor the five-minute reconcile has settled.
-/// <paramref name="UnsettledRefunds"/>: pending or waiting on a person. <paramref name="FailedRefunds"/>: failed, with
-/// no later attempt on the order that went through.
-/// </summary>
-internal sealed record PlatformLedger(
-    PlatformInfo Platform,
-    IReadOnlyList<TicketCheckoutOrder> Orders,
-    IReadOnlyList<TicketCheckoutOrder> Paid,
-    IReadOnlyList<TicketCheckoutOrder> Stuck,
-    IReadOnlyList<TicketCheckoutRefund> UnsettledRefunds,
-    IReadOnlyList<TicketCheckoutRefund> FailedRefunds);
 
 /// <summary>Admin pages are English-only, so the refusal is shown as is.</summary>
 internal sealed record CheckoutMutationResult(string? Refusal = null)
@@ -408,3 +385,23 @@ internal sealed record CompanionRequestRow(
     string CompanionName,
     string TicketBarcode,
     Guid TicketOrderId);
+
+/// <summary>
+/// A cancellation's checks and balances, over paid orders. Ticket money = chargebacks + refunded + refunds in flight +
+/// still refundable, unless a refund made outside Humans went past the ticket lines. <see cref="RefundsSince"/> counts
+/// the refunds asked for since the cancellation, by state. <see cref="ToDo"/> is what the reconcile job has not reached.
+/// </summary>
+internal sealed record CancellationProgress(
+    Instant? CancelledAt,
+    Guid? CancelledByUserId,
+    string? Reason,
+    int PaidOrders,
+    int ToDo,
+    int LiveTickets,
+    long TicketMoneyMinor,
+    long ChargedBackMinor,
+    long RefundedMinor,
+    long InFlightMinor,
+    long StillRefundableMinor,
+    long DonationsMinor,
+    IReadOnlyList<RefundStateRow> RefundsSince);

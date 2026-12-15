@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Users.Contracts;
 using Humans.Base.Constants;
 using Microsoft.AspNetCore.Identity;
@@ -10,7 +10,7 @@ internal sealed record GateTerminalStatus(bool Provisioned, bool HasPassword, In
 
 /// <summary>
 /// A real User row, not a person, created on the first password set and marked fake in Users, which keeps it out of
-/// the Consent Coordinator review queue.
+/// the Consent Admin review queue.
 /// </summary>
 internal sealed class GateTerminalAccountSeeder(
     IUserSignInService signIn,
@@ -22,7 +22,7 @@ internal sealed class GateTerminalAccountSeeder(
     IClock clock,
     ILogger<GateTerminalAccountSeeder> logger)
 {
-    public async Task<GateTerminalStatus> GetStatusAsync(CancellationToken ct)
+    public async Task<GateTerminalStatus> GetStatusAsync(CancellationToken ct = default)
     {
         var user = await userService.GetUserInfoAsync(SystemUserIds.GateTerminal, ct);
         if (user is null)
@@ -75,7 +75,7 @@ internal sealed class GateTerminalAccountSeeder(
             }
         }
 
-        // Names via the canonical profile path so UserStateClassifier yields Active
+        // Names via the canonical profile path so the save promotes it to Active
         // (the membership filter requires it); no email, no teams, no roles.
         var profileSave = await profileEditorService.SaveProfileAsync(
             SystemUserIds.GateTerminal,

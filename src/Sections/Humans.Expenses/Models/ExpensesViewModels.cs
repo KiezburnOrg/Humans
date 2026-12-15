@@ -1,3 +1,4 @@
+using JetBrains.Annotations;
 using System.ComponentModel.DataAnnotations;
 using Humans.Expenses.Contracts;
 using Humans.Finance.Contracts;
@@ -95,18 +96,14 @@ internal sealed class ExpenseDetailViewModel
 
     public bool IsSubmitter { get; init; }
 
-    /// <summary>The submitter's profile IBAN state, not the viewer's. Loaded only for a viewer who may act on it.</summary>
+    /// <summary>The submitter's profile IBAN state, not the viewer's, masked.</summary>
     public bool HasIban { get; init; }
     public string? MaskedIban { get; init; }
     /// <summary>Mirrors what the Iban action accepts, so nobody is offered a button that 403s.</summary>
     public bool CanEditIban => IsSubmitter || CanEdit;
 
-    /// <summary>The legal name shows unmasked, so no wider than the submitter and the finance admins who approve the
-    /// payment.</summary>
-    public bool CanSeePayee => IsSubmitter || CanBindCreditor;
-
-    /// <summary>Submitter and reviewers (category coordinator, finance admin): wider than <see cref="CanSeePayee"/>,
-    /// which also unlocks the IBAN. Set explicitly even though only those hold View.</summary>
+    /// <summary>Submitter and reviewers (category coordinator, finance admin). Set explicitly even though only those
+    /// hold View.</summary>
     public bool CanSeeNames { get; init; }
     public Guid? VisibleSubmitterUserId => CanSeeNames ? Report.SubmitterUserId : null;
     public string? VisibleLegalName => CanSeeNames ? SubmitterLegalName : null;
@@ -114,16 +111,13 @@ internal sealed class ExpenseDetailViewModel
     public string? SubmitterLegalName { get; init; }
 
     /// <summary>Frozen at submit: who Holded pays, whatever later profile edits say. Null on a draft. Not masked.</summary>
-    public string? PayeeName =>
-        CanSeePayee && !string.IsNullOrEmpty(Report.PayeeName) ? Report.PayeeName : null;
+    public string? PayeeName => string.IsNullOrEmpty(Report.PayeeName) ? null : Report.PayeeName;
 
-    /// <summary>The IBAN frozen at submit, masked.</summary>
-    public string? PayeeMaskedIban =>
-        CanSeePayee && !string.IsNullOrEmpty(Report.PayeeIban) ? IbanFormatter.Mask(Report.PayeeIban) : null;
-
-    public string? LastRejectionReason => Report.LastRejectionReason;
+    /// <summary>The IBAN frozen at submit, masked: every viewer may see it; the raw IBAN never reaches this page.</summary>
+    public string? PayeeMaskedIban => string.IsNullOrEmpty(Report.PayeeIban) ? null : IbanFormatter.Mask(Report.PayeeIban);
 
     public ExpenseHoldedTimeline? HoldedTimeline { get; init; }
+    public bool CanRequeueHoldedPush { get; init; }
 
     public bool CanBindCreditor { get; init; }
     public int? BoundAccountNum { get; init; }
@@ -170,6 +164,7 @@ internal sealed class ExpenseLineProofsViewModel
     public decimal ProofTotal => Proofs.Sum(p => p.Amount);
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class AddLineInputModel
 {
     [Required(ErrorMessage = "Validation_Required"), StringLength(500, ErrorMessage = "Validation_MaxLength")]
@@ -196,13 +191,7 @@ internal sealed class EditLineInputModel
     public decimal Amount { get; set; }
 }
 
-internal sealed class CoordinatorRejectInputModel
-{
-    [Required, StringLength(1000, MinimumLength = 1)]
-    public string Reason { get; set; } = "";
-}
-
-internal sealed class DeclineLineInputModel
+internal sealed class ReasonInputModel
 {
     [Required, StringLength(1000, MinimumLength = 1)]
     public string Reason { get; set; } = "";
@@ -218,6 +207,7 @@ internal sealed class ExpenseReviewViewModel
     public required IReadOnlyDictionary<Guid, GrantOption> Grants { get; init; }
     /// <summary>Shows the Creditor column, linking to each report's creditor statement.</summary>
     public bool IsFinanceAdmin { get; init; }
+    public (int Count, decimal Requested)? AllReportTotals { get; init; }
 
     public bool IsRevoked(Guid reportId) =>
         Grants.TryGetValue(reportId, out var grant) && grant.Status == GrantStatus.Revoked;
@@ -227,6 +217,7 @@ internal sealed class ExpenseReviewViewModel
         Reports.GroupBy(r => r.Status).OrderBy(g => g.Key);
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class ApproveInputModel
 {
     /// <summary>Rebooks the report.</summary>
@@ -237,16 +228,11 @@ internal sealed class ApproveInputModel
     public decimal? MaxAmount { get; set; }
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class EndorseInputModel
 {
     [Range(0.01, 1_000_000)]
     public decimal? MaxAmount { get; set; }
-}
-
-internal sealed class FinanceRejectInputModel
-{
-    [Required, StringLength(1000, MinimumLength = 1)]
-    public string Reason { get; set; } = "";
 }
 
 internal sealed class ExpenseIbanViewModel

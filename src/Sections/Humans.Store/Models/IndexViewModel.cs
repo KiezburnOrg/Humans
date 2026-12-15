@@ -6,7 +6,8 @@ namespace Humans.Store.Models;
 
 internal sealed class IndexViewModel
 {
-    public int Year { get; init; }
+    /// <summary>The active event's name, or the year before any event exists.</summary>
+    public string EventLabel { get; init; } = string.Empty;
     public IReadOnlyList<ProductDto> Catalog { get; init; } = [];
     public IReadOnlyList<CounterpartyOrders> Counterparties { get; init; } = [];
     /// <summary>
@@ -61,27 +62,4 @@ internal sealed class OrderViewModel
         .Distinct()
         .ToList();
 
-
-    public static OrderViewModel FromPageData(
-        OrderPageData pageData,
-        bool canDelete,
-        bool canIssueInvoice,
-        bool canRecordPayment,
-        bool canRecordFinancePayment,
-        bool canDeletePayment,
-        IReadOnlyList<ProductDto> catalog,
-        IReadOnlyCollection<Guid> removableLineIds) => new()
-        {
-            CanIssueInvoice = canIssueInvoice,
-            CanRecordPayment = canRecordPayment,
-            CanRecordFinancePayment = canRecordFinancePayment,
-            CanDeletePayment = canDeletePayment,
-            Order = pageData.Order,
-            Catalog = catalog,
-            CanEdit = pageData.CanEdit,
-            RemovableLineIds = removableLineIds,
-            CanPay = pageData.CanPay,
-            IsStripeConfigured = pageData.IsStripeConfigured,
-            CanDelete = canDelete
-        };
 }

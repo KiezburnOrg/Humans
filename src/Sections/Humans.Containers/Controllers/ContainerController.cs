@@ -28,9 +28,9 @@ internal sealed class ContainerController(
         (await authorizationService.AuthorizeAsync(User, target, requirement)).Succeeded;
 
     [HttpGet("")]
-    public async Task<IActionResult> Index(string slug, CancellationToken ct)
+    public async Task<IActionResult> Index(string slug)
     {
-        var camp = await campService.GetCampBySlugAsync(slug, ct);
+        var camp = await campService.GetCampBySlugAsync(slug);
         if (camp is null) return NotFound();
 
         var target = new ContainerAuthorizationTarget(camp.Id);
@@ -39,56 +39,36 @@ internal sealed class ContainerController(
         // Place returns false for leads when phase is closed — drives the "phase closed" view message.
         var canPlace = await AuthorizeAsync(target, ContainerOperationRequirement.Place);
 
-        if (settingsService.GetActiveEventSettings() is not { Year: > 0 } activeEvent) return NotFound();
-        var year = activeEvent.Year;
-        var containers = await containerService.GetByCampAsync(camp.Id, ct);
+        if (settingsService.GetActiveEventSettings() is not { } activeEvent) return NotFound();
+        var containers = await containerService.GetByCampAsync(camp.Id);
         var sortedContainers = containers
             .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var placements = await containerService.GetPlacementsByYearAsync(year, ct);
-        var isPlacementOpen = await cityPlanningService.IsContainerPlacementOpenAsync(year, ct);
+        var placements = await containerService.GetPlacementsForEventAsync(activeEvent.Id);
+        var isPlacementOpen = await cityPlanningService.IsContainerPlacementOpenAsync(activeEvent.Id);
 
-        var vm = BuildIndexViewModel(camp, year, isPlacementOpen, canPlace, sortedContainers, placements);
-        return View(vm);
-    }
-
-    private static ContainerIndexViewModel BuildIndexViewModel(
-        CampInfo camp,
-        int currentYear,
-        bool isPlacementOpen,
-        bool canPlace,
-        IReadOnlyList<ContainerDto> containers,
-        IReadOnlyList<ContainerPlacementDto> placements)
-    {
-        var displayName = camp.Active?.Name ?? camp.Slug;
-        var containerIds = containers.Select(c => c.Id).ToHashSet();
-        var placementsByContainerId = placements
-            .Where(p => containerIds.Contains(p.ContainerId))
-            .ToDictionary(p => p.ContainerId);
-        return new ContainerIndexViewModel
+        var containerIds = sortedContainers.Select(c => c.Id).ToHashSet();
+        var vm = new ContainerIndexViewModel
         {
             CampSlug = camp.Slug,
-            CampName = displayName,
-            CurrentYear = currentYear,
+            CampName = camp.Active?.Name ?? camp.Slug,
+            EventId = activeEvent.Id,
             IsLeadButPhaseClosed = !canPlace && !isPlacementOpen,
-            Containers = containers.ToList(),
-            PlacementsByContainerId = placementsByContainerId,
+            Containers = sortedContainers,
+            PlacementsByContainerId = placements
+                .Where(p => containerIds.Contains(p.ContainerId))
+                .ToDictionary(p => p.ContainerId),
         };
+        return View(vm);
     }
 
     [HttpPost("Create")]
     [ValidateAntiForgeryToken]
     [RequestSizeLimit(55 * 1024 * 1024)] // 5 images × 10 MB plus multipart overhead; service enforces the per-image cap
-    public async Task<IActionResult> Create(string slug, ContainerFormModel model, CancellationToken ct)
+    public async Task<IActionResult> Create(string slug, ContainerFormModel model)
     {
-        var (userError, user) = await RequireCurrentUserAsync(ct);
-        if (userError is not null) return userError;
-
-        var camp = await campService.GetCampBySlugAsync(slug, ct);
+        var camp = await campService.GetCampBySlugAsync(slug);
         if (camp is null) return NotFound();
-
-        var target = new ContainerAuthorizationTarget(camp.Id);
-        if (!await AuthorizeAsync(target, ContainerOperationRequirement.Manage)) return Forbid();
 
         if (!ModelState.IsValid)
         {
@@ -97,7 +77,7 @@ internal sealed class ContainerController(
         }
 
         return await TryRunContainerWriteAsync(
-            () => containerService.CreateAsync(model.ToContainerData(camp.Id), user.Id, ct),
+            () => containerService.CreateAsync(model.ToContainerData(camp.Id)),
             slug,
             localizer["Containers_Added"].Value);
     }
@@ -105,13 +85,10 @@ internal sealed class ContainerController(
     [HttpPost("{id}/Edit")]
     [ValidateAntiForgeryToken]
     [RequestSizeLimit(55 * 1024 * 1024)] // 5 images × 10 MB plus multipart overhead; service enforces the per-image cap
-    public async Task<IActionResult> Edit(string slug, Guid id, ContainerFormModel model, CancellationToken ct)
+    public async Task<IActionResult> Edit(string slug, Guid id, ContainerFormModel model)
     {
-        var (userError, user) = await RequireCurrentUserAsync(ct);
-        if (userError is not null) return userError;
-
-        var (notFound, container) = await GetAuthorizedContainerAsync(id, ContainerOperationRequirement.Manage, ct);
-        if (notFound is not null) return notFound;
+        var container = await containerService.GetByIdAsync(id);
+        if (container is null) return NotFound();
 
         if (!ModelState.IsValid)
         {
@@ -120,37 +97,20 @@ internal sealed class ContainerController(
         }
 
         return await TryRunContainerWriteAsync(
-            () => containerService.UpdateAsync(id, model.ToContainerData(container!.CampId), user.Id, ct),
+            () => containerService.UpdateAsync(id, model.ToContainerData(container.CampId)),
             slug,
             localizer["Containers_Updated"].Value);
     }
 
     [HttpPost("{id}/Delete")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Delete(string slug, Guid id, CancellationToken ct)
+    public async Task<IActionResult> Delete(string slug, Guid id)
     {
-        var (userError, user) = await RequireCurrentUserAsync(ct);
-        if (userError is not null) return userError;
+        if (await containerService.GetByIdAsync(id) is null) return NotFound();
 
-        var (notFound, _) = await GetAuthorizedContainerAsync(id, ContainerOperationRequirement.Manage, ct);
-        if (notFound is not null) return notFound;
-
-        await containerService.DeleteAsync(id, user.Id, ct);
+        await containerService.DeleteAsync(id);
         SetSuccess(localizer["Containers_Deleted"].Value);
         return RedirectToAction(nameof(Index), new { slug });
-    }
-
-    private async Task<(IActionResult? Error, ContainerDto? Container)> GetAuthorizedContainerAsync(
-        Guid id, ContainerOperationRequirement requirement, CancellationToken ct)
-    {
-        var dto = await containerService.GetByIdAsync(id, ct);
-        if (dto is null) return (NotFound(), null);
-
-        if (!await AuthorizeAsync(ContainerAuthorizationTarget.For(dto), requirement))
-        {
-            return (Forbid(), null);
-        }
-        return (null, dto);
     }
 
     private async Task<IActionResult> TryRunContainerWriteAsync(

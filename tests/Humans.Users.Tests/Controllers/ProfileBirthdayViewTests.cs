@@ -23,7 +23,7 @@ public class ProfileBirthdayViewTests
 {
     [HumansTheory]
     [Xunit.MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
-    public async Task BirthdayMonthNames_UseUiLanguageAndKeepNumericValues(string language)
+    public async Task BirthdayMonthNames_UiLanguage_KeepNumericValues(string language)
     {
         using var inputCulture = new CultureScope("en");
         CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
@@ -35,7 +35,7 @@ public class ProfileBirthdayViewTests
     }
 
     [HumansFact]
-    public void BirthdayDisplay_ContainsOnlyLocalizedMonthAndDay()
+    public void BirthdayDisplay_Rendered_ShowsLocalizedMonthDay()
     {
         using var culture = new CultureScope("es");
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en");
@@ -50,7 +50,7 @@ public class ProfileBirthdayViewTests
 
     [HumansTheory]
     [Xunit.MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
-    public async Task LocationCoordinates_UseUiCultureAndKeepEnglishInputValues(string language)
+    public async Task LocationCoordinates_UiCulture_KeepEnglishInputValues(string language)
     {
         using var inputCulture = new CultureScope("en");
         var ui = CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
@@ -66,25 +66,6 @@ public class ProfileBirthdayViewTests
         html.Should().Contain(HtmlEncoder.Default.Encode(coordinates));
         html.Should().Contain("value=\"41.2345\"").And.Contain("value=\"-1.2345\"");
         CultureInfo.CurrentCulture.Name.Should().Be("en");
-    }
-
-    [HumansTheory]
-    [Xunit.MemberData(nameof(SupportedCultures.All), MemberType = typeof(SupportedCultures))]
-    public async Task AudienceProgressWidths_UseCssDecimalPointsInEveryCulture(string language)
-    {
-        using var culture = new CultureScope(language);
-        var html = await RenderAsync("Audience", new AudienceSegmentationViewModel
-        {
-            TotalAccounts = 6,
-            WithProfile = 2,
-            WithTicket = 3,
-            WithBoth = 1,
-            WithNeither = 2,
-        }, "UsersAdmin");
-
-        System.Text.RegularExpressions.Regex.Matches(html, "style=\"width: (?<width>[^\"]+)%\"",
-                System.Text.RegularExpressions.RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(1))
-            .Select(match => match.Groups["width"].Value).Should().Equal("16.7", "33.3", "16.7", "33.3");
     }
 
     private static async Task<string> RenderAsync(string page, object model, string controller = "Profile")

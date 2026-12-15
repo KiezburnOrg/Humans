@@ -5,7 +5,8 @@ Scores live on the run's PR (surface report), never here.
 
 ## 1. What the section does
 
-A camp owns physical shipping containers that persist year over year. A camp lead keeps the
+A camp or department owns each container across events. Map admins manage registration numbers
+and ownership in the full inventory at `/Containers/Admin`. A camp lead keeps the
 camp's list current — name, description, up to five photos — from the camp's own page, any time.
 Each year, while City Planning has the container placement phase open, the lead drags each
 container onto the city map, and can attach notes and a sketch to that year's placement. Map
@@ -82,7 +83,7 @@ failure instead of throwing.
   save — `Data/Repository.cs:70` — then its gallery and legacy files — `Services/Service.cs:139`.
   Placement-image files are not deleted (accepted).
 - Every write is audited under the literal entity types `Container` / `ContainerPlacement`,
-  related to `Camp` / `Container` — `Services/AuditEntityTypes.cs:22`.
+  related to `Camp` / `Container` — `Services/ContainersAuditSubjectTypes.cs:22`.
 - Names never contain `<`, `>` or `$` — `Services/Service.cs:340`.
 
 ## 5. Seams
@@ -101,7 +102,7 @@ failure instead of throwing.
   (`/api/city-planning/containers/*`, `/CityPlanning/BarrioMap/Admin/Containers/*`), and moving
   them is a URL change, out of scope.
 - **Lead CRUD is not phase-gated** — Peter, 2026-08-16: intended; re-evaluate December 2026.
-- **No virtual org camp** — org-level containers belong to an ordinary camp with no leads.
+- **Department ownership** — assign the responsible department directly in inventory.
 - **No `Contracts` project** — the only consumer references this project directly.
 
 ## Load-bearing weirdness

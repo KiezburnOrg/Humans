@@ -1,5 +1,7 @@
 # Finish section split
 
+> **Historical proposal · checked 2026-12-12.** The configuration example and measurements below describe the proposal. [Section activation](../features/global/section-activation.md) now uses `ISection.IsActive`. Treat unresolved packages as candidates for owner review.
+
 Status: proposed implementation plan. Each work package below becomes one or more focused tasks and PRs; this is not an unattended debt-sweep queue. Implementation PR links and completion evidence belong beside the corresponding checkbox.
 
 ## Outcome
@@ -36,7 +38,7 @@ Priority is impact, not a requirement to serialize every PR. Independent package
 
 The single highest-leverage package: every section Users or Auth references is pinned active until this lands.
 
-- [ ] Rework deletion, email reconciliation, suspension and merge participation around existing contributor patterns. Audit `AccountDeletionService`, `UserEmailService`, `NonCompliantMemberSuspension`, `UserParticipationBackfillService`, and `UsersAudienceService` first. Email reconciliation done (item 3.3): `UserEmailService` resolves nothing through `IServiceProvider`; Tickets' delete lock and Google's identity clear are the `IUserEmailLock` / `IUserEmailRemovalListener` fan-outs in `Humans.Base/Users`, and merge checks read Users' own repository. Remaining: deletion, suspension, backfill, audience.
+- [ ] Rework deletion, email reconciliation, suspension and merge participation around existing contributor patterns. Audit `AccountDeletionService`, `UserEmailService`, `NonCompliantMemberSuspension`, and `UserParticipationBackfillService` first. Email reconciliation done (item 3.3): `UserEmailService` resolves nothing through `IServiceProvider`; Tickets' delete lock and Google's identity clear are the `IUserEmailLock` / `IUserEmailRemovalListener` fan-outs in `Humans.Base/Users`, and merge checks read Users' own repository. Audience segmentation moved to the MailingList section (peterdrier/Humans#2879). Remaining: deletion, suspension, backfill.
 - [ ] Profile and admin-detail composition: adopt the `IUserPart` fan-out already designed in nobodies-collective/Humans#1112 and #1044, so the profile page, `AdminHumanDetailViewModelBuilder`, `ISectionAdminTiles` and `ISectionThingsToDo` in Users compose contributed pieces instead of naming Governance, Tickets, Shifts, Campaigns, Camps and Events. Done for Camps (`<vc:my-camps>` is Camps' `IUserPart`; the implementation reference is gone), the ticket-holder admin tile (now Tickets'), and the member-facing consent-check things-to-do (removed: the review gates nothing for the member). Remaining: Governance and Shifts reads on the profile/admin pages, the Shifts and Cantina things-to-do reads.
 - [x] Users' outbound cache flushes are gone: each cache owner evicts on its own writes or reads live.
 - [ ] Auth: `SystemRoleService` reaches Teams, Email and Notifications. Respect the existing Peter-led Auth inversion work and its `DontFix` markers rather than silently absorbing it into this task; record what remains.
@@ -60,7 +62,7 @@ Done when shared event dates/year continue working with Shifts disabled, existin
 
 ### 4. Open crosscut contracts to section-owned contributions
 
-- [ ] Remove the need to edit central domain catalogs for every feature: audit actions, notification sources/mappings, and feature-specific email factory methods. Starting points: `AuditAction`, `IEmailMessageFactory` (email factory methods done at peterdrier/Humans#1651; it keeps `FacilitatedMessage` only; notification sources done: each section declares `NotificationSourceDefinition`s on its own `NotificationSourceContributor`, and `NotificationSource` / `NotificationSourceMapping` are gone). GDPR export section keys are done: `GdprExportSections` is gone, each contributor declares its own constants, and `GdprExportDependencyInjectionTests`/`GdprErasureCoverageTests` derive their rosters by reflection (nobodies-collective/Humans#1116).
+- [x] Remove the need to edit central domain catalogs for every feature: audit actions, notification sources/mappings, and feature-specific email factory methods. Audit actions done: each section declares `AuditActionDefinition`s on its own contributor and the `AuditAction` enum is gone (peterdrier/Humans#2212). Email factory methods done at peterdrier/Humans#1651 (`IEmailMessageFactory` keeps `FacilitatedMessage` only; notification sources done: each section declares `NotificationSourceDefinition`s on its own `NotificationSourceContributor`, and `NotificationSource` / `NotificationSourceMapping` are gone). GDPR export section keys are done: `GdprExportSections` is gone, each contributor declares its own constants, and `GdprExportDependencyInjectionTests`/`GdprErasureCoverageTests` derive their rosters by reflection (nobodies-collective/Humans#1116).
 - [ ] Preserve stored identifiers, historical rendering, export compatibility, and delivery behavior while moving domain meaning to its owner. Separate contracts from service implementations; do not turn `Section` into an email or audit business service.
 
 Done when a section adds its own audited action, notification/email content, and export contribution without editing the crosscut's feature catalog. Existing records remain readable.
@@ -99,7 +101,7 @@ Prerequisite for final disable acceptance: packages 1 to 6 remove the domain dep
 
 ### 8. Finish crosscut and connector ownership
 
-- [ ] Remove domain orchestration from generic crosscuts and provider infrastructure. Audit `HumansMetricsService` (push model, nobodies-collective/Humans#580), Campaigns callbacks in `EmailOutboxProcessor`, `HoldedNightlySync`, and Teams' Google-specific event construction.
+- [ ] Remove domain orchestration from generic crosscuts and provider infrastructure. Audit Campaigns callbacks in `EmailOutboxProcessor`, `HoldedNightlySync`, and Teams' Google-specific event construction.
 - [ ] Put each workflow in its domain owner or a table-free orchestrator, using narrow contracts. Each cache owner evicts its own cache (design-rules.md, *Section caching pattern*). `CachingTeamService.GetTeamDirectoryAsync` resolves `ISystemRoleService` sideways, violating [`decorators-talk-only-to-inner`](../../memory/architecture/decorators-talk-only-to-inner.md) today; it is ledgered in Teams' `Docs/debt.yml` so the sweep reaches it before this package does.
 
 Done when removing an optional integration or campaign domain leaves generic notifications/email and required member operations usable. Preserve delivery/retry and synchronization behavior; no new orchestration layer without a concrete need.

@@ -63,7 +63,7 @@ internal sealed class HoldedClient : IHoldedClient
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v2/ledger-entries");
         req.Content = JsonContent.Create(payload, options: OmitNulls);
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         string? id = null;
         try
         {
@@ -113,7 +113,7 @@ internal sealed class HoldedClient : IHoldedClient
         var payload = new { name, account_num = accountNum };
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v2/expenses-accounts");
         req.Content = JsonContent.Create(payload, options: OmitNulls);
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         try
         {
             var body = await resp.Content.ReadAsStringAsync(ct);
@@ -151,7 +151,8 @@ internal sealed class HoldedClient : IHoldedClient
                 // A manufactured 0 key would survive into ReplaceLedgerWindowAsync and evict the real row.
                 EntryNumber = ReadRequiredInt(Prop(n, "entry_number"), "entry_number"),
                 Line = ReadRequiredInt(Prop(n, "line"), "line"),
-                Date = ParseLedgerDate(Prop(n, "date")?.GetValue<string>() ?? ""),
+                Date = DateFormattingExtensions.HoldedLedgerDatePattern.Parse(Prop(n, "date")?.GetValue<string>() ?? "").Value
+                    .AtStartOfDayInZone(Zone).ToInstant(),
                 AccountNum = ReadRequiredInt(Prop(n, "account"), "account"),
                 Debit = ReadRequiredDecimalV2(Prop(n, "debit"), "debit"),
                 Credit = ReadRequiredDecimalV2(Prop(n, "credit"), "credit"),
@@ -167,7 +168,7 @@ internal sealed class HoldedClient : IHoldedClient
             // Fails the whole page rather than skipping the line: balances are summed from these, so a dropped
             // line reads as a settled entry that never happened.
             throw new HoldedPermanentException(
-                $"Holded ledger-entries {from}..{to} could not be read.", ex);
+                string.Create(CultureInfo.InvariantCulture, $"Holded ledger-entries {from}..{to} could not be read."), ex);
         }
     }
 
@@ -199,10 +200,10 @@ internal sealed class HoldedClient : IHoldedClient
         }
     }
 
-    public async Task<HoldedUsageDto> GetUsageAsync(CancellationToken ct = default)
+    public async Task<long> GetUsageAsync(CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "/api/v2/usage");
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         try
         {
@@ -210,12 +211,9 @@ internal sealed class HoldedClient : IHoldedClient
             // exception so /Holded degrades to "unreachable" instead of a raw 500.
             var node = await JsonNode.ParseAsync(stream, cancellationToken: ct)
                 ?? throw new HoldedTransientException("Holded returned empty body");
-            return new HoldedUsageDto
-            {
-                Period = ReadRequiredString(Prop(node, "period"), "period"),
-                Usage = Prop(node, "usage")?.GetValue<long>()
-                    ?? throw new HoldedPermanentException("Holded usage is missing required field 'usage'."),
-            };
+            _ = ReadRequiredString(Prop(node, "period"), "period");
+            return Prop(node, "usage")?.GetValue<long>()
+                ?? throw new HoldedPermanentException("Holded usage is missing required field 'usage'.");
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException
             or FormatException or OverflowException)
@@ -223,10 +221,6 @@ internal sealed class HoldedClient : IHoldedClient
             throw new HoldedPermanentException("Holded usage could not be read.", ex);
         }
     }
-
-    private Instant ParseLedgerDate(string s) =>
-        DateFormattingExtensions.HoldedLedgerDatePattern.Parse(s).Value
-            .AtStartOfDayInZone(Zone).ToInstant();
 
     public async Task<string> CreateContactAsync(HoldedContactInput input, CancellationToken ct = default)
     {
@@ -251,7 +245,7 @@ internal sealed class HoldedClient : IHoldedClient
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v2/contacts");
         req.Content = JsonContent.Create(payload, options: OmitNulls);
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         try
         {
             var node = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))
@@ -271,7 +265,7 @@ internal sealed class HoldedClient : IHoldedClient
     public async Task<HoldedContactDto> GetContactAsync(string contactId, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v2/contacts/{contactId}");
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         try
         {
@@ -290,12 +284,55 @@ internal sealed class HoldedClient : IHoldedClient
         }
     }
 
+    public async Task UpdateContactIdentityAsync(
+        string contactId, int expectedSupplierAccountNum, string? name, string? iban, CancellationToken ct = default)
+    {
+        // v2's PUT replaces the whole contact, so the body is the contact as Holded holds it now, every field kept
+        // verbatim, with only name and IBAN changed.
+        JsonObject contact;
+        using (var get = new HttpRequestMessage(HttpMethod.Get, $"/api/v2/contacts/{contactId}"))
+        using (var resp = await _transport.SendWithRetryAsync(get, ct))
+        {
+            try
+            {
+                contact = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct)) as JsonObject
+                    ?? throw new HoldedPermanentException($"Holded contact {contactId} came back empty; nothing was written.");
+            }
+            catch (JsonException ex)
+            {
+                throw new HoldedPermanentException($"Holded contact {contactId} could not be read; nothing was written.", ex);
+            }
+        }
+
+        // The account is what a PUT gone wrong destroys, so it must be present and the one the caller expects.
+        int? held;
+        try
+        {
+            held = ReadInt(Prop(Prop(contact, "supplier_record"), "num"));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
+        {
+            throw new HoldedPermanentException($"Holded contact {contactId} has an unreadable supplier_record; nothing was written.", ex);
+        }
+        if (held != expectedSupplierAccountNum)
+            throw new HoldedPermanentException(
+                $"Holded contact {contactId} carries creditor account {held?.ToString(CultureInfo.InvariantCulture) ?? "(none)"}, "
+                + $"not {expectedSupplierAccountNum}; nothing was written.");
+
+        if (name is not null) contact["name"] = name;
+        if (iban is not null) contact["iban"] = iban;
+
+        using var put = new HttpRequestMessage(HttpMethod.Put, $"/api/v2/contacts/{contactId}");
+        put.Content = new StringContent(contact.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
+        using var _ = await _transport.SendWithRetryAsync(put, ct);
+    }
+
     public async Task DeleteContactAsync(string contactId, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Delete, $"/api/v2/contacts/{contactId}");
         try
         {
-            using var resp = await _transport.SendAsync(req, ct);
+            using var resp = await _transport.SendWithRetryAsync(req, ct);
         }
         // The goal state already holds: a retried cleanup finds the contact gone.
         catch (HoldedPermanentException ex) when (ex.StatusCode == 404)
@@ -392,7 +429,7 @@ internal sealed class HoldedClient : IHoldedClient
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v2/purchases");
         req.Content = JsonContent.Create(payload, options: OmitNulls);
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         // A successful create may already be persisted remotely; an unreadable response cannot be retried safely.
         try
         {
@@ -425,7 +462,7 @@ internal sealed class HoldedClient : IHoldedClient
             $"/api/v2/purchases/{documentId}/attachments");
         req.Content = content;
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
     }
 
     public async Task<HoldedPurchaseDocumentDto> GetPurchaseDocumentAsync(
@@ -433,7 +470,7 @@ internal sealed class HoldedClient : IHoldedClient
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v2/purchases/{documentId}");
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         try
         {
@@ -469,7 +506,7 @@ internal sealed class HoldedClient : IHoldedClient
         req.Content = new ByteArrayContent([]);
         try
         {
-            using var resp = await _transport.SendAsync(req, ct);
+            using var resp = await _transport.SendWithRetryAsync(req, ct);
         }
         // Already approved. A retried push re-approves what an earlier attempt approved; without this the retry
         // writes the whole push off.
@@ -484,7 +521,7 @@ internal sealed class HoldedClient : IHoldedClient
     public async Task DeletePurchaseDocumentAsync(string documentId, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Delete, $"/api/v2/purchases/{documentId}");
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
     }
 
     public Task<string> PayPurchaseDocumentAsync(
@@ -518,15 +555,16 @@ internal sealed class HoldedClient : IHoldedClient
         }
     }
 
-    private Instant ParseIsoDate(string s) =>
-        LocalDatePattern.Iso.Parse(s).Value.AtStartOfDayInZone(Zone).ToInstant();
-
-    /// <summary>Offset-less ISO (e.g. "2024-01-15T13:00:00"), read as org-zone local time like every other Holded
-    /// date-time.</summary>
-    private Instant? ParseApprovedAt(string? s) =>
-        string.IsNullOrEmpty(s)
-            ? null
+    /// <summary>ISO with an offset (e.g. "2026-12-08T00:00:00+01:00") is taken as that instant; offset-less ISO
+    /// (e.g. "2024-01-15T13:00:00") is read as org-zone local time. Anything else throws.</summary>
+    private Instant? ParseApprovedAt(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return null;
+        var withOffset = OffsetDateTimePattern.GeneralIso.Parse(s);
+        return withOffset.Success
+            ? withOffset.Value.ToInstant()
             : LocalDateTimePattern.GeneralIso.Parse(s).Value.InZoneLeniently(Zone).ToInstant();
+    }
 
     private HoldedPurchaseDocListItemDto ParsePurchaseDoc(JsonNode? n) => new()
     {
@@ -535,7 +573,8 @@ internal sealed class HoldedClient : IHoldedClient
         ContactId = Prop(n, "contact_id")?.GetValue<string>(),
         ContactName = Prop(n, "contact_name")?.GetValue<string>() ?? "",
         Description = Prop(n, "description")?.GetValue<string>(),
-        Date = ParseIsoDate(Prop(n, "date")?.GetValue<string>() ?? ""),
+        Date = LocalDatePattern.Iso.Parse(Prop(n, "date")?.GetValue<string>() ?? "").Value
+            .AtStartOfDayInZone(Zone).ToInstant(),
         Subtotal = ReadDecimalV2(Prop(n, "subtotal")),
         Tax = ReadDecimalV2(Prop(n, "tax")),
         // Total feeds the budget actuals; an absent field must fail the page, not upsert 0.00.
@@ -569,7 +608,7 @@ internal sealed class HoldedClient : IHoldedClient
             HttpMethod.Post, $"/api/v2/{SalesSegment(kind)}");
         req.Content = JsonContent.Create(BuildSalesDocumentPayload(input), options: OmitNulls);
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         try
         {
             var node = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))
@@ -619,7 +658,7 @@ internal sealed class HoldedClient : IHoldedClient
     {
         using var req = new HttpRequestMessage(
             HttpMethod.Get, $"/api/v2/{SalesSegment(kind)}/{documentId}");
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
         try
         {
@@ -656,7 +695,7 @@ internal sealed class HoldedClient : IHoldedClient
         HoldedSalesDocumentKind kind, string documentId, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v2/{SalesSegment(kind)}/{documentId}/pdf");
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
         if (bytes.AsSpan().StartsWith("%PDF"u8)) return bytes;
         try
@@ -677,7 +716,7 @@ internal sealed class HoldedClient : IHoldedClient
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/v2/{SalesSegment(kind)}/{documentId}/send");
         req.Content = JsonContent.Create(new { emails }, options: OmitNulls);
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
     }
 
     /// <summary>Holded takes only payments above zero on a sales document: money back is a separate payment.</summary>
@@ -710,7 +749,6 @@ internal sealed class HoldedClient : IHoldedClient
                     "its lines read as none", kind, documentId, unreadable);
                 return [];
             }
-            var name = Prop(l, "name") is JsonValue v && v.TryGetValue<string>(out var n) ? n : "";
             lines.Add(new HoldedSalesDocumentLineDto(units.Value, price.Value, taxPercent.Value));
         }
         return lines;
@@ -821,7 +859,7 @@ internal sealed class HoldedClient : IHoldedClient
             // A manufactured line would book against a movement that doesn't exist, so an unreadable
             // id/amount/status fails the page.
             throw new HoldedPermanentException(
-                $"Holded bank-movements {from}..{to} for account {treasuryAccountId} could not be read.",
+                string.Create(CultureInfo.InvariantCulture, $"Holded bank-movements {from}..{to} for account {treasuryAccountId} could not be read."),
                 ex);
         }
     }
@@ -845,7 +883,7 @@ internal sealed class HoldedClient : IHoldedClient
             $"/bank-movements/{Uri.EscapeDataString(movementId)}/reconcile");
         req.Content = JsonContent.Create(payload, options: OmitNulls);
 
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
     }
 
     /// <summary><c>POST /payments</c>: money in (<c>collection</c>) or out (<c>payment</c>) on a contact, outside any
@@ -868,7 +906,7 @@ internal sealed class HoldedClient : IHoldedClient
 
         using var req = new HttpRequestMessage(HttpMethod.Post, "/api/v2/payments");
         req.Content = JsonContent.Create(payload, options: OmitNulls);
-        using var resp = await _transport.SendAsync(req, ct);
+        using var resp = await _transport.SendWithRetryAsync(req, ct);
         try
         {
             var id = Prop(JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct)), "id")?.GetValue<string>();

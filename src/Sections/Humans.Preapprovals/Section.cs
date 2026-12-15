@@ -14,23 +14,25 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Humans.Notifications.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Preapprovals.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Preapprovals;
 
-public sealed class Section : ISection, ISectionAdminNav, ISectionJobs, ISectionPolicies
+public sealed class Section : SectionBase, ISectionAdminNav, ISectionJobs, ISectionPolicies
 {
+    public override string DisplayName => "Pre-Approvals";
+
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Pre-approvals", [
-            new("Programs", "PreapprovalsAdmin", "Index", null, null,
-                "fa-solid fa-stamp", PreapprovalsPolicies.Manage)
+        AdminGroup([
+            AdminLink<PreapprovalsAdminController>("Programs", nameof(PreapprovalsAdminController.Index), "fa-solid fa-stamp", PreapprovalsPolicies.Manage)
         ])
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, PreapprovalsAuditActions>();
         services.AddSingleton<INotificationSourceContributor, PreapprovalsNotificationSources>();
@@ -47,12 +49,14 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionJobs, ISection
             sp.GetRequiredService<ILogger<PreapprovalService>>()));
         services.AddScoped<PreapprovalDeadlineReminders>();
         services.AddScoped<PreapprovalService>();
+        services.AddScoped<INotificationMeterContributor>(sp => sp.GetRequiredService<PreapprovalService>());
         services.AddScoped<IPreapprovalManagement>(sp => sp.GetRequiredService<PreapprovalService>());
         services.AddScoped<IPreapprovalService>(sp => sp.GetRequiredService<PreapprovalService>());
         services.AddScoped<IPreapprovalWrite>(sp => sp.GetRequiredService<PreapprovalService>());
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<PreapprovalService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<PreapprovalService>());
 
+        services.AddScoped<PreapprovalsCaller>();
         services.AddScoped<IAuthorizationHandler, PreapprovalsPolicyHandler>();
         services.AddScoped<IAuthorizationHandler, ProgramAuthorizationHandler>();
 
@@ -77,7 +81,8 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionJobs, ISection
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            PreapprovalRemindersJob.JobId, typeof(PreapprovalRemindersJob), "0 5 * * *");
+            PreapprovalRemindersJob.JobId, typeof(PreapprovalRemindersJob), "5 5 * * *",
+            "Reminds pre-approval holders 14 days and 3 days before their claim deadline.");
     }
 
     void ISectionPolicies.AddPolicies(AuthorizationOptions options)

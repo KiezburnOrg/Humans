@@ -99,6 +99,7 @@
   <data name="Surveys_Admin_Index_SubmitForApproval" xml:space="preserve"><value>Submit for approval</value></data>
   <data name="Surveys_Admin_Index_Send" xml:space="preserve"><value>Send</value></data>
   <data name="Surveys_Admin_Index_Results" xml:space="preserve"><value>Results</value></data>
+  <data name="Surveys_Admin_Index_PublicPill" xml:space="preserve"><value>Public</value></data>
   <data name="Enum_SurveyStatus_Draft" xml:space="preserve"><value>Draft</value></data>
   <data name="Enum_SurveyStatus_Open" xml:space="preserve"><value>Open</value></data>
   <data name="Enum_SurveyStatus_Closed" xml:space="preserve"><value>Closed</value></data>
@@ -130,7 +131,6 @@
   <data name="Surveys_Admin_Builder_Close" xml:space="preserve"><value>Close</value></data>
   <data name="Surveys_Admin_Builder_LockedTitle" xml:space="preserve"><value>This binding Asociado vote is locked.</value></data>
   <data name="Surveys_Admin_Builder_LockedBody" xml:space="preserve"><value>Once it opened, its questions, wording, settings, dates, audience and invitation copy became read-only. You may still preview it, close it, inspect participation, and—after close—mark ranked options unavailable for recounting.</value></data>
-  <data name="Surveys_Admin_Builder_EditingLanguage" xml:space="preserve"><value>Editing language:</value></data>
   <data name="Surveys_Admin_Builder_SurveySectionHeader" xml:space="preserve"><value>Survey</value></data>
   <data name="Surveys_Admin_Builder_Field_Title" xml:space="preserve"><value>Title</value></data>
   <data name="Surveys_Admin_Builder_Field_Intro" xml:space="preserve"><value>Intro</value></data>
@@ -158,8 +158,6 @@
   <data name="Surveys_Admin_Builder_Field_EmailMessage" xml:space="preserve"><value>Email message</value></data>
   <data name="Surveys_Admin_Builder_QuestionsHeader" xml:space="preserve"><value>Questions</value></data>
   <data name="Surveys_Admin_Builder_AddQuestion" xml:space="preserve"><value>+ Add question</value></data>
-  <data name="Surveys_Admin_Builder_SaveTranslateTitle" xml:space="preserve"><value>Saves, then machine-translates fields still missing in other languages from the default language. Existing text is never overwritten — review before opening.</value></data>
-  <data name="Surveys_Admin_Builder_SaveTranslate" xml:space="preserve"><value>Save + translate missing</value></data>
   <data name="Surveys_Admin_Builder_SaveReview" xml:space="preserve"><value>Save and review recipients</value></data>
   <data name="Surveys_Admin_Builder_SaveSurvey" xml:space="preserve"><value>Save survey</value></data>
   <data name="Surveys_Admin_Builder_JS_Columns" xml:space="preserve"><value>Columns</value></data>
@@ -306,35 +304,30 @@
   <data name="Surveys_Admin_Builder_Error_LoggedInSinceRequired" xml:space="preserve">
     <value>A "Logged in since" cutoff date is required for the LoggedInSince audience.</value>
   </data>
-  <data name="Surveys_Admin_Builder_Saved_TranslationsFilled" xml:space="preserve">
-    <value>Survey saved; {0} missing translation(s) pre-filled — review them before opening.</value>
-  </data>
-  <data name="Surveys_Admin_Builder_Saved_NoTranslationsNeeded" xml:space="preserve">
-    <value>Survey saved — no missing translations to fill.</value>
-  </data>
-  <data name="Surveys_Admin_Builder_Saved_TranslationFailed" xml:space="preserve">
-    <value>Survey saved, but translation failed. Please try again.</value>
-  </data>
   <data name="Surveys_Email_SurveyInvitation_Subject" xml:space="preserve"><value>Please complete: {0}</value><comment>{0} = survey title</comment></data>
   <data name="Surveys_Email_SurveyInvitation_Body" xml:space="preserve"><value>&lt;h2&gt;{1}&lt;/h2&gt;
 &lt;p&gt;Hi {0},&lt;/p&gt;
 {3}
 &lt;p&gt;&lt;a href="{2}"&gt;Open the survey&lt;/a&gt;&lt;/p&gt;
-&lt;p&gt;Thank you,&lt;br/&gt;The Nobodies Collective&lt;/p&gt;</value><comment>{0} = user name, {1} = survey title, {2} = answer URL, {3} = encoded invitation message HTML</comment></data>
+{4}
+&lt;p&gt;Thank you,&lt;br/&gt;The Nobodies Collective&lt;/p&gt;</value><comment>{0} = user name, {1} = survey title, {2} = answer URL, {3} = encoded invitation message HTML, {4} = personal-link notice HTML</comment></data>
   <data name="Surveys_Email_SurveyInvitation_DefaultMessage" xml:space="preserve"><value>You're invited to complete the survey &lt;strong&gt;{0}&lt;/strong&gt;. It only takes a few minutes.</value><comment>{0} = HTML-encoded survey title</comment></data>
   <data name="Surveys_Email_SurveyReminder_Subject" xml:space="preserve"><value>Reminder: {0}</value><comment>{0} = survey title</comment></data>
   <data name="Surveys_Email_SurveyReminder_Body" xml:space="preserve"><value>&lt;h2&gt;{1}&lt;/h2&gt;
 &lt;p&gt;Hi {0},&lt;/p&gt;
 &lt;p&gt;Just a reminder that the survey &lt;strong&gt;{1}&lt;/strong&gt; is still waiting for your response.&lt;/p&gt;
 &lt;p&gt;&lt;a href="{2}"&gt;Open the survey&lt;/a&gt;&lt;/p&gt;
-&lt;p&gt;Thank you,&lt;br/&gt;The Nobodies Collective&lt;/p&gt;</value><comment>{0} = user name, {1} = survey title, {2} = answer URL</comment></data>
+{3}
+&lt;p&gt;Thank you,&lt;br/&gt;The Nobodies Collective&lt;/p&gt;</value><comment>{0} = user name, {1} = survey title, {2} = answer URL, {3} = personal-link notice HTML</comment></data>
+  <data name="Surveys_Email_PersonalLink" xml:space="preserve"><value>This link is personal to you — please don't forward it.</value></data>
+  <data name="Surveys_Email_ShareLink" xml:space="preserve"><value>To share this survey with others, send them this link instead: &lt;a href="{0}"&gt;{0}&lt;/a&gt;</value><comment>{0} = shareable survey URL</comment></data>
   <data name="Surveys_Admin_Builder_InvitationRecipients" xml:space="preserve"><value>Everyone this survey is sent to (chosen when you send it)</value></data>
   <data name="Surveys_Created" xml:space="preserve"><value>Survey created.</value></data>
   <data name="Surveys_Saved" xml:space="preserve"><value>Survey saved.</value></data>
   <data name="Surveys_PreviewEmailQueued" xml:space="preserve"><value>Survey preview email queued for {0}.</value></data>
   <data name="Surveys_PreviewNotFound" xml:space="preserve"><value>Survey not found.</value></data>
   <data name="Surveys_PreviewFailed" xml:space="preserve"><value>Could not load the email preview. Please try again.</value></data>
-  <data name="Surveys_SubmitNotAuthor" xml:space="preserve"><value>Only the survey’s author may submit it for approval.</value></data>
+  <data name="Surveys_SubmitNotAuthor" xml:space="preserve"><value>Only the people running the survey may submit it for approval.</value></data>
   <data name="Surveys_SubmitNotDraft" xml:space="preserve"><value>Only a draft survey can be submitted for approval.</value></data>
   <data name="Surveys_SubmitFailed" xml:space="preserve"><value>Could not submit the survey for approval. Please try again.</value></data>
   <data name="Surveys_PreviewNoEmail" xml:space="preserve"><value>Your account has no notification email.</value></data>
@@ -387,7 +380,7 @@
   <data name="Surveys_Validation_ImageFileNameLength" xml:space="preserve"><value>Image filenames must be {0} characters or fewer.</value></data>
   <data name="Surveys_Validation_SlugLength" xml:space="preserve"><value>The public link slug must be no longer than {0} characters.</value></data>
   <data name="Surveys_Validation_SlugReserved" xml:space="preserve"><value>The public link slug “{0}” is reserved.</value></data>
-  <data name="Surveys_Validation_SaveNotAuthor" xml:space="preserve"><value>Only the survey’s author may edit it.</value></data>
+  <data name="Surveys_Validation_SaveNotAuthor" xml:space="preserve"><value>Only the people running the survey may edit it.</value></data>
   <data name="Surveys_Validation_VoteReadOnly" xml:space="preserve"><value>An Asociado vote cannot be edited after it has opened.</value></data>
   <data name="Surveys_Validation_VoteModeFrozen" xml:space="preserve"><value>Asociado vote mode cannot change after the survey has opened.</value></data>
   <data name="Surveys_Validation_SaveFailed" xml:space="preserve"><value>Could not save the survey. Please try again.</value></data>
@@ -417,4 +410,74 @@
   <data name="Surveys_Answer_CommentDefault" xml:space="preserve"><value>Anything to add?</value></data>
   <data name="Surveys_Validation_CommentOptionUnknown" xml:space="preserve"><value>A comment can only be asked for on the question’s own options.</value></data>
   <data name="Surveys_Admin_Results_Comments" xml:space="preserve"><value>Comments</value></data>
+  <data name="Surveys_Answer_Required" xml:space="preserve"><value>(required)</value></data>
+  <data name="Surveys_Todo_Title" xml:space="preserve"><value>Answer a survey</value></data>
+  <data name="Surveys_Todo_Pending" xml:space="preserve"><value>“{0}” is waiting for your answers.</value><comment>{0} = survey title</comment></data>
+  <data name="Surveys_Todo_Action" xml:space="preserve"><value>Answer</value></data>
+  <data name="Surveys_Check_Title" xml:space="preserve"><value>Wording check</value></data>
+  <data name="Surveys_Check_Untitled" xml:space="preserve"><value>Untitled survey</value></data>
+  <data name="Surveys_Check_Notice" xml:space="preserve"><value>This check uses an AI model (Anthropic) to look for bias and for wording people may read differently. It is advice only. Questions should not ask for personal data. The model receives audience counts and categories plus your draft text, including anything you type in the invitation and questions.</value></data>
+  <data name="Surveys_Check_Loading" xml:space="preserve"><value>Checking the wording…</value></data>
+  <data name="Surveys_Check_LoadFailed" xml:space="preserve"><value>The wording check could not be loaded. You can still go ahead.</value></data>
+  <data name="Surveys_Check_BackToEdit" xml:space="preserve"><value>Back to editing</value></data>
+  <data name="Surveys_Check_NoFindings" xml:space="preserve"><value>No problems found in the wording.</value></data>
+  <data name="Surveys_Check_Partial" xml:space="preserve"><value>Advice returned for {0} of {1} questions. Review the unanswered questions yourself. You can still continue.</value></data>
+  <data name="Surveys_Check_NothingReturned" xml:space="preserve"><value>The check said nothing about this question.</value></data>
+  <data name="Surveys_Check_Hears" xml:space="preserve"><value>What a respondent will hear</value></data>
+  <data name="Surveys_Check_OffPurpose" xml:space="preserve"><value>Outside the survey's purpose</value></data>
+  <data name="Surveys_Check_Rewrite" xml:space="preserve"><value>Suggested rewrite</value></data>
+  <data name="Surveys_Check_Accept" xml:space="preserve"><value>Use this rewrite</value></data>
+  <data name="Surveys_Check_Accepted" xml:space="preserve"><value>Rewrite saved. Its other languages were cleared, so translate the survey again.</value></data>
+  <data name="Surveys_Check_RewriteInvalid" xml:space="preserve"><value>The rewrite no longer fits this survey.</value></data>
+  <data name="Surveys_Check_Question" xml:space="preserve"><value>Question {0}</value></data>
+  <data name="Surveys_Check_SurveyTitle" xml:space="preserve"><value>Survey title</value></data>
+  <data name="Surveys_Check_SurveyIntro" xml:space="preserve"><value>Introduction</value></data>
+  <data name="Surveys_Check_Required" xml:space="preserve"><value>Required</value></data>
+  <data name="Surveys_Check_Optional" xml:space="preserve"><value>Optional</value></data>
+  <data name="Surveys_Check_Scale" xml:space="preserve"><value>Scale {0} to {1}</value></data>
+  <data name="Surveys_Check_Failure_OutOfCredit" xml:space="preserve"><value>The wording check could not run: the AI account is out of credit. You can still go ahead.</value></data>
+  <data name="Surveys_Check_Failure_CallFailed" xml:space="preserve"><value>The wording check could not run ({0}). You can still go ahead.</value></data>
+  <data name="Surveys_Check_Failure_Declined" xml:space="preserve"><value>The AI model declined to check this survey. You can still go ahead.</value></data>
+  <data name="Surveys_Check_Failure_CutOff" xml:space="preserve"><value>The wording check was cut off before it finished. You can still go ahead.</value></data>
+  <data name="Surveys_Check_Failure_Unreadable" xml:space="preserve"><value>The wording check returned an answer that could not be read. You can still go ahead.</value></data>
+  <data name="Surveys_Check_Finding_Leading" xml:space="preserve"><value>Leading wording</value></data>
+  <data name="Surveys_Check_Finding_Assumption" xml:space="preserve"><value>Built-in assumption</value></data>
+  <data name="Surveys_Check_Finding_TwoInOne" xml:space="preserve"><value>Two questions in one</value></data>
+  <data name="Surveys_Check_Finding_VagueTerms" xml:space="preserve"><value>Vague or local terms</value></data>
+  <data name="Surveys_Check_Finding_AgreeDisagree" xml:space="preserve"><value>Agree/disagree statement</value></data>
+  <data name="Surveys_Check_Finding_Negatives" xml:space="preserve"><value>Negatives</value></data>
+  <data name="Surveys_Check_Finding_AnswersDoNotFit" xml:space="preserve"><value>Question and answers do not fit</value></data>
+  <data name="Surveys_Check_Finding_ChoiceGaps" xml:space="preserve"><value>Gaps or overlaps in the choices</value></data>
+  <data name="Surveys_Check_Finding_ForcedAnswer" xml:space="preserve"><value>Forced answer</value></data>
+  <data name="Surveys_Check_Finding_LookingGood" xml:space="preserve"><value>Wanting to look good</value></data>
+  <data name="Surveys_Check_Finding_Framing" xml:space="preserve"><value>Framing</value></data>
+  <data name="Surveys_Check_Finding_Recall" xml:space="preserve"><value>Hard to recall</value></data>
+  <data name="Surveys_Validation_BranchOptionMissing" xml:space="preserve"><value>A branching condition names an option its question no longer has. Affected question IDs: {0}.</value></data>
+  <data name="Surveys_Translate_Title" xml:space="preserve"><value>Translate</value></data>
+  <data name="Surveys_Translate_BackToCheck" xml:space="preserve"><value>Back to the check</value></data>
+  <data name="Surveys_Translate_Languages" xml:space="preserve"><value>Languages</value></data>
+  <data name="Surveys_Translate_Missing" xml:space="preserve"><value>missing</value></data>
+  <data name="Surveys_Translate_Fill" xml:space="preserve"><value>Fill blanks by machine translation</value></data>
+  <data name="Surveys_Translate_Filled" xml:space="preserve"><value>{0} translation(s) filled. Review them before the survey goes out.</value></data>
+  <data name="Surveys_Translate_NothingToFill" xml:space="preserve"><value>Every language is already filled.</value></data>
+  <data name="Surveys_Translate_FillFailed" xml:space="preserve"><value>Machine translation failed. Please try again.</value></data>
+  <data name="Surveys_Translate_Saved" xml:space="preserve"><value>Translations saved.</value></data>
+  <data name="Surveys_Translate_Save" xml:space="preserve"><value>Save {0}</value></data>
+  <data name="Surveys_Translate_Question" xml:space="preserve"><value>Question {0}</value></data>
+  <data name="Surveys_Translate_Option" xml:space="preserve"><value>Option</value></data>
+  <data name="Surveys_Translate_NothingYet" xml:space="preserve"><value>Nothing to translate yet. Write the survey first.</value></data>
+  <data name="Surveys_Translate_Footer" xml:space="preserve"><value>Write the survey in {0} and check it before translating. Changing a text in {0} clears its translations, so they never describe words that are gone. A language left blank shows the {0} text.</value></data>
+  <data name="Surveys_Permission_Run_Title" xml:space="preserve"><value>Run the work group's surveys</value></data>
+  <data name="Surveys_Permission_Run_Blurb" xml:space="preserve"><value>Make, edit and submit surveys made for this work group.</value></data>
+  <data name="Surveys_Permission_Results_Title" xml:space="preserve"><value>See the work group's survey results</value></data>
+  <data name="Surveys_Permission_Results_Blurb" xml:space="preserve"><value>Read and export the results of this work group's surveys once they close.</value></data>
+  <data name="Surveys_Validation_MadeForNotMember" xml:space="preserve"><value>Only a member of the work group may make a survey for it.</value></data>
+  <data name="Surveys_Validation_MadeForRemove" xml:space="preserve"><value>Only a Surveys Admin may take a survey out of its work group.</value></data>
+  <data name="Surveys_Admin_Builder_MadeFor" xml:space="preserve"><value>Made for</value></data>
+  <data name="Surveys_Admin_Builder_MadeForNone" xml:space="preserve"><value>No work group</value></data>
+  <data name="Surveys_Admin_Builder_MadeForHelp" xml:space="preserve"><value>The work group owns the survey: its members can edit it and its coordinators see the results.</value></data>
+  <data name="Surveys_Admin_Builder_ShareResults" xml:space="preserve"><value>Share results publicly once complete</value></data>
+  <data name="Surveys_Admin_Builder_ShareResultsHelp" xml:space="preserve"><value>After the survey closes, anyone can see the totals. Written answers and names stay hidden.</value></data>
+  <data name="Surveys_Admin_Index_ColumnMadeFor" xml:space="preserve"><value>Made for</value></data>
+  <data name="Surveys_Admin_Results_SharedNote" xml:space="preserve"><value>Shared results: totals only. Written answers and names are hidden.</value></data>
 </root>

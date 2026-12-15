@@ -136,14 +136,14 @@
   <data name="Expenses_Flash_EndorseFailed" xml:space="preserve"><value>Impossibile approvare il report.</value></data>
   <data name="Expenses_Flash_ReportRejected" xml:space="preserve"><value>Report rifiutato.</value></data>
   <data name="Expenses_Flash_RejectFailed" xml:space="preserve"><value>Impossibile rifiutare il report.</value></data>
-  <data name="Expenses_Flash_InvalidLineData" xml:space="preserve"><value>Dati della riga non validi.</value></data>
+  <data name="Expenses_Flash_InvalidLineData" xml:space="preserve"><value>Controlla la riga: servono una descrizione e un importo da 0.01 a 1000000, con il punto per i decimali, ad esempio 12.50.</value></data>
   <data name="Expenses_Flash_ReceiptAdded" xml:space="preserve"><value>Ricevuta aggiunta.</value></data>
   <data name="Expenses_Flash_InvoiceAdded" xml:space="preserve"><value>Fattura aggiunta. Ora aggiungi le ricevute che la giustificano.</value></data>
   <data name="Expenses_Flash_LineAdded" xml:space="preserve"><value>Riga aggiunta.</value></data>
   <data name="Expenses_Flash_SelectFile" xml:space="preserve"><value>Seleziona un file.</value></data>
   <data name="Expenses_Flash_AttachmentRemoved" xml:space="preserve"><value>Allegato rimosso.</value></data>
   <data name="Expenses_Flash_LoadIbanFailed" xml:space="preserve"><value>Impossibile caricare il modulo IBAN.</value></data>
-  <data name="Expenses_Flash_InvalidMaximum" xml:space="preserve"><value>Importo massimo non valido.</value></data>
+  <data name="Expenses_Flash_InvalidMaximum" xml:space="preserve"><value>Inserisci il massimo come importo da 0.01 a 1000000, con il punto per i decimali, ad esempio 250.00.</value></data>
   <data name="Expenses_Flash_RejectionReasonRequired" xml:space="preserve"><value>È richiesto un motivo del rifiuto.</value></data>
   <data name="Expenses_Flash_LoadReviewQueueFailed" xml:space="preserve"><value>Impossibile caricare la coda di revisione.</value></data>
   <data name="Expenses_Flash_InvalidApprovalInput" xml:space="preserve"><value>Dati di approvazione non validi.</value></data>
@@ -223,7 +223,7 @@
   <data name="Expenses_Save" xml:space="preserve"><value>Salva</value></data>
   <data name="Expenses_ReceiptBehindInvoice" xml:space="preserve"><value>Ricevuta della fattura</value></data>
   <data name="Expenses_Iban_ReportNotFound" xml:space="preserve"><value>Rendiconto non trovato.</value></data>
-  <data name="Expenses_Iban_InvalidFormat" xml:space="preserve"><value>Formato IBAN non valido.</value></data>
+  <data name="Expenses_Iban_InvalidFormat" xml:space="preserve"><value>Impossibile leggere quell'IBAN. Inserisci il codice del paese e poi le cifre, ad esempio ES91 2100 0418 4502 0005 1332.</value></data>
   <data name="Expenses_Iban_RequiredForPendingReport" xml:space="preserve"><value>Questo rendiconto è in attesa di pagamento e richiede un IBAN. Sostituiscilo invece di rimuoverlo.</value></data>
   <data name="Expenses_Iban_SaveFailed" xml:space="preserve"><value>Impossibile salvare l’IBAN.</value></data>
   <data name="Expenses_Iban_Removed" xml:space="preserve"><value>IBAN rimosso.</value></data>
@@ -266,6 +266,7 @@
   <data name="Expenses_Detail_SubmittedApproved" xml:space="preserve"><value>Inviata e approvata</value></data>
   <data name="Expenses_Detail_RegisteredInHolded" xml:space="preserve"><value>Registrata in Holded</value></data>
   <data name="Expenses_Detail_OwedToYou" xml:space="preserve"><value>Ti sono dovuti {0}</value></data>
+  <data name="Expenses_Detail_OwedToMember" xml:space="preserve"><value>Al membro sono dovuti {0}</value></data>
   <data name="Expenses_Detail_OtherAmount" xml:space="preserve"><value>Include {0} per altre voci (anticipi / rettifiche in Holded)</value></data>
   <data name="Expenses_Detail_Paid" xml:space="preserve"><value>Pagati {0} — saldo 0 €</value></data>
   <data name="Expenses_Detail_PaidOn" xml:space="preserve"><value>Pagati {0} il {1} — saldo 0 €</value></data>
@@ -314,4 +315,24 @@
   <data name="Expenses_Permission_Endorse_Title" xml:space="preserve"><value>Approvare le spese</value></data>
   <data name="Expenses_Permission_Endorse_Blurb" xml:space="preserve"><value>Approvare, respingere e rifiutare righe delle note spese sul budget del team.</value></data>
   <data name="Expenses_Validation_SubmitterUnavailable" xml:space="preserve"><value>La persona richiedente non è più disponibile.</value></data>
+  <data name="Expenses_HoldedSync_Title" xml:space="preserve"><value>Sincronizzazione con Holded</value></data>
+  <data name="Expenses_HoldedSync_NotQueued" xml:space="preserve"><value>Non in coda</value></data>
+  <data name="Expenses_HoldedSync_NotQueuedHint" xml:space="preserve"><value>Va in coda quando il rimborso viene approvato.</value></data>
+  <data name="Expenses_HoldedSync_Queued" xml:space="preserve"><value>In coda</value></data>
+  <data name="Expenses_HoldedSync_QueuedHint" xml:space="preserve"><value>In attesa del prossimo invio.</value></data>
+  <data name="Expenses_HoldedSync_Retrying" xml:space="preserve"><value>Nuovo tentativo</value></data>
+  <data name="Expenses_HoldedSync_RetryingHint" xml:space="preserve"><value>Tentativo {0} di {1} non riuscito.</value></data>
+  <data name="Expenses_HoldedSync_NextTry" xml:space="preserve"><value>Prossimo tentativo: {0}.</value></data>
+  <data name="Expenses_HoldedSync_Failed" xml:space="preserve"><value>Non riuscito</value></data>
+  <data name="Expenses_HoldedSync_FailedHint" xml:space="preserve"><value>Abbandonato dopo {0} tentativi.</value></data>
+  <data name="Expenses_HoldedSync_NotInHolded" xml:space="preserve"><value>Questo rimborso non è in Holded.</value></data>
+  <data name="Expenses_HoldedSync_PartlyInHolded" xml:space="preserve"><value>Holded contiene già {0}, ma l'invio non è terminato: potrebbero mancare ricevute o altri documenti.</value></data>
+  <data name="Expenses_HoldedSync_Pushed" xml:space="preserve"><value>Inviato</value></data>
+  <data name="Expenses_HoldedSync_Documents" xml:space="preserve"><value>Documenti: {0}</value></data>
+  <data name="Expenses_HoldedSync_NotConfigured" xml:space="preserve"><value>Non configurato</value></data>
+  <data name="Expenses_HoldedSync_NotConfiguredHint" xml:space="preserve"><value>In coda, ma questo ambiente non ha una chiave API di Holded, quindi non viene inviato nulla.</value></data>
+  <data name="Expenses_HoldedSync_QueuedAt" xml:space="preserve"><value>In coda dal {0}.</value></data>
+  <data name="Expenses_HoldedSync_LastError" xml:space="preserve"><value>Ultimo errore:</value></data>
+  <data name="Expenses_Work_RevokedGrant" xml:space="preserve"><value>Correggi o ritira la nota spese</value></data>
+  <data name="Expenses_Work_Submitter" xml:space="preserve"><value>La tua nota spese</value></data>
 </root>

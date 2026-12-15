@@ -4,13 +4,15 @@
     ViewData["Title"] = Model.CurrentDocumentName;
 }
 
+<h1 class="visually-hidden">@Model.CurrentDocumentName</h1>
+
 <ul class="nav nav-pills justify-content-center mb-4">
     @foreach (var doc in Model.AllDocuments)
     {
         <li class="nav-item">
             <a class="nav-link @(doc.Slug == Model.CurrentSlug ? "active" : "")"
                asp-action="Index" asp-route-slug="@doc.Slug">
-                @doc.DisplayName
+                @Localizer["Consent_LegalDocument_" + doc.RepoFolder]
             </a>
         </li>
     }

@@ -1,4 +1,5 @@
 using System.Text;
+using Humans.Base.Interfaces;
 using Humans.Email.Services;
 using Humans.Integration.Tests.Infrastructure;
 using Humans.Web.Extensions;
@@ -15,9 +16,8 @@ public class DiResolutionSmokeTests(HumansTestDatabase database) : IntegrationTe
     ];
 
     [HumansFact(Timeout = 60000)]
-    public async Task All_application_registrations_resolve_from_a_real_app_scope()
+    public async Task Registrations_AppScope_AllResolve()
     {
-        var ct = TestContext.Current.CancellationToken;
         await using var scope = Factory.Services.CreateAsyncScope();
 
         var failures = new List<string>();
@@ -27,7 +27,7 @@ public class DiResolutionSmokeTests(HumansTestDatabase database) : IntegrationTe
                      .GroupBy(d => d.ServiceType)
                      .OrderBy(g => g.Key.FullName, StringComparer.Ordinal))
         {
-            ct.ThrowIfCancellationRequested();
+            TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
             try
             {
                 if (group.Count() == 1)
@@ -64,14 +64,14 @@ public class DiResolutionSmokeTests(HumansTestDatabase database) : IntegrationTe
 
     /// <summary>
     /// The converse of the test above: every recurring job sections contribute through <c>ISectionJobs</c> can be built
-    /// when Hangfire asks. A scheduled but unregistered job throws on every tick and silently never runs, and that has
+    /// when Cron asks. A scheduled but unregistered job throws on every tick and silently never runs, and that has
     /// shipped before.
     /// </summary>
     [HumansFact(Timeout = 60000)]
-    public async Task Every_scheduled_recurring_job_resolves_from_a_real_app_scope()
+    public async Task RecurringJobs_AppScope_AllResolve()
     {
-        var ct = TestContext.Current.CancellationToken;
-        var contributedJobs = RecurringJobExtensions.ContributedJobs(Factory.Services).ToList();
+        var contributedJobs = SectionDiscoveryExtensions.DiscoverImplementations<ISectionJobs>()
+            .SelectMany(contributor => contributor.Jobs(Factory.Services)).ToList();
 
         Assert.NotEmpty(contributedJobs);
 
@@ -87,7 +87,7 @@ public class DiResolutionSmokeTests(HumansTestDatabase database) : IntegrationTe
 
         foreach (var job in contributedJobs)
         {
-            ct.ThrowIfCancellationRequested();
+            TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
             try
             {
                 scope.ServiceProvider.GetRequiredService(job.JobType);

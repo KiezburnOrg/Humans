@@ -8,11 +8,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Pleo.Data;
 using Humans.Pleo.Models;
 using Humans.Pleo.Services;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
@@ -35,9 +34,7 @@ public sealed class PleoSyncTests
 
     public PleoSyncTests()
     {
-        var options = new DbContextOptionsBuilder<PleoDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<PleoDbContext>();
         using (var ctx = new PleoDbContext(options)) ctx.Database.EnsureCreated(); // applies the category seed
         _repo = new Repository(new TestDbContextFactory<PleoDbContext>(options));
 
@@ -84,27 +81,26 @@ public sealed class PleoSyncTests
     [Xunit.InlineData("GBP", 6580L, "65.80", 2)]
     [Xunit.InlineData("EUR", 0L, "0", 2)]
     [Xunit.InlineData("KWD", -12345L, "-12.345", 3)]
-    public async Task Entry_list_and_detail_preserve_original_currency_units(
+    public async Task EntryViews_ForeignCurrency_KeepOriginalUnits(
         string currency, long minors, decimal expected, int decimals)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("currency-entry", minors: minors, currency: currency)];
-        _client.ListReceiptsAsync("currency-entry", ct).Returns(Array.Empty<PleoReceiptWire>());
+        _client.ListReceiptsAsync("currency-entry").Returns(Array.Empty<PleoReceiptWire>());
         await SyncAsync();
 
-        var page = await _service.GetEntriesPageAsync(new PleoEntriesFilter(null, null, null, false, false), ct);
+        var page = await _service.GetEntriesPageAsync(new PleoEntriesFilter(null, null, null, false, false));
         var row = page.Rows.Should().ContainSingle().Subject;
         row.OriginalAmount.Should().Be(expected);
         row.CurrencyDecimals.Should().Be(decimals);
         row.Currency.Should().Be(currency);
-        var detail = await _service.GetEntryViewAsync("currency-entry", ct);
+        var detail = await _service.GetEntryViewAsync("currency-entry");
         detail.Should().NotBeNull();
         detail.Row.Should().Be(row);
     }
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
-    private Task<PleoSyncOutcome> SyncAsync() => _service.SyncAsync(Xunit.TestContext.Current.CancellationToken);
+    private Task<PleoSyncOutcome> SyncAsync() => _service.SyncAsync();
 
     public enum SyncBoundary { InitialSave, Read, BeforeReplace, AfterReplace, DetachedSave, InitialSaveFailure, UnrelatedCancellation }
 
@@ -116,7 +112,7 @@ public sealed class PleoSyncTests
     [Xunit.InlineData(SyncBoundary.DetachedSave)]
     [Xunit.InlineData(SyncBoundary.InitialSaveFailure)]
     [Xunit.InlineData(SyncBoundary.UnrelatedCancellation)]
-    public async Task Sweep_cancellation_respects_the_mirror_commit_boundary(SyncBoundary boundary)
+    public async Task Sync_Cancelled_KeepsMirrorWhole(SyncBoundary boundary)
     {
         using var shutdown = new CancellationTokenSource();
         var previousSync = Instant.FromUtc(2026, 10, 1, 12, 0);
@@ -196,16 +192,15 @@ public sealed class PleoSyncTests
     }
 
     [HumansFact]
-    public async Task Sweep_deletes_rows_Pleo_no_longer_returns()
+    public async Task Sync_RowGoneFromPleo_IsDeleted()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("a"), Entry("b"), Entry("c")];
         await SyncAsync();
 
         _entries = [Entry("a", minors: 2500), Entry("c")];
         (await SyncAsync()).Should().Be(PleoSyncOutcome.Synced);
 
-        var mirrored = await _repo.GetEntriesAsync(ct);
+        var mirrored = await _repo.GetEntriesAsync();
         mirrored.Select(e => e.Id).Should().BeEquivalentTo(["a", "c"]);
         mirrored.Single(e => string.Equals(e.Id, "a", StringComparison.Ordinal)).AmountEur.Should().Be(-25.00m);
     }
@@ -215,9 +210,8 @@ public sealed class PleoSyncTests
     [Xunit.InlineData("transactionValue", "currency")]
     [Xunit.InlineData("totalBillValue", "minors")]
     [Xunit.InlineData("totalBillValue", "currency")]
-    public async Task Incomplete_money_fails_the_sweep_without_replacing_the_mirror(string moneyField, string missingField)
+    public async Task Sync_IncompleteMoney_Fails(string moneyField, string missingField)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("existing")];
         await SyncAsync();
         var wire = System.Text.Json.Nodes.JsonNode.Parse(Entry("incomplete", bill: 1250).GetRawText())!;
@@ -227,16 +221,16 @@ public sealed class PleoSyncTests
         var action = () => SyncAsync();
         await action.Should().ThrowAsync<PleoPermanentException>().WithMessage($"*{moneyField}*");
 
-        var retained = (await _repo.GetEntriesAsync(ct)).Should().ContainSingle().Which;
+        var retained = (await _repo.GetEntriesAsync()).Should().ContainSingle().Which;
         retained.Id.Should().Be("existing");
         retained.AmountEur.Should().Be(-10m);
-        var state = (await _repo.GetSyncStateAsync(ct))!;
+        var state = (await _repo.GetSyncStateAsync())!;
         state.SyncStatus.Should().Be(Domain.PleoSyncStatus.Error);
         state.LastError.Should().Contain(moneyField);
     }
 
     [HumansFact]
-    public async Task Complete_zero_and_bill_only_amounts_keep_their_existing_meaning()
+    public async Task Sync_ZeroOrBillOnlyAmount_IsKept()
     {
         _entries =
         [
@@ -246,7 +240,7 @@ public sealed class PleoSyncTests
 
         (await SyncAsync()).Should().Be(PleoSyncOutcome.Synced);
 
-        var entries = await _repo.GetEntriesAsync(Xunit.TestContext.Current.CancellationToken);
+        var entries = await _repo.GetEntriesAsync();
         entries.Single(e => string.Equals(e.Id, "zero", StringComparison.Ordinal)).AmountEur.Should().Be(0m);
         entries.Single(e => string.Equals(e.Id, "bill-only", StringComparison.Ordinal)).AmountEur.Should().Be(12.5m);
     }
@@ -254,7 +248,7 @@ public sealed class PleoSyncTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Bounded_entry_notes_preserve_unicode_and_the_original_raw_payload(bool pairFits)
+    public async Task Sync_LongEntryNote_KeepsUnicode(bool pairFits)
     {
         var prefix = new string('n', pairFits ? 1998 : 1999);
         var note = prefix + "😀tail";
@@ -264,7 +258,7 @@ public sealed class PleoSyncTests
 
         await SyncAsync();
 
-        var entry = (await _repo.GetEntriesAsync(Xunit.TestContext.Current.CancellationToken)).Single();
+        var entry = (await _repo.GetEntriesAsync()).Single();
         entry.Note.Should().Be(prefix + (pairFits ? "😀" : ""));
         var encode = () => new System.Text.UTF8Encoding(false, true).GetBytes(entry.Note!);
         encode.Should().NotThrow();
@@ -274,9 +268,8 @@ public sealed class PleoSyncTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Bounded_sync_errors_preserve_unicode_and_the_original_failure(bool pairFits)
+    public async Task Sync_LongError_KeepsUnicode(bool pairFits)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("existing")];
         await SyncAsync();
         var prefix = new string('e', pairFits ? 1998 : 1999);
@@ -287,20 +280,20 @@ public sealed class PleoSyncTests
         var action = () => SyncAsync();
         (await action.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
 
-        var state = (await _repo.GetSyncStateAsync(ct))!;
+        var state = (await _repo.GetSyncStateAsync())!;
         state.SyncStatus.Should().Be(Domain.PleoSyncStatus.Error);
         state.LastError.Should().Be(prefix + (pairFits ? "😀" : ""));
         var encode = () => new System.Text.UTF8Encoding(false, true).GetBytes(state.LastError!);
         encode.Should().NotThrow();
-        (await _repo.GetEntriesAsync(ct)).Should().ContainSingle().Which.Id.Should().Be("existing");
+        (await _repo.GetEntriesAsync()).Should().ContainSingle().Which.Id.Should().Be("existing");
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Outcome_save_failure_preserves_the_sync_failure_and_releases_the_gate(bool requestAborted)
+    public async Task Sync_OutcomeSaveFails_ReleasesGate(bool requestAborted)
     {
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Xunit.TestContext.Current.CancellationToken);
+        using var cancellation = new CancellationTokenSource();
         Exception failure = requestAborted
             ? new OperationCanceledException(cancellation.Token)
             : new PleoTransientException("Pleo unavailable");
@@ -332,27 +325,25 @@ public sealed class PleoSyncTests
         logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Error && ReferenceEquals(entry.Exception, saveFailure));
         await repository.DidNotReceiveWithAnyArgs().ReplaceMirrorAsync(default!, default);
         _client.SearchEntriesAsync(Arg.Any<CancellationToken>()).Returns(_ => _entries);
-        (await service.SyncAsync(Xunit.TestContext.Current.CancellationToken)).Should().Be(PleoSyncOutcome.Synced);
+        (await service.SyncAsync()).Should().Be(PleoSyncOutcome.Synced);
     }
 
     [HumansFact]
-    public async Task Wallet_balance_is_the_last_sweeps_current_balance()
+    public async Task GetWalletBalance_AfterSweep_IsLastBalance()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        (await _service.GetWalletBalanceAsync(ct)).Should().BeNull();
+        (await _service.GetWalletBalanceAsync()).Should().BeNull();
 
         await SyncAsync();
 
-        (await _service.GetWalletBalanceAsync(ct)).Should()
+        (await _service.GetWalletBalanceAsync()).Should()
             .Be(new PleoWalletBalance(10_000m, Instant.FromUtc(2026, 11, 3, 12, 0)));
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Empty_rows_are_skipped_counted_and_visible_in_logs(bool hasEmptyRows)
+    public async Task Sync_EmptyRows_AreSkipped(bool hasEmptyRows)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries =
         [
             Entry("a"),
@@ -368,8 +359,8 @@ public sealed class PleoSyncTests
 
         await SyncAsync();
 
-        (await _repo.GetEntriesAsync(ct)).Select(e => e.Id).Should().Equal("a");
-        var state = await _repo.GetSyncStateAsync(ct);
+        (await _repo.GetEntriesAsync()).Select(e => e.Id).Should().Equal("a");
+        var state = await _repo.GetSyncStateAsync();
         state!.LastCount.Should().Be(1);
         state.SkippedCount.Should().Be(hasEmptyRows ? 6 : 0);
         var completion = _logger.Entries.Should().ContainSingle(entry =>
@@ -379,38 +370,36 @@ public sealed class PleoSyncTests
     }
 
     [HumansFact]
-    public async Task Category_mapping_survives_a_sweep()
+    public async Task Sync_CategoryMapping_Survives()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("a")];
         await SyncAsync();
         var actor = Guid.NewGuid();
-        (await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, actor, ct)).Should().BeNull();
+        (await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, actor)).Should().BeNull();
         await _audit.Received(1).LogAsync(PleoAuditActions.PleoCategoryLinked, "PleoCategory", LaCantinaRow,
             Arg.Is<string>(d => d.Contains(LaCantinaCategory, StringComparison.Ordinal)), actor);
 
         _entries = [Entry("a"), Entry("b")];
         await SyncAsync();
 
-        var categories = await _repo.GetCategoriesAsync(ct);
+        var categories = await _repo.GetCategoriesAsync();
         categories.Should().HaveCount(13);
         categories.Single(c => c.Id == LaCantinaRow).PleoCategoryId.Should().Be(LaCantinaCategory);
-        var settled = await _service.GetSettledEntriesAsync(new LocalDate(2026, 7, 1), new LocalDate(2026, 7, 1), ct);
+        var settled = await _service.GetSettledEntriesAsync(new LocalDate(2026, 7, 1), new LocalDate(2026, 7, 1));
         settled.Select(e => e.HoldedCode).Should().Equal("62900114", "62900114");
         settled.Should().OnlyContain(e => e.HasReceipt);
     }
 
     [HumansFact]
-    public async Task Sweep_links_and_adds_categories_from_Pleos_mapping_but_leaves_a_hand_link()
+    public async Task Sync_PleoMapping_LinksCategories()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var powerRow = Guid.Parse("ec1e51be-d96b-453f-8318-c79371282045");
         _client.SearchAccountsAsync(Arg.Any<CancellationToken>()).Returns(
         [
             new PleoAccountWire("acc-1", "62900114", "Departments / La Cantina", "h1", false),
             new PleoAccountWire("acc-2", "62900199", "Departments / Other", "h2", false),
         ]);
-        (await _service.LinkCategoryAsync("hand-id", powerRow, Guid.NewGuid(), ct)).Should().BeNull();
+        (await _service.LinkCategoryAsync("hand-id", powerRow, Guid.NewGuid())).Should().BeNull();
         _client.SearchCategoriesAsync(Arg.Any<CancellationToken>()).Returns(
         [
             new PleoCategoryWire(LaCantinaCategory, "Dept - La Cantina", "acc-1", false),
@@ -423,7 +412,7 @@ public sealed class PleoSyncTests
         await SyncAsync();
         await SyncAsync(); // a second sweep changes nothing
 
-        var categories = await _repo.GetCategoriesAsync(ct);
+        var categories = await _repo.GetCategoriesAsync();
         categories.Should().HaveCount(14);
         categories.Single(c => c.Id == LaCantinaRow).PleoCategoryId.Should().Be(LaCantinaCategory);
         categories.Single(c => string.Equals(c.PleoCategoryId, "new-id", StringComparison.Ordinal))
@@ -437,9 +426,8 @@ public sealed class PleoSyncTests
     }
 
     [HumansFact]
-    public async Task A_sweep_linked_category_follows_a_changed_account_in_Pleo()
+    public async Task Sync_AccountChangedInPleo_RelinksCategory()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _client.SearchAccountsAsync(Arg.Any<CancellationToken>()).Returns(
         [
             new PleoAccountWire("acc-1", "62900114", "Departments / La Cantina", "h1", false),
@@ -453,26 +441,25 @@ public sealed class PleoSyncTests
             [new PleoCategoryWire(LaCantinaCategory, "Dept - La Cantina", "acc-2", false)]);
         await SyncAsync();
 
-        (await _repo.GetCategoriesAsync(ct)).Single(c => c.Id == LaCantinaRow).HoldedCode.Should().Be("62900199");
+        (await _repo.GetCategoriesAsync()).Single(c => c.Id == LaCantinaRow).HoldedCode.Should().Be("62900199");
         await _audit.Received(1).LogAsync(PleoAuditActions.PleoCategoryRemapped, "PleoCategory", LaCantinaRow,
             Arg.Any<string>(), "PleoSyncJob");
     }
 
     [HumansFact]
-    public async Task A_hand_unlink_survives_a_sweep_that_reads_Pleos_mapping()
+    public async Task Sync_HandUnlink_Survives()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _client.SearchAccountsAsync(Arg.Any<CancellationToken>()).Returns(
             [new PleoAccountWire("acc-1", "62900114", "Departments / La Cantina", "h1", false)]);
         _client.SearchCategoriesAsync(Arg.Any<CancellationToken>()).Returns(
             [new PleoCategoryWire(LaCantinaCategory, "Dept - La Cantina", "acc-1", false)]);
         await SyncAsync();
         var actor = Guid.NewGuid();
-        (await _service.UnlinkCategoryAsync(LaCantinaRow, actor, ct)).Should().BeNull();
+        (await _service.UnlinkCategoryAsync(LaCantinaRow, actor)).Should().BeNull();
 
         await SyncAsync();
 
-        var categories = await _repo.GetCategoriesAsync(ct);
+        var categories = await _repo.GetCategoriesAsync();
         categories.Should().HaveCount(13);
         categories.Single(c => c.Id == LaCantinaRow).Should().BeEquivalentTo(
             new { PleoCategoryId = (string?)null, SetByUserId = (Guid?)actor });
@@ -481,19 +468,18 @@ public sealed class PleoSyncTests
     }
 
     [HumansFact]
-    public async Task A_failed_fetch_leaves_the_mirror_and_records_the_error()
+    public async Task Sync_FetchFails_LeavesMirror()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("a")];
         await SyncAsync();
         _client.GetBalanceAsync(Arg.Any<CancellationToken>()).Returns<PleoBalanceWire>(
-            _ => throw new PleoPermanentException("Pleo balance: 403 Forbidden", 403));
+            _ => throw new PleoPermanentException("Pleo balance: 403 Forbidden"));
         _entries = [];
 
-        await _service.Invoking(s => s.SyncAsync(ct)).Should().ThrowAsync<PleoPermanentException>();
+        await _service.Invoking(s => s.SyncAsync()).Should().ThrowAsync<PleoPermanentException>();
 
-        (await _repo.GetEntriesAsync(ct)).Should().ContainSingle();
-        var state = await _repo.GetSyncStateAsync(ct);
+        (await _repo.GetEntriesAsync()).Should().ContainSingle();
+        var state = await _repo.GetSyncStateAsync();
         state!.SyncStatus.Should().Be(Domain.PleoSyncStatus.Error);
         state.LastError.Should().Contain("403");
     }
@@ -501,22 +487,21 @@ public sealed class PleoSyncTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task A_failed_category_fetch_still_mirrors_entries_and_reports_the_error(bool unexpected)
+    public async Task Sync_CategoryFetchFails_StillMirrorsEntries(bool unexpected)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        var before = await _repo.GetCategoriesAsync(ct);
+        var before = await _repo.GetCategoriesAsync();
         Exception failure = unexpected
             ? new InvalidOperationException("Unexpected category failure")
-            : new PleoPermanentException("Pleo bookkeeping-categories:search: 403 Forbidden", 403);
+            : new PleoPermanentException("Pleo bookkeeping-categories:search: 403 Forbidden");
         _client.SearchCategoriesAsync(Arg.Any<CancellationToken>()).Returns<IReadOnlyList<PleoCategoryWire>>(
             _ => throw failure);
         _entries = [Entry("a")];
 
         (await SyncAsync()).Should().Be(PleoSyncOutcome.SyncedWithoutCategories);
 
-        (await _repo.GetEntriesAsync(ct)).Should().ContainSingle();
-        (await _repo.GetCategoriesAsync(ct)).Should().BeEquivalentTo(before);
-        var state = await _repo.GetSyncStateAsync(ct);
+        (await _repo.GetEntriesAsync()).Should().ContainSingle();
+        (await _repo.GetCategoriesAsync()).Should().BeEquivalentTo(before);
+        var state = await _repo.GetSyncStateAsync();
         state!.SyncStatus.Should().Be(Domain.PleoSyncStatus.Idle);
         state.LastError.Should().Contain(failure.Message);
         var entry = _logger.Entries.Should().ContainSingle(log =>
@@ -531,23 +516,22 @@ public sealed class PleoSyncTests
     [Xunit.InlineData(false, true)]
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(true, true)]
-    public async Task Receipt_failures_keep_the_fallback_and_warn_without_stacks(bool download, bool transient)
+    public async Task Receipts_FetchFails_KeepFallback(bool download, bool transient)
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries = [Entry("a")];
         await SyncAsync();
         _logger.Entries.Clear();
         PleoApiException failure = transient
             ? new PleoTransientException("Pleo receipt unavailable")
-            : new PleoPermanentException("Pleo receipt forbidden", 403);
-        _client.ListReceiptsAsync("a", ct).Returns<IReadOnlyList<PleoReceiptWire>>(_ => throw failure);
-        _client.GetReceiptFileAsync("a", "r1", ct).Returns<PleoReceiptFile>(_ => throw failure);
+            : new PleoPermanentException("Pleo receipt forbidden");
+        _client.ListReceiptsAsync("a").Returns<IReadOnlyList<PleoReceiptWire>>(_ => throw failure);
+        _client.GetReceiptFileAsync("a", "r1").Returns<PleoReceiptFile>(_ => throw failure);
 
         if (download)
-            (await _service.GetReceiptFileAsync("a", "r1", ct)).Should().BeNull();
+            (await _service.GetReceiptFileAsync("a", "r1")).Should().BeNull();
         else
         {
-            var detail = await _service.GetEntryViewAsync("a", ct);
+            var detail = await _service.GetEntryViewAsync("a");
             detail!.Receipts.Should().BeEmpty();
             detail.ReceiptError.Should().Contain(failure.Message);
         }
@@ -558,9 +542,8 @@ public sealed class PleoSyncTests
     }
 
     [HumansFact]
-    public async Task Summary_reconciles_loads_spend_and_refunds_against_Pleos_balance()
+    public async Task GetSummary_Entries_ReconcileWithBalance()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         _entries =
         [
             Entry("load", "WALLET", "LOAD", 1_100_000, bill: 1_100_000, category: null),
@@ -572,7 +555,7 @@ public sealed class PleoSyncTests
         ];
         await SyncAsync();
 
-        var summary = await _service.GetSummaryAsync(ct);
+        var summary = await _service.GetSummaryAsync();
         var r = summary.Reconciliation;
 
         // 11,000 − 1,200 + 200 − 72 = 9,928 against Pleo's 10,000.
@@ -587,67 +570,64 @@ public sealed class PleoSyncTests
         summary.Unmapped.Spend.Should().Be(1_072.00m);
         // Every test card entry carries a receipt; the Pleo invoice here does not.
         summary.MissingReceipt.Count.Should().Be(1);
-        (await _service.GetEntriesPageAsync(new PleoEntriesFilter(null, null, null, false, Unmapped: true), ct))
+        (await _service.GetEntriesPageAsync(new PleoEntriesFilter(null, null, null, false, Unmapped: true)))
             .Rows.Count.Should().Be(summary.Unmapped.Count);
-        (await _service.GetEntriesPageAsync(new PleoEntriesFilter(null, null, null, NoReceipt: true, false), ct))
+        (await _service.GetEntriesPageAsync(new PleoEntriesFilter(null, null, null, NoReceipt: true, false)))
             .Rows.Count.Should().Be(summary.MissingReceipt.Count);
         summary.ByAccount.Should().BeEmpty();
         summary.UnlinkedCategoryCount.Should().Be(1);
 
-        await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, Guid.NewGuid(), ct);
-        summary = await _service.GetSummaryAsync(ct);
+        await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, Guid.NewGuid());
+        summary = await _service.GetSummaryAsync();
         summary.ByAccount.Single().Spend.Should().Be(1_000.00m);
         summary.Unmapped.Spend.Should().Be(72.00m);
         summary.UnlinkedCategoryCount.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task Linking_missing_category_id_returns_refusal_without_changing_the_mapping()
+    public async Task LinkCategory_MissingId_IsRefused()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var http = new DefaultHttpContext
         {
             User = new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"))
         };
         var controller = new PleoController(
-            Substitute.For<IUserService>(), _service, NullLogger<PleoController>.Instance)
+            Substitute.For<IUserService>(), _service)
         {
             ControllerContext = new ControllerContext { HttpContext = http },
             TempData = new TempDataDictionary(http, Substitute.For<ITempDataProvider>())
         };
 
-        var result = await controller.Link(null!, LaCantinaRow, ct);
+        var result = await controller.Link(null, LaCantinaRow);
 
         result.Should().BeOfType<RedirectToActionResult>().Which.ActionName.Should().Be(nameof(PleoController.Categories));
         controller.TempData[TempDataKeys.ErrorMessage].Should().Be("That is not a Pleo category id.");
         controller.TempData.ContainsKey(TempDataKeys.SuccessMessage).Should().BeFalse();
-        (await _repo.GetCategoriesAsync(ct)).Single(c => c.Id == LaCantinaRow).PleoCategoryId.Should().BeNull();
+        (await _repo.GetCategoriesAsync()).Single(c => c.Id == LaCantinaRow).PleoCategoryId.Should().BeNull();
         _audit.ReceivedCalls().Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Linking_refuses_an_id_already_linked_elsewhere()
+    public async Task LinkCategory_IdLinkedElsewhere_IsRefused()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
-        await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, Guid.NewGuid(), ct);
+        await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, Guid.NewGuid());
         var power = Guid.Parse("ec1e51be-d96b-453f-8318-c79371282045");
 
-        (await _service.LinkCategoryAsync(LaCantinaCategory, power, Guid.NewGuid(), ct))
+        (await _service.LinkCategoryAsync(LaCantinaCategory, power, Guid.NewGuid()))
             .Should().Contain("already linked");
     }
 
     [HumansFact]
-    public async Task Unlink_and_add_are_audited_and_add_refuses_a_duplicate_name()
+    public async Task AddCategory_DuplicateName_IsRefused()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await SyncAsync();
         var actor = Guid.NewGuid();
-        await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, actor, ct);
+        await _service.LinkCategoryAsync(LaCantinaCategory, LaCantinaRow, actor);
 
-        (await _service.UnlinkCategoryAsync(LaCantinaRow, actor, ct)).Should().BeNull();
-        (await _service.AddCategoryAsync("Dept - Kitchen", "62900114", actor, ct)).Should().BeNull();
-        (await _service.AddCategoryAsync("dept - kitchen", "62900114", actor, ct)).Should().Contain("already a category");
+        (await _service.UnlinkCategoryAsync(LaCantinaRow, actor)).Should().BeNull();
+        (await _service.AddCategoryAsync("Dept - Kitchen", "62900114", actor)).Should().BeNull();
+        (await _service.AddCategoryAsync("dept - kitchen", "62900114", actor)).Should().Contain("already a category");
 
         await _audit.Received(1).LogAsync(PleoAuditActions.PleoCategoryUnlinked, "PleoCategory", LaCantinaRow,
             Arg.Any<string>(), actor);
@@ -656,7 +636,7 @@ public sealed class PleoSyncTests
     }
 
     [HumansFact]
-    public async Task A_second_sweep_while_one_runs_is_skipped()
+    public async Task Sync_AlreadyRunning_IsSkipped()
     {
         using var started = new SemaphoreSlim(0);
         using var release = new SemaphoreSlim(0);
@@ -668,14 +648,14 @@ public sealed class PleoSyncTests
         });
 
         var first = SyncAsync();
-        await started.WaitAsync(Xunit.TestContext.Current.CancellationToken);
+        await started.WaitAsync();
         (await SyncAsync()).Should().Be(PleoSyncOutcome.Busy);
         release.Release();
         (await first).Should().Be(PleoSyncOutcome.Synced);
     }
 
     [HumansFact]
-    public async Task Without_a_key_the_sweep_does_nothing()
+    public async Task Sync_NoKey_DoesNothing()
     {
         _client.IsConfigured.Returns(false);
 

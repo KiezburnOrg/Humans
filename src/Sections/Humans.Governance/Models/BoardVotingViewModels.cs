@@ -1,13 +1,15 @@
+using Humans.Governance.Services.Dtos;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Humans.Governance.Contracts;
 using Humans.Governance.Domain;
+using NodaTime;
 
 namespace Humans.Governance.Models;
 
 internal sealed class BoardVotingDashboardViewModel
 {
     public List<BoardVotingApplicationViewModel> Applications { get; set; } = [];
-    public List<BoardVoteMemberViewModel> BoardMembers { get; set; } = [];
+    public List<Guid> BoardMembers { get; set; } = [];
 }
 
 internal sealed class BoardVotingApplicationViewModel
@@ -15,19 +17,8 @@ internal sealed class BoardVotingApplicationViewModel
     public Guid ApplicationId { get; set; }
     public Guid UserId { get; set; }
     public MembershipTier MembershipTier { get; set; }
-    public DateTime SubmittedAt { get; set; }
-    public Dictionary<Guid, BoardVoteCellViewModel> VotesByBoardMember { get; set; } = new();
-}
-
-internal sealed class BoardVoteCellViewModel
-{
-    public VoteChoice? Vote { get; set; }
-    public string? Note { get; set; }
-}
-
-internal sealed class BoardVoteMemberViewModel
-{
-    public Guid UserId { get; set; }
+    public Instant SubmittedAt { get; set; }
+    public Dictionary<Guid, BoardVoteRow> VotesByBoardMember { get; set; } = new();
 }
 
 internal sealed class BoardVotingDetailViewModel
@@ -41,19 +32,11 @@ internal sealed class BoardVotingDetailViewModel
     public string? AdditionalInfo { get; set; }
     public string? SignificantContribution { get; set; }
     public string? RoleUnderstanding { get; set; }
-    public DateTime SubmittedAt { get; set; }
-    public List<BoardVoteDetailItemViewModel> Votes { get; set; } = [];
+    public Instant SubmittedAt { get; set; }
+    public List<BoardVoteRow> Votes { get; set; } = [];
     public VoteChoice? CurrentUserVote { get; set; }
     public string? CurrentUserNote { get; set; }
     public bool CanFinalize { get; set; }
-}
-
-internal sealed class BoardVoteDetailItemViewModel
-{
-    public Guid BoardMemberUserId { get; set; }
-    public VoteChoice Vote { get; set; }
-    public string? Note { get; set; }
-    public DateTime VotedAt { get; set; }
 }
 
 internal sealed class BoardVotingFinalizeModel

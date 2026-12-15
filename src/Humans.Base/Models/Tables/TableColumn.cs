@@ -24,9 +24,10 @@ public sealed class TableColumnOptions
     internal string? CellCssValue { get; private set; }
     internal string? HeaderCssValue { get; private set; }
     internal bool CodeValue { get; private set; }
+    internal PhonePriority? PhoneValue { get; private set; }
 
     /// <summary>
-    /// Server mode: make this column sortable under the given sortBy key.
+    /// Identifies this column for an initial client sort, or makes it server-sortable under the given sortBy key.
     /// <paramref name="descendingFirst"/> makes the first click sort descending —
     /// the convention for date/amount/count columns (newest/largest first).
     /// </summary>
@@ -49,6 +50,12 @@ public sealed class TableColumnOptions
 
     /// <summary>Wraps the formatted text in <c>code</c> (ids, slugs, keys).</summary>
     public TableColumnOptions Code() { CodeValue = true; return this; }
+
+    /// <summary>
+    /// Where this cell goes on a phone. Any column declaring one makes the table render as one card per
+    /// row under 768px; a table with none stays a table everywhere.
+    /// </summary>
+    public TableColumnOptions Phone(PhonePriority priority) { PhoneValue = priority; return this; }
 
     /// <summary>Contains-match filter. Server mode requires paramName + current value.</summary>
     public TableColumnOptions TextFilter(string? paramName = null, string? value = null)
@@ -118,6 +125,7 @@ public sealed class TableColumn<TRow>(
         ? string.IsNullOrEmpty(options.CellCssValue) ? "text-nowrap" : $"{options.CellCssValue} text-nowrap"
         : options.CellCssValue;
     public string? HeaderCssClass => options.HeaderCssValue;
+    public PhonePriority? Phone => options.PhoneValue;
 
     public string SortType => Format is CellFormat.Date or CellFormat.DateTime
         or CellFormat.Currency or CellFormat.Number ? "number" : "auto";
@@ -172,7 +180,6 @@ public sealed class TableColumn<TRow>(
         {
             LocalDate date => date.AtMidnight().InUtc().ToInstant().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
             Instant instant => instant.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture),
-            DateTime dateTime => dateTime.Ticks.ToString(CultureInfo.InvariantCulture),
             string text => text,
             Enum enumValue => enumValue.ToString(),
             IConvertible => ToDecimal(raw).ToString(CultureInfo.InvariantCulture),
@@ -197,5 +204,5 @@ file static class CellContent
     internal static readonly IHtmlContent Null =
         new HtmlString("""<span class="text-muted">—</span>""");
     internal static readonly IHtmlContent Check =
-        new HtmlString("""<i class="fa-solid fa-check text-success" aria-label="yes"></i>""");
+        new HtmlString("""<i class="fa-solid fa-check text-success" role="img" aria-label="yes"></i>""");
 }

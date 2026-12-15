@@ -7,8 +7,7 @@ public sealed class TableOwnershipRuleTests
 {
     // A minimal UsersDbContext with three DbSets — Events and AuditLogEntries
     // declared directly, Users inherited from a base context (mirrors the real
-    // IdentityDbContext-derived Users DbSet). Plus the IRepository marker and a
-    // GrandfatheredAttribute whose 5th ctor arg is the optional scope.
+    // IdentityDbContext-derived Users DbSet), plus the IRepository marker.
     private const string Stubs = """
         namespace Microsoft.EntityFrameworkCore
         {
@@ -27,15 +26,6 @@ public sealed class TableOwnershipRuleTests
         namespace Humans.Base.Interfaces.Repositories
         {
             public interface IRepository { }
-        }
-
-        namespace Humans.Base.Attributes
-        {
-            [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-            public sealed class GrandfatheredAttribute : System.Attribute
-            {
-                public GrandfatheredAttribute(string ruleId, string justification, string since, string issueRef, string? scope = null) { }
-            }
         }
 
         namespace Humans.Domain.Entities
@@ -84,7 +74,7 @@ public sealed class TableOwnershipRuleTests
         AnalyzerTestHarness.RunAsync(new SectionRulesAnalyzer(), "Humans.Infrastructure", source);
 
     [HumansFact]
-    public async Task Fires_at_each_site_when_two_repositories_reference_the_same_dbset()
+    public async Task Analyze_TwoRepositoriesOneDbSet_FiresAtEachSite()
     {
         var source = Stubs + """
 
@@ -115,7 +105,7 @@ public sealed class TableOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Fires_when_two_repositories_share_a_dbset_on_a_relocated_context()
+    public async Task Analyze_SharedDbSetRelocatedContext_Fires()
     {
         // ctx.Set<T>() only resolves to a table when the owning context was
         // discovered, so this also proves discovery is not namespace-pinned.
@@ -147,7 +137,7 @@ public sealed class TableOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_when_only_one_repository_references_a_dbset()
+    public async Task Analyze_OneRepositoryPerDbSet_IsSilent()
     {
         var source = Stubs + """
 
@@ -169,7 +159,7 @@ public sealed class TableOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Counts_reads_not_just_writes()
+    public async Task Analyze_Reads_AreCounted()
     {
         // EventRepository writes Events; AuditLogRepository only reads it.
         var source = Stubs + """
@@ -199,105 +189,7 @@ public sealed class TableOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Grandfathered_scope_downgrades_both_participants_to_warning()
-    {
-        var source = Stubs + """
-
-            namespace Humans.Infrastructure.Repositories.Events
-            {
-                [Humans.Base.Attributes.Grandfathered("HUM0025", "j", "2026-05-25", "i", scope: "Events")]
-                public sealed class EventRepository : Humans.Base.Interfaces.Repositories.IRepository
-                {
-                    public void Save(Humans.Infrastructure.Data.UsersDbContext ctx) =>
-                        ctx.Events.Add(new Humans.Domain.Entities.Event());
-                }
-            }
-
-            namespace Humans.Infrastructure.Repositories.AuditLog
-            {
-                [Humans.Base.Attributes.Grandfathered("HUM0025", "j", "2026-05-25", "i", scope: "Events")]
-                public sealed class AuditLogRepository : Humans.Base.Interfaces.Repositories.IRepository
-                {
-                    public void Touch(Humans.Infrastructure.Data.UsersDbContext ctx) =>
-                        ctx.Events.Add(new Humans.Domain.Entities.Event());
-                }
-            }
-            """;
-
-        var diagnostics = (await RunAsync(source)).Where(IsHum0025).ToList();
-
-        diagnostics.Should().HaveCount(2);
-        diagnostics.Should().OnlyContain(d => d.Severity == DiagnosticSeverity.Warning);
-    }
-
-    [HumansFact]
-    public async Task New_sharer_of_a_grandfathered_table_still_errors()
-    {
-        // EventRepository is grandfathered for Events; AuditLogRepository is the
-        // new sharer and is NOT — its site must still be an Error.
-        var source = Stubs + """
-
-            namespace Humans.Infrastructure.Repositories.Events
-            {
-                [Humans.Base.Attributes.Grandfathered("HUM0025", "j", "2026-05-25", "i", scope: "Events")]
-                public sealed class EventRepository : Humans.Base.Interfaces.Repositories.IRepository
-                {
-                    public void Save(Humans.Infrastructure.Data.UsersDbContext ctx) =>
-                        ctx.Events.Add(new Humans.Domain.Entities.Event());
-                }
-            }
-
-            namespace Humans.Infrastructure.Repositories.AuditLog
-            {
-                public sealed class AuditLogRepository : Humans.Base.Interfaces.Repositories.IRepository
-                {
-                    public void Touch(Humans.Infrastructure.Data.UsersDbContext ctx) =>
-                        ctx.Events.Add(new Humans.Domain.Entities.Event());
-                }
-            }
-            """;
-
-        var diagnostics = (await RunAsync(source)).Where(IsHum0025).ToList();
-
-        diagnostics.Should().Contain(d => d.Severity == DiagnosticSeverity.Warning);
-        diagnostics.Should().Contain(d => d.Severity == DiagnosticSeverity.Error);
-    }
-
-    [HumansFact]
-    public async Task Grandfather_for_a_different_scope_does_not_downgrade()
-    {
-        // The grandfather names AuditLogEntries, but the violation is on Events —
-        // scope mismatch, so the diagnostic stays an Error.
-        var source = Stubs + """
-
-            namespace Humans.Infrastructure.Repositories.Events
-            {
-                public sealed class EventRepository : Humans.Base.Interfaces.Repositories.IRepository
-                {
-                    public void Save(Humans.Infrastructure.Data.UsersDbContext ctx) =>
-                        ctx.Events.Add(new Humans.Domain.Entities.Event());
-                }
-            }
-
-            namespace Humans.Infrastructure.Repositories.AuditLog
-            {
-                [Humans.Base.Attributes.Grandfathered("HUM0025", "j", "2026-05-25", "i", scope: "AuditLogEntries")]
-                public sealed class AuditLogRepository : Humans.Base.Interfaces.Repositories.IRepository
-                {
-                    public void Touch(Humans.Infrastructure.Data.UsersDbContext ctx) =>
-                        ctx.Events.Add(new Humans.Domain.Entities.Event());
-                }
-            }
-            """;
-
-        var diagnostics = (await RunAsync(source)).Where(IsHum0025).ToList();
-
-        diagnostics.Should().HaveCount(2);
-        diagnostics.Should().OnlyContain(d => d.Severity == DiagnosticSeverity.Error);
-    }
-
-    [HumansFact]
-    public async Task Non_repository_dbcontext_users_do_not_count_toward_the_total()
+    public async Task Analyze_NonRepositoryUsers_AreNotCounted()
     {
         // A non-IRepository class touches Events, but only one *repository* does,
         // so HUM0025 does not fire (that class is HUM0009's concern, not this rule's).
@@ -328,7 +220,7 @@ public sealed class TableOwnershipRuleTests
     }
 
     [HumansFact]
-    public async Task Detects_ctx_Set_generic_and_inherited_identity_dbset()
+    public async Task Analyze_GenericSetOrInheritedDbSet_IsDetected()
     {
         // RepoA reaches Users via the inherited property; RepoB via ctx.Set<User>().
         // Both must resolve to the same "Users" table so N=2 fires.

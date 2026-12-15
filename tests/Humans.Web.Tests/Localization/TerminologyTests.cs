@@ -136,8 +136,8 @@ public class TerminologyTests
     {
         const string json = """{ "en": { "terms": { "volunteers": "pending", "pending": "waiting" } } }""";
 
-        In("en", () => Plain(New(json))["Admin_PendingVolunteers"].Value).Should().Be("Waiting Pending");
-        Render(In("en", () => Html(New(json))["Admin_PendingVolunteers"])).Should().Be("Waiting Pending");
+        In("en", () => Plain(New(json))["Enum_SystemTeamType_Volunteers"].Value).Should().Be("Pending");
+        Render(In("en", () => Html(New(json))["Enum_SystemTeamType_Volunteers"])).Should().Be("Pending");
     }
 
     [HumansFact]
@@ -199,7 +199,7 @@ public class TerminologyTests
             """));
 
         // An edit replaces the shipped entry of the same name and adds its own.
-        In("en", () => localizer["Admin_PendingVolunteers"].Value).Should().Be("Pending Co-creators");
+        In("en", () => localizer["Enum_SystemTeamType_Volunteers"].Value).Should().Be("Co-creators");
         In("en", () => localizer["Nav_Teams"].Value).Should().Be("Crews");
         // An empty edit removes the shipped entry: the override is gone, so the edited term applies to the stock text.
         In("en", () => localizer["Nav_Shifts"].Value).Should().Be("Maker");
@@ -323,7 +323,7 @@ public class TerminologyTests
         In("en", () => shared["Nav_Shifts"].Value).Should().Be("Co-create");
         In("en", () => shared["Nav_Events"].Value).Should().Be("Workshops");
         In("en", () => shared["Camp_Plural"].Value).Should().Be("Kieze");
-        In("en", () => shared["Admin_PendingVolunteers"].Value).Should().Be("Pending Co-creators");
+        In("en", () => shared["Enum_SystemTeamType_Volunteers"].Value).Should().Be("Co-creators");
         In("en", () => Plain(terminology, "GovernanceResource")["Governance_Application_SignificantContributionRequired"].Value)
             .Should().Be("Please describe your most significant contribution for a Verein member application.");
         In("en", () => terminology.Apply("Barrio Leads")).Should().Be("Kiez Leads");
@@ -340,7 +340,7 @@ public class TerminologyTests
         In("de", () => shared["Nav_Shifts"].Value).Should().Be("Mitgestalten");
         In("de", () => shared["Nav_Events"].Value).Should().Be("Workshops");
         In("de", () => shared["Camp_Plural"].Value).Should().Be("Kieze");
-        In("de", () => shared["Admin_PendingVolunteers"].Value).Should().Be("Ausstehende Co-Creators");
+        In("de", () => shared["Enum_SystemTeamType_Volunteers"].Value).Should().Be("Co-Creators");
         In("de", () => shared["Privacy_Legal_Consent"].Value).Should().Contain("freiwillig");
         In("de", () => terminology.Apply("Volunteers")).Should().Be("Co-Creators");
         In("de", () => terminology.Apply("Asociados")).Should().Be("Vereinsmitglieder");
@@ -405,10 +405,10 @@ public class TerminologyTests
     [HumansFact]
     public void PlainLocalizer_ReturnsAReplacementVerbatim()
     {
-        var value = In("en", () => Plain(Attack(terms: """{ "volunteers": PAYLOAD }"""))["Admin_PendingVolunteers"].Value);
+        var value = In("en", () => Plain(Attack(terms: """{ "volunteers": PAYLOAD }"""))["Enum_SystemTeamType_Volunteers"].Value);
 
         // The stock text is plain, so the value is plain text: pre-encoding it here would double-encode in Razor.
-        value.Should().Be("Pending " + Payload);
+        value.Should().Be(Payload);
         HtmlEncoder.Default.Encode(value).Should().NotContain("<img").And.NotContain("\">");
     }
 
@@ -417,9 +417,9 @@ public class TerminologyTests
     {
         var localizer = Html(Attack(terms: """{ "volunteers": PAYLOAD, "expires": PAYLOAD }"""));
 
-        var plain = Render(In("en", () => localizer["Admin_PendingVolunteers"]));
+        var plain = Render(In("en", () => localizer["Enum_SystemTeamType_Volunteers"]));
         var formatted = Render(In("en", () => localizer["Dashboard_TermExpires", "<b>May</b>"]));
-        var raw = In("en", () => localizer["Admin_PendingVolunteers"].Value);
+        var raw = In("en", () => localizer["Enum_SystemTeamType_Volunteers"].Value);
 
         foreach (var html in new[] { plain, formatted, raw })
             html.Should().NotContain("<img").And.NotContain("\">").And.Contain("&lt;img src=x onerror=alert(1)&gt;");
@@ -457,10 +457,10 @@ public class TerminologyTests
     [HumansFact]
     public void PlainTextOverride_IsEncodedOnHtmlPath()
     {
-        var terminology = Attack(keys: """{ "Admin_PendingVolunteers": PAYLOAD }""");
+        var terminology = Attack(keys: """{ "Enum_SystemTeamType_Volunteers": PAYLOAD }""");
 
-        In("en", () => Plain(terminology)["Admin_PendingVolunteers"].Value).Should().Be(Payload);
-        Render(In("en", () => Html(terminology)["Admin_PendingVolunteers"]))
+        In("en", () => Plain(terminology)["Enum_SystemTeamType_Volunteers"].Value).Should().Be(Payload);
+        Render(In("en", () => Html(terminology)["Enum_SystemTeamType_Volunteers"]))
             .Should().NotContain("<img").And.Contain("&lt;img");
     }
 

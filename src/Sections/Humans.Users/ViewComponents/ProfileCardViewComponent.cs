@@ -1,7 +1,6 @@
 using Humans.Base.Extensions;
 using Humans.Email.Contracts;
 using Humans.Users.Models;
-using Humans.Base.Helpers;
 using Humans.Auth.Contracts;
 using Microsoft.AspNetCore.Mvc;
 using Humans.Base.Enums;
@@ -26,8 +25,7 @@ public sealed class ProfileCardViewComponent(
 
     public async Task<IViewComponentResult> InvokeAsync(Guid userId, ProfileCardViewMode viewMode, string layout = "Default")
     {
-        var ct = HttpContext.RequestAborted;
-        var info = await userService.GetUserInfoAsync(userId, ct);
+        var info = await userService.GetUserInfoAsync(userId);
         if (info is null)
         {
             return Content(string.Empty);
@@ -37,36 +35,31 @@ public sealed class ProfileCardViewComponent(
 
         var isOwnProfile = viewMode == ProfileCardViewMode.Self;
         var showsBoardInfo = viewMode != ProfileCardViewMode.Public;
-        var viewerUserId = userId; // default for self/admin
 
-        if (viewMode == ProfileCardViewMode.Public)
+        // Kiez Burn fork: the member and the Board see the legal name; an admin card outside the Board masks it behind
+        // the audited reveal (LegalNameService).
+        var canViewLegalName = isOwnProfile;
+        if (!isOwnProfile)
         {
-            if (UserClaimsPrincipal.GetUserId() is not { } viewerId)
+            var viewer = UserClaimsPrincipal.GetUserId() is { } viewerId
+                ? await userService.GetUserInfoAsync(viewerId)
+                : null;
+            if (viewer is null && viewMode == ProfileCardViewMode.Public)
                 return Content(string.Empty);
-            var viewer = await userService.GetUserInfoAsync(viewerId, ct);
-            if (viewer is null) return Content(string.Empty);
 
-            viewerUserId = viewer.Id;
-            showsBoardInfo = await systemRoleService.IsUserBoardMemberAsync(viewerUserId, ct);
+            var isBoardViewer = viewer is not null && await systemRoleService.IsUserBoardMemberAsync(viewer.Id);
+            showsBoardInfo = showsBoardInfo || isBoardViewer;
+            canViewLegalName = isBoardViewer || (viewMode != ProfileCardViewMode.Public && viewer?.Id == userId);
         }
 
-        // Kiez Burn fork: an admin card outside the Board masks the legal name behind the audited reveal.
-        var canViewLegalName = viewMode switch
-        {
-            ProfileCardViewMode.Self => true,
-            ProfileCardViewMode.Public => showsBoardInfo,
-            _ => await Services.LegalNameService.CanViewDirectlyAsync(
-                userService, systemRoleService, userId, UserClaimsPrincipal.GetUserId(), ct),
-        };
-
         var contactFields = profile is not null
-            ? await contactFieldService.GetVisibleContactFieldsAsync(userId, viewerUserId, ct)
+            ? await contactFieldService.GetVisibleContactFieldsAsync(userId)
             : [];
 
-        var accessLevel = await contactFieldService.GetViewerAccessLevelAsync(userId, viewerUserId, ct);
-        var visibleEmails = await userEmailService.GetVisibleEmailsAsync(userId, accessLevel, ct);
+        var accessLevel = await contactFieldService.GetViewerAccessLevelAsync(userId);
+        var visibleEmails = await userEmailService.GetVisibleEmailsAsync(userId, accessLevel);
 
-        var teamsById = await teamService.GetTeamsAsync(ct);
+        var teamsById = await teamService.GetTeamsAsync();
         var displayableTeams = teamsById
             .Values
             .Where(t => t.IsActive
@@ -130,19 +123,13 @@ public sealed class ProfileCardViewComponent(
                     Description = cv.Description
                 }).ToList(),
             Teams = displayableTeams,
-            Languages = (profile?.Languages ?? [])
-                .OrderByDescending(pl => pl.Proficiency)
-                .ThenBy(pl => pl.LanguageCode, StringComparer.OrdinalIgnoreCase)
-                .Select(pl => new ProfileLanguageDisplayViewModel
-                {
-                    LanguageName = LanguageCatalog.GetDisplayName(pl.LanguageCode),
-                    Proficiency = pl.Proficiency
-                }).ToList(),
+            Languages = ProfileLanguageDisplayViewModel.FromLanguages(profile?.Languages ?? []),
             PreferredLanguage = info.PreferredLanguage,
-            CanSendMessage = !isOwnProfile
-                && !visibleEmails.Any(e => e.Visibility >= ContactFieldVisibility.AllActiveProfiles)
-                && await commPrefService.AcceptsFacilitatedMessagesAsync(userId, ct)
         };
+        // The card offers one way to reach the member: the email it shows, or else the button.
+        model.CanSendMessage = !isOwnProfile
+            && model.PublicUserEmails.Count == 0
+            && await commPrefService.AcceptsFacilitatedMessagesAsync(userId);
 
         return View(Layouts.Contains(layout) ? layout : "Default", model);
     }

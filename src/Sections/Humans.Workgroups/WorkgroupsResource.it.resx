@@ -155,7 +155,6 @@
   <data name="Workgroups_MeetingDeleted" xml:space="preserve"><value>Riunione eliminata.</value></data>
   <data name="Workgroups_LogEntrySaved" xml:space="preserve"><value>Voce di registro salvata.</value></data>
   <data name="Workgroups_LogEntryDeleted" xml:space="preserve"><value>Voce di registro eliminata.</value></data>
-  <data name="Workgroups_SurveyLinked" xml:space="preserve"><value>Sondaggio collegato.</value></data>
   <data name="Workgroups_MarkedDone" xml:space="preserve"><value>Gruppo contrassegnato come concluso.</value></data>
   <data name="Workgroups_DocumentSaved" xml:space="preserve"><value>Documento salvato.</value></data>
   <data name="Workgroups_DocumentPublished" xml:space="preserve"><value>Documento pubblicato.</value></data>
@@ -217,7 +216,6 @@
   <data name="Workgroups_NextMeeting" xml:space="preserve"><value>Prossima riunione</value></data>
   <data name="Workgroups_PublicMeeting" xml:space="preserve"><value>Calendario della comunità</value></data>
   <data name="Workgroups_Roster" xml:space="preserve"><value>Elenco membri</value></data>
-  <data name="Workgroups_Board" xml:space="preserve"><value>Consiglio</value></data>
   <data name="Workgroups_Field_ReplacementCoordinator" xml:space="preserve"><value>Coordinatore sostitutivo (sei l'ultimo)</value></data>
   <data name="Workgroups_SaveCoordinators" xml:space="preserve"><value>Salva coordinatori</value></data>
   <data name="Workgroups_RequestStatus" xml:space="preserve"><value>Richiedi un aggiornamento di stato</value></data>
@@ -228,9 +226,8 @@
   <data name="Workgroups_NewDocument" xml:space="preserve"><value>Nuovo documento</value></data>
   <data name="Workgroups_NoDocuments" xml:space="preserve"><value>Nessun documento per ora.</value></data>
   <data name="Workgroups_Surveys" xml:space="preserve"><value>Sondaggi</value></data>
-  <data name="Workgroups_SurveyIdPlaceholder" xml:space="preserve"><value>ID sondaggio</value></data>
-  <data name="Workgroups_LinkSurvey" xml:space="preserve"><value>Collega sondaggio</value></data>
   <data name="Workgroups_MySurveys" xml:space="preserve"><value>I miei sondaggi</value></data>
+  <data name="Workgroups_NewSurvey" xml:space="preserve"><value>Nuovo sondaggio</value></data>
   <data name="Workgroups_History" xml:space="preserve"><value>Storico</value></data>
   <data name="Workgroups_NewMeeting" xml:space="preserve"><value>Nuova riunione</value></data>
   <data name="Workgroups_NewLogEntry" xml:space="preserve"><value>Nuova voce di registro</value></data>
@@ -292,9 +289,6 @@
   <data name="Workgroups_ViewRegister" xml:space="preserve"><value>Vedi il registro</value></data>
   <data name="Workgroups_MyWorkgroups" xml:space="preserve"><value>I miei gruppi di lavoro</value></data>
   <data name="Workgroups_MyWorkgroupsEmpty" xml:space="preserve"><value>Non hai ancora aderito a un gruppo di lavoro.</value></data>
-  <data name="Workgroups_Error_SurveyNotYours" xml:space="preserve">
-    <value>Puoi collegare solo un sondaggio creato da te.</value>
-  </data>
   <data name="Workgroups_Error_TextTooLong" xml:space="preserve"><value>Usa al massimo {0} caratteri.</value></data>
   <data name="Workgroups_Email_WorkgroupNotice_Greeting_Named" xml:space="preserve"><value>&lt;p&gt;Ciao {0},&lt;/p&gt;</value></data>
   <data name="Workgroups_Email_WorkgroupNotice_Greeting_Generic" xml:space="preserve"><value>&lt;p&gt;Ciao,&lt;/p&gt;</value></data>
@@ -349,4 +343,11 @@
   <data name="Workgroups_Todo_MembershipRequests_Action" xml:space="preserve"><value>Esamina le richieste</value></data>
   <data name="Workgroups_Error_DiscordUrlInvalid" xml:space="preserve"><value>Inserisci un URL assoluto HTTP o HTTPS per il collegamento Discord.</value></data>
   <data name="Workgroups_Error_LocationUrlInvalid" xml:space="preserve"><value>Inserisci un URL HTTP o HTTPS assoluto per il link della riunione.</value></data>
+  <data name="Enum_MembershipTier_Volunteer" xml:space="preserve"><value>Volontario</value></data>
+  <data name="Enum_MembershipTier_Colaborador" xml:space="preserve"><value>Colaborador</value></data>
+  <data name="Enum_MembershipTier_Asociado" xml:space="preserve"><value>Asociado</value></data>
+  <data name="Workgroups_Meter_Registration" xml:space="preserve"><value>Decidere la registrazione: {0}</value></data>
+  <data name="Workgroups_Meter_Documents" xml:space="preserve"><value>Decisioni sui documenti: {0}</value></data>
+  <data name="Workgroups_Meter_Board" xml:space="preserve"><value>Consiglio</value></data>
+  <data name="Workgroups_Meter_Coordinator" xml:space="preserve"><value>Coordinamento del gruppo di lavoro</value></data>
 </root>

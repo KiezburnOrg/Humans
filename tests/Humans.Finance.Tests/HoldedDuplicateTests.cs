@@ -1,6 +1,6 @@
 using Humans.Base.Caching;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Budget.Contracts;
 using Humans.Email.Contracts;
 using Humans.Expenses.Contracts;
@@ -17,7 +17,6 @@ using NodaTime;
 using NodaTime.Testing;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
-using Xunit;
 
 namespace Humans.Finance.Tests;
 
@@ -27,6 +26,7 @@ namespace Humans.Finance.Tests;
 /// </summary>
 public class HoldedDuplicateTests
 {
+    private FakeCurrentUserContext Caller { get; } = new();
     private static readonly Instant FixedNow = Instant.FromUtc(2026, 10, 18, 14, 0);
     private static readonly Guid UserId = Guid.NewGuid();
     private static readonly Guid ReportId = Guid.NewGuid();
@@ -41,11 +41,11 @@ public class HoldedDuplicateTests
 
     private Service MakeService(ILogger<Service>? logger = null) => new(
         FixedOrgTimeZone.Madrid, _repo, Substitute.For<IBudgetService>(), _holded, _write, _expenses, new FakeClock(FixedNow),
-        _audit, Substitute.For<IUserService>(),
+        _audit, Substitute.For<IAuditViewerService>(), Substitute.For<IUserService>(),
         Substitute.For<IEmailService>(), TestFinanceEmails.Create(),
         Options.Create(new SepaOptions()),
         new TrackedCache<string, Dictionary<string, int>>("Finance.SepaStuckBankLines", warmOnStartup: false, NullLogger<Service>.Instance),
-        Substitute.For<IPaymentDetailsManagement>(), logger ?? NullLogger<Service>.Instance);
+        Substitute.For<IPaymentDetailsManagement>(), TestFinanceCaller.Create(Caller), logger ?? NullLogger<Service>.Instance);
 
     public HoldedDuplicateTests()
     {
@@ -85,13 +85,13 @@ public class HoldedDuplicateTests
     private static HoldedPurchaseDocInfo Doc(
         string id, decimal total = 120m, string description = "ER: Train to Madrid", string contactId = "c1",
         decimal? pending = null, bool? draft = false) => new HoldedPurchaseDocInfo(
-            id, id, "Catherine Morgaine Ryan", contactId, description, FixedNow.InZone(DateTimeZoneProviders.Tzdb["Europe/Madrid"]).Date, total, total, draft == false, null, [], null, "", pending ?? total);
+            id, id, "Catherine Morgaine Ryan", contactId, description, FixedNow.InZone(DateTimeZoneProviders.Tzdb["Europe/Madrid"]).Date, total, draft == false, null, [], null, "", pending ?? total);
 
     private static readonly IReadOnlyDictionary<Guid, IReadOnlySet<string>> NoExtraContacts =
         new Dictionary<Guid, IReadOnlySet<string>>();
 
     [HumansFact]
-    public void Matcher_OneLineTwoDocuments_FlagsTheOneTheLineDoesNotLinkTo()
+    public void Matcher_OneLineTwoDocuments_FlagsUnlinkedOne()
     {
         var matches = HoldedDuplicateMatcher.Find([Booking("doc-a")], [Doc("doc-a"), Doc("doc-b")], NoExtraContacts);
 
@@ -138,7 +138,7 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public void Matcher_ListItemsCarryNoNotes_SoNotesAreNotPartOfTheMatch()
+    public void Matcher_ListItems_MatchWithoutNotes()
     {
         // The v2 purchase list never returns `notes` (verified live 2026-10-21); requiring them
         // here is why the page reported zero while Holded held ~430 duplicates.
@@ -174,7 +174,7 @@ public class HoldedDuplicateTests
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b")]);
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         vm.Error.Should().BeNull();
         vm.HasWork.Should().BeTrue();
@@ -192,12 +192,12 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task DryRun_ADuplicateWithAPayment_IsRefusedAndListedForAHuman()
+    public async Task DryRun_DuplicateWithPayment_IsRefused()
     {
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-paid", pending: 0m), Doc("doc-draft", draft: true, pending: 0m)]);
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         var line = vm.Members.Single().Lines.Single();
         line.DeletableDocIds.Should().BeEmpty();
@@ -210,7 +210,7 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task DryRun_ACandidateWhoseNotesAreNotThePushs_IsRefusedNotDeletable()
+    public async Task DryRun_NotesNotFromPush_IsRefused()
     {
         // Description and total match; the mirrored notes differ (another report's push) or are empty (a
         // hand-made document). Neither is this line's duplicate.
@@ -219,7 +219,7 @@ public class HoldedDuplicateTests
         _notes["doc-other"] = $"Expense report {Guid.NewGuid()}";
         _notes["doc-blank"] = "";
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         var line = vm.Members.Single().Lines.Single();
         line.DeletableDocIds.Should().Equal("doc-b");
@@ -228,7 +228,7 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task DryRun_TwoReportsWithIdenticalLines_TheDuplicateGoesToTheLineWhoseNotesItCarries()
+    public async Task DryRun_IdenticalLines_DuplicateFollowsItsNotes()
     {
         // Repeated commute lines across reports: report 1's line is first in the list and would claim
         // doc-b2 on description + total alone, but doc-b2 carries report 2's notes, so it is report
@@ -239,7 +239,7 @@ public class HoldedDuplicateTests
         Mirror([Doc("doc-a"), Doc("doc-b"), Doc("doc-b2")]);
         _notes["doc-b2"] = $"Expense report {report2}";
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         var line = vm.Members.Single().Lines.Should().ContainSingle().Subject;
         line.LineId.Should().Be(line2.LineId);
@@ -250,7 +250,7 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task DryRun_ContactPair_TheUnboundTwinIsAnOrphanOnceItsDocumentsAreAllDuplicates()
+    public async Task DryRun_TwinWithOnlyDuplicates_IsOrphan()
     {
         // Catherine Morgaine Ryan: bound to 41000067 (c1); the race made c2 on 41000068 with the same
         // name, carrying only the duplicate documents.
@@ -258,7 +258,7 @@ public class HoldedDuplicateTests
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b", contactId: "c2")]);
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         var member = vm.Members.Should().ContainSingle().Subject;
         member.Lines.Single().DeletableDocIds.Should().Equal("doc-b");
@@ -267,7 +267,7 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task DryRun_AnUnboundTwinBoundToAnotherMember_IsNeverSearched()
+    public async Task DryRun_TwinBoundToOtherMember_IsNotSearched()
     {
         var other = Guid.NewGuid();
         _holded.GetContactsAsync(Arg.Any<CancellationToken>()).Returns(TestContacts.Synced([Contact("c1", Account), Contact("c2", 41000068)]));
@@ -275,26 +275,26 @@ public class HoldedDuplicateTests
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b", contactId: "c2")]);
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         vm.Members.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task DryRun_AnEmptyUnboundCreditorContact_IsListedNotTouched()
+    public async Task DryRun_EmptyUnboundContact_IsListedOnly()
     {
         _holded.GetContactsAsync(Arg.Any<CancellationToken>()).Returns(TestContacts.Synced([Contact("c1", Account), Contact("c-empty", 41000062, "Someone Else")]));
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns(new List<ExpenseHoldedBooking>());
         Mirror([]);
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         vm.EmptyUnboundContacts.Should().Equal((41000062, "41000062 Someone Else (c-empty)"));
         vm.HasWork.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task DryRun_ACandidateWhoseNotesOrPaymentsAreNotMirroredYet_IsRefused()
+    public async Task DryRun_NotMirroredYet_IsRefused()
     {
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         _notes["doc-b"] = null;
@@ -305,7 +305,7 @@ public class HoldedDuplicateTests
             Docs = mirror.Docs.Select(d => string.Equals(d.Id, "doc-c", StringComparison.Ordinal) ? d with { PaymentsPending = null } : d).ToList(),
         });
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         var line = vm.Members.Single().Lines.Single();
         line.DeletableDocIds.Should().BeEmpty();
@@ -314,11 +314,11 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task DryRun_WhenThePurchaseMirrorNeverSynced_SaysSoInsteadOfJudging()
+    public async Task DryRun_MirrorNeverSynced_SaysSo()
     {
         _holded.GetPurchaseDocumentsAsync(Arg.Any<CancellationToken>()).Returns(TestPurchaseMirror.NeverSynced);
 
-        var vm = await MakeService().GetHoldedDuplicatesAsync(TestContext.Current.CancellationToken);
+        var vm = await MakeService().GetHoldedDuplicatesAsync();
 
         vm.Error.Should().Be(Service.PurchaseMirrorUnavailable);
         vm.Members.Should().BeEmpty();
@@ -326,7 +326,7 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task Apply_DeletesTheDocumentsThenTheOrphanContact_AuditsEachId_AndResyncs()
+    public async Task Apply_Duplicates_DeletedThenOrphanContact()
     {
         _holded.GetContactsAsync(Arg.Any<CancellationToken>()).Returns(TestContacts.Synced([Contact("c1", Account), Contact("c2", 41000068)]));
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
@@ -335,7 +335,7 @@ public class HoldedDuplicateTests
             [Account_(Account, -360m)],
             [Account_(Account, -120m)]);
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         result.Error.Should().BeNull();
         result.SyncError.Should().BeNull();
@@ -373,14 +373,14 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task Apply_ARefusedDocumentKeepsItsContact_AndAFailedDeleteIsReported()
+    public async Task Apply_RefusedDocument_KeepsItsContact()
     {
         _holded.GetContactsAsync(Arg.Any<CancellationToken>()).Returns(TestContacts.Synced([Contact("c1", Account), Contact("c2", 41000068)]));
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b", contactId: "c2"), Doc("doc-paid", contactId: "c2", pending: 0m)]);
         _write.DeletePurchaseDocumentByIdAsync("doc-b", Arg.Any<CancellationToken>()).Throws(new HoldedPermanentException("409 in use"));
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         var member = result.Members.Should().ContainSingle().Subject;
         member.DeletedDocIds.Should().BeEmpty();
@@ -399,7 +399,7 @@ public class HoldedDuplicateTests
         Mirror([Doc("doc-a"), Doc("doc-b", contactId: "c2"), Doc("doc-other", contactId: "c2")]);
         _notes["doc-other"] = $"Expense report {Guid.NewGuid()}";
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         var member = result.Members.Should().ContainSingle().Subject;
         member.DeletedDocIds.Should().Equal("doc-b");
@@ -409,21 +409,21 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task Apply_ANoteEditedInHoldedSinceItWasMirrored_IsJudgedOnTheFreshNote()
+    public async Task Apply_NoteEditedSinceMirror_UsesFreshNote()
     {
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b")]);
         _holded.When(h => h.SyncPurchaseDocumentNotesAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>()))
             .Do(_ => _notes["doc-b"] = "Hotel deposit, keep");
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         result.DeletedDocuments.Should().Be(0);
         await _write.DidNotReceive().DeletePurchaseDocumentByIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Apply_TwoReportsWithIdenticalLines_DeletesTheDuplicateUnderTheRightLine()
+    public async Task Apply_IdenticalLines_DeletesUnderRightLine()
     {
         var report2 = Guid.NewGuid();
         var line2 = Booking("doc-b", report: report2);
@@ -431,7 +431,7 @@ public class HoldedDuplicateTests
         Mirror([Doc("doc-a"), Doc("doc-b"), Doc("doc-b2")]);
         _notes["doc-b2"] = $"Expense report {report2}";
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         result.Members.Single().DeletedDocIds.Should().Equal("doc-b2");
         await _audit.Received(1).LogAsync(FinanceAuditActions.HoldedDuplicateRemoved, "ExpenseLine", line2.LineId,
@@ -439,26 +439,26 @@ public class HoldedDuplicateTests
     }
 
     [HumansFact]
-    public async Task Apply_WhenTheRefreshingSyncFailsOrIsBusy_DeletesNothing()
+    public async Task Apply_SyncFailsOrBusy_DeletesNothing()
     {
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b")]);
         _holded.SyncPurchaseDocumentsAsync(Arg.Any<CancellationToken>())
             .Returns(_ => throw new HoldedTransientException("timeout"), _ => false);
 
-        (await MakeService().RemoveHoldedDuplicatesAsync(Actor)).Error.Should().Contain("nothing was deleted");
-        (await MakeService().RemoveHoldedDuplicatesAsync(Actor)).Error.Should().Contain("nothing was deleted");
+        (await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync()).Error.Should().Contain("nothing was deleted");
+        (await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync()).Error.Should().Contain("nothing was deleted");
         await _write.DidNotReceive().DeletePurchaseDocumentByIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Apply_WhenTheContactListCannotBeRead_DeletesNothingAndSaysWhy()
+    public async Task Apply_ContactListUnreadable_DeletesNothing()
     {
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a"), Doc("doc-b")]);
         _holded.GetContactsAsync(Arg.Any<CancellationToken>()).Returns(new HoldedContactMirror(null, []));
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         result.Error.Should().Be("Nothing was deleted: " + Service.ContactListUnavailable);
         await _write.DidNotReceive().DeletePurchaseDocumentByIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -470,7 +470,7 @@ public class HoldedDuplicateTests
         _expenses.GetHoldedBookingsAsync(Arg.Any<CancellationToken>()).Returns([Booking("doc-a")]);
         Mirror([Doc("doc-a")]);
 
-        var result = await MakeService().RemoveHoldedDuplicatesAsync(Actor);
+        var result = await MakeService().As(Caller, Actor).RemoveHoldedDuplicatesAsync();
 
         result.Error.Should().Contain("nothing was deleted");
         await _write.DidNotReceive().DeletePurchaseDocumentByIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());

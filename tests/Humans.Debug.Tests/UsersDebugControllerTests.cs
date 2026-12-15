@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwesomeAssertions;
 using Humans.Consent.Contracts;
 using Humans.Debug.Controllers;
@@ -23,10 +24,10 @@ public class UsersDebugControllerTests
         Guid id, string displayName, bool hasProfile, bool hasTicket)
     {
         if (hasTicket)
-            _ticketRows.Add(new(id, 2026, ParticipationStatus.Ticketed, ParticipationSource.TicketSync, null, null));
+            _ticketRows.Add(new(id, Guid.NewGuid(), 2026, ParticipationStatus.Ticketed, ParticipationSource.TicketSync, null, null));
 
         return new UserInfo(
-            id, displayName, false, "en", null, Instant.FromUtc(2026, 1, 1, 0, 0),
+            id, displayName, "en", Instant.FromUtc(2026, 1, 1, 0, 0),
             null, null, null, null, null, null,
             null, null, null, [], [],
             hasProfile ? UserFixtures.Profile() : null)
@@ -58,7 +59,7 @@ public class UsersDebugControllerTests
     }
 
     [HumansFact]
-    public async Task Index_large_page_does_not_wrap_to_the_first_page()
+    public async Task Index_LargePage_DoesNotWrap()
     {
         var users = new[] { MakeUserInfo(Guid.NewGuid(), "Human", true, false) };
         var service = Substitute.For<IUserService>();
@@ -74,10 +75,10 @@ public class UsersDebugControllerTests
     }
 
     [HumansFact]
-    public async Task Index_returns_paged_rows_from_snapshot()
+    public async Task Index_ReturnsPagedRows()
     {
         var users = Enumerable.Range(0, 60)
-            .Select(i => MakeUserInfo(Guid.NewGuid(), $"User {i:D3}", hasProfile: i % 2 == 0, hasTicket: i % 3 == 0))
+            .Select(i => MakeUserInfo(Guid.NewGuid(), string.Create(CultureInfo.InvariantCulture, $"User {i:D3}"), hasProfile: i % 2 == 0, hasTicket: i % 3 == 0))
             .ToArray();
 
         var userService = Substitute.For<IUserService>();
@@ -86,18 +87,18 @@ public class UsersDebugControllerTests
 
         var controller = Signed(new UsersDebugController(userService, NoReviews(), _tickets, Substitute.For<ICommunicationPreferenceService>()));
 
-        var result = await controller.Index(page: 1, pageSize: 50, sort: "displayName", dir: "asc", ct: Xunit.TestContext.Current.CancellationToken) as ViewResult;
+        var result = await controller.Index(page: 1, pageSize: 50, sortBy: "burnerName", sortDesc: false) as ViewResult;
 
         result.Should().NotBeNull();
         var vm = result.Model.Should().BeOfType<UsersDebugViewModel>().Subject;
         vm.TotalCount.Should().Be(60);
         vm.Rows.Should().HaveCount(50);
         vm.TotalPages.Should().Be(2);
-        vm.Rows[0].DisplayName.Should().Be("User 000");
+        vm.Rows[0].BurnerName.Should().Be("User 000");
     }
 
     [HumansFact]
-    public async Task Index_sort_displayName_descending_reverses_order()
+    public async Task Index_SortBurnerNameDescending_ReversesOrder()
     {
         var users = new[]
         {
@@ -111,14 +112,39 @@ public class UsersDebugControllerTests
 
         var controller = Signed(new UsersDebugController(userService, NoReviews(), _tickets, Substitute.For<ICommunicationPreferenceService>()));
 
-        var result = await controller.Index(page: 1, pageSize: 50, sort: "displayName", dir: "desc", ct: Xunit.TestContext.Current.CancellationToken) as ViewResult;
+        var result = await controller.Index(page: 1, pageSize: 50, sortBy: "burnerName", sortDesc: true) as ViewResult;
 
         var vm = (UsersDebugViewModel)result!.Model!;
-        vm.Rows.Select(r => r.DisplayName).Should().Equal("Carol", "Bob", "Alice");
+        vm.Rows.Select(r => r.BurnerName).Should().Equal("Carol", "Bob", "Alice");
+    }
+
+    [HumansTheory]
+    [Xunit.InlineData(false, "Unknown", "No", "Yes")]
+    [Xunit.InlineData(true, "Yes", "No", "Unknown")]
+    public async Task Index_SortMarketing_OrdersByOptIn(bool descending, string first, string second, string third)
+    {
+        var yes = MakeUserInfo(Guid.NewGuid(), "Yes", true, false);
+        var no = MakeUserInfo(Guid.NewGuid(), "No", true, false);
+        var unknown = MakeUserInfo(Guid.NewGuid(), "Unknown", true, false);
+        var users = Substitute.For<IUserService>();
+        users.GetAllRawUserInfosAsync(Arg.Any<CancellationToken>()).Returns(new[] { yes, no, unknown });
+        var preferences = Substitute.For<ICommunicationPreferenceService>();
+        preferences.GetPreferencesForCategoryAsync(MessageCategory.Marketing, Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, CommunicationPreferenceSnapshot>
+            {
+                [yes.Id] = new(MessageCategory.Marketing, false, false, "profile", yes.CreatedAt),
+                [no.Id] = new(MessageCategory.Marketing, true, false, "profile", no.CreatedAt),
+            });
+        var controller = Signed(new UsersDebugController(users, NoReviews(), _tickets, preferences));
+
+        var result = (ViewResult)await controller.Index(sortBy: "marketing", sortDesc: descending);
+
+        var model = (UsersDebugViewModel)result.Model!;
+        model.Rows.Select(r => r.BurnerName).Should().Equal(first, second, third);
     }
 
     [HumansFact]
-    public async Task Index_hasTicket_comes_from_Tickets_participations_any_year()
+    public async Task Index_HasTicket_ComesFromTicketsParticipations()
     {
         var holder = MakeUserInfo(Guid.NewGuid(), "Holder", hasProfile: true, hasTicket: true);
         var other = MakeUserInfo(Guid.NewGuid(), "Other", hasProfile: true, hasTicket: false);
@@ -127,7 +153,7 @@ public class UsersDebugControllerTests
             .Returns(Task.FromResult<IReadOnlyCollection<UserInfo>>([holder, other]));
 
         var result = await Signed(new UsersDebugController(userService, NoReviews(), _tickets, Substitute.For<ICommunicationPreferenceService>()))
-            .Index(ct: Xunit.TestContext.Current.CancellationToken) as ViewResult;
+            .Index() as ViewResult;
 
         var rows = ((UsersDebugViewModel)result!.Model!).Rows;
         rows.Single(r => r.UserId == holder.Id).HasTicket.Should().BeTrue();
@@ -135,7 +161,7 @@ public class UsersDebugControllerTests
     }
 
     [HumansFact]
-    public async Task Index_clamps_pageSize_outside_10_to_200_range()
+    public async Task Index_PageSizeOutOfRange_IsClamped()
     {
         var users = Enumerable.Range(0, 5)
             .Select(i => MakeUserInfo(Guid.NewGuid(), $"User {i}", true, false))
@@ -146,10 +172,10 @@ public class UsersDebugControllerTests
 
         var controller = Signed(new UsersDebugController(userService, NoReviews(), _tickets, Substitute.For<ICommunicationPreferenceService>()));
 
-        var tooSmall = (UsersDebugViewModel)((ViewResult)await controller.Index(1, 1, ct: Xunit.TestContext.Current.CancellationToken)).Model!;
+        var tooSmall = (UsersDebugViewModel)((ViewResult)await controller.Index(1, 1)).Model!;
         tooSmall.PageSize.Should().Be(10);
 
-        var tooBig = (UsersDebugViewModel)((ViewResult)await controller.Index(1, 9999, ct: Xunit.TestContext.Current.CancellationToken)).Model!;
+        var tooBig = (UsersDebugViewModel)((ViewResult)await controller.Index(1, 9999)).Model!;
         tooBig.PageSize.Should().Be(200);
     }
 }

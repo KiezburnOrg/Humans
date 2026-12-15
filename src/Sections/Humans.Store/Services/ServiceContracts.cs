@@ -1,6 +1,4 @@
 
-using Humans.Store.Domain;
-using NodaTime;
 
 namespace Humans.Store.Services;
 
@@ -21,7 +19,7 @@ internal sealed record CheckoutSessionResult(string? SessionUrl, string? ErrorKe
 
 internal sealed record ProductSaveRequest(
     Guid? Id,
-    int Year,
+    Guid EventSettingsId,
     string? Name,
     string? Description,
     decimal UnitPriceEur,
@@ -49,12 +47,6 @@ internal sealed record OrderYearRepairRow(
     Guid? CampSeasonId,
     string? CampName,
     int? ResolvedYear);
-
-internal sealed record PaymentMethodRepairRow(
-    Guid OrderId,
-    PaymentMethod Method,
-    decimal AmountEur,
-    Instant ReceivedAt);
 
 internal sealed record OrderYearRepairReport(IReadOnlyList<OrderYearRepairRow> Rows)
 {

@@ -1,10 +1,10 @@
+using Humans.AuditLog.Data;
 using Humans.Users.Domain;
 using Humans.Users.Services;
 using Humans.Email.Contracts;
 using Humans.Governance.Contracts;
 using Humans.Auth.Data;
 using Humans.Auth.Domain;
-using Humans.AuditLog.Data;
 using Humans.Teams.Data;
 using Humans.Notifications.Data;
 using Humans.Budget.Data;
@@ -19,7 +19,6 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
-using Xunit;
 using Humans.Users.Contracts;
 using Humans.Users.Data;
 using Humans.Users.Data.Repositories;
@@ -64,12 +63,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             CreatedAt = now,
             CreatedByUserId = adminId,
         });
-        await authDb.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await authDb.SaveChangesAsync();
         return adminId;
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_UserEmails_OrCombinesFlags_KeepsTargetPrimaryAndGoogle()
+    public async Task MergeAsync_UserEmails_KeepTargetPrimary()
     {
         var sharedEmail = $"shared-{Guid.NewGuid():N}@example.com";
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync(b =>
@@ -85,13 +84,13 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var emailRepo = assertScope.ServiceProvider.GetRequiredService<IUserRepository>();
 
-        var targetEmails = await emailRepo.GetUserEmailsByUserIdAsync(targetId, TestContext.Current.CancellationToken);
+        var targetEmails = await emailRepo.GetUserEmailsByUserIdAsync(targetId);
         var collapsed = targetEmails.Should()
             .ContainSingle(e => string.Equals(e.Email, sharedEmail, StringComparison.OrdinalIgnoreCase)).Subject;
         collapsed.IsVerified.Should().BeTrue("source's verified flag should OR-combine into the target row");
         collapsed.IsPrimary.Should().BeTrue("target's authoritative IsPrimary should be preserved");
 
-        var sourceEmails = await emailRepo.GetUserEmailsByUserIdAsync(sourceId, TestContext.Current.CancellationToken);
+        var sourceEmails = await emailRepo.GetUserEmailsByUserIdAsync(sourceId);
         sourceEmails.Should().NotContain(e => string.Equals(e.Email, sharedEmail, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -115,12 +114,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var emailRepo = assertScope.ServiceProvider.GetRequiredService<IUserRepository>();
 
-        var targetEmails = await emailRepo.GetUserEmailsByUserIdAsync(targetId, TestContext.Current.CancellationToken);
+        var targetEmails = await emailRepo.GetUserEmailsByUserIdAsync(targetId);
 
         targetEmails.Should().ContainSingle(e => string.Equals(e.Email, collapseEmail, StringComparison.OrdinalIgnoreCase));
         targetEmails.Should().ContainSingle(e => string.Equals(e.Email, sourceOnlyEmail, StringComparison.OrdinalIgnoreCase));
 
-        var sourceEmails = await emailRepo.GetUserEmailsByUserIdAsync(sourceId, TestContext.Current.CancellationToken);
+        var sourceEmails = await emailRepo.GetUserEmailsByUserIdAsync(sourceId);
         sourceEmails.Should().BeEmpty();
     }
 
@@ -150,7 +149,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetLogins = await db.Set<IdentityUserLogin<Guid>>()
             .Where(l => l.UserId == targetId)
             .AsNoTracking()
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetLogins.Should().HaveCount(3);
         targetLogins.Should().ContainSingle(l =>
@@ -166,12 +165,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var sourceLogins = await db.Set<IdentityUserLogin<Guid>>()
             .Where(l => l.UserId == sourceId)
             .AsNoTracking()
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceLogins.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_Profile_AnonymizesAndKeepsTombstoneRow()
+    public async Task MergeAsync_Profile_KeepsAnonymizedTombstone()
     {
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync();
         var requestId = await Factory.SeedMergeRequestAsync(sourceId, targetId);
@@ -185,22 +184,22 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         // Source profile row still exists (tombstone) but with anonymized scalars.
         var sourceProfile = await db.Profiles
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.UserId == sourceId, TestContext.Current.CancellationToken);
+            .FirstOrDefaultAsync(p => p.UserId == sourceId);
         sourceProfile.Should().NotBeNull("source profile row is kept as a tombstone");
         sourceProfile.Bio.Should().BeNull();
-        var sourceUser = await db.Users.AsNoTracking().SingleAsync(u => u.Id == sourceId, TestContext.Current.CancellationToken);
+        var sourceUser = await db.Users.AsNoTracking().SingleAsync(u => u.Id == sourceId);
         (sourceUser.BurnerName, sourceUser.FirstName, sourceUser.LastName).Should().Be(("Merged User", "Merged", "User"));
 
         var targetProfile = await db.Profiles
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.UserId == targetId, TestContext.Current.CancellationToken);
+            .FirstOrDefaultAsync(p => p.UserId == targetId);
         targetProfile.Should().NotBeNull();
-        (await db.Users.AsNoTracking().SingleAsync(u => u.Id == targetId, TestContext.Current.CancellationToken))
+        (await db.Users.AsNoTracking().SingleAsync(u => u.Id == targetId))
             .FirstName.Should().Be("Target");
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_VolunteerHistory_Move_DedupIdenticalEntries()
+    public async Task MergeAsync_VolunteerHistory_DedupIdenticalEntries()
     {
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync(b =>
         {
@@ -220,7 +219,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetEntries = await db.VolunteerHistoryEntries
             .AsNoTracking()
             .Where(v => v.UserId == targetId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetEntries.Should().HaveCount(3, "dedup keeps one of the dup pair plus the two unique entries");
         targetEntries.Should().ContainSingle(v => v.Date.Year == 2024 && v.EventName == "Nowhere 2024");
@@ -230,12 +229,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var sourceEntries = await db.VolunteerHistoryEntries
             .AsNoTracking()
             .Where(v => v.UserId == sourceId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceEntries.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_Languages_Move_DedupKeepHighestProficiency()
+    public async Task MergeAsync_Languages_KeepHighestProficiency()
     {
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync(b =>
         {
@@ -260,7 +259,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetLangs = await db.ProfileLanguages
             .AsNoTracking()
             .Where(l => l.UserId == targetId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetLangs.Should().HaveCount(3);
         targetLangs.Single(l => string.Equals(l.LanguageCode, "es", StringComparison.Ordinal)).Proficiency
@@ -299,7 +298,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetPrefs = await db.CommunicationPreferences
             .AsNoTracking()
             .Where(cp => cp.UserId == targetId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetPrefs.Should().HaveCount(2);
         targetPrefs.Single(cp => cp.Category == MessageCategory.VolunteerUpdates).OptedOut
@@ -310,12 +309,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var sourcePrefs = await db.CommunicationPreferences
             .AsNoTracking()
             .Where(cp => cp.UserId == sourceId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourcePrefs.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_EventParticipation_HighestStatusWins_ByEnumPrecedence()
+    public async Task MergeAsync_EventParticipation_HighestStatusWins()
     {
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync(b =>
         {
@@ -342,7 +341,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetEvents = await db.EventParticipations
             .AsNoTracking()
             .Where(ep => ep.UserId == targetId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetEvents.Should().HaveCount(3);
         targetEvents.Single(ep => ep.Year == 2024).Status.Should().Be(ParticipationStatus.Attended);
@@ -352,12 +351,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var sourceEvents = await db.EventParticipations
             .AsNoTracking()
             .Where(ep => ep.UserId == sourceId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceEvents.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_Applications_Move_AllHistorical()
+    public async Task MergeAsync_Applications_MovesAllHistorical()
     {
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync(b =>
         {
@@ -377,18 +376,18 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetApps = await governanceDb.Applications
             .AsNoTracking()
             .Where(a => a.UserId == targetId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         targetApps.Should().HaveCount(3);
 
         var sourceApps = await governanceDb.Applications
             .AsNoTracking()
             .Where(a => a.UserId == sourceId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceApps.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_AuditLog_NotMutated_StaysAtSourceId()
+    public async Task MergeAsync_AuditLog_StaysAtSourceId()
     {
         var description = $"audit-source-action-{Guid.NewGuid():N}";
 
@@ -408,7 +407,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var seededRows = await auditLogDb.AuditLogEntries
             .AsNoTracking()
             .Where(a => a.Description == description)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         seededRows.Should().HaveCount(1);
         seededRows[0].ActorUserId.Should().Be(sourceId);
     }
@@ -425,7 +424,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var db = assertScope.ServiceProvider.GetRequiredService<UsersDbContext>();
 
-        var sourceUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == sourceId, TestContext.Current.CancellationToken);
+        var sourceUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == sourceId);
         sourceUser.Should().NotBeNull();
         sourceUser.MergedToUserId.Should().Be(targetId);
         sourceUser.MergedAt.Should().NotBeNull();
@@ -447,7 +446,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var db = assertScope.ServiceProvider.GetRequiredService<UsersDbContext>();
 
-        var sourceUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == sourceId, TestContext.Current.CancellationToken);
+        var sourceUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == sourceId);
         sourceUser.Should().NotBeNull();
         sourceUser.LockoutEnabled.Should().BeTrue();
         sourceUser.LockoutEnd.Should().NotBeNull("source must be locked out forever after merge");
@@ -455,7 +454,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_ContactFields_Move_DedupOnTypeValue()
+    public async Task MergeAsync_ContactFields_DedupOnTypeValue()
     {
         var (sourceId, targetId) = await Factory.SeedMergeFixtureAsync(b =>
         {
@@ -475,7 +474,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var targetFields = await db.ContactFields
             .AsNoTracking()
             .Where(cf => cf.UserId == targetId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         // Target's two rows plus the source-only Telegram; the source's duplicate Phone was dropped.
         targetFields.Should().HaveCount(3);
@@ -486,12 +485,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var sourceFields = await db.ContactFields
             .AsNoTracking()
             .Where(cf => cf.UserId == sourceId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceFields.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_RoleAssignments_ReFKs_DropsSameKey()
+    public async Task MergeAsync_RoleAssignments_DropSameKey()
     {
         var sharedRole = $"shared-role-{Guid.NewGuid():N}";
         var sourceOnlyRole = $"source-only-role-{Guid.NewGuid():N}";
@@ -517,7 +516,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(ra => ra.UserId == targetId
                 && (ra.RoleName == sharedRole || ra.RoleName == sourceOnlyRole))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetRows.Should().HaveCount(2);
         targetRows.Should().ContainSingle(ra => string.Equals(ra.RoleName, sharedRole, StringComparison.Ordinal));
@@ -527,12 +526,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(ra => ra.UserId == sourceId
                 && (ra.RoleName == sharedRole || ra.RoleName == sourceOnlyRole))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceRows.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_TeamMembers_AddTargetRemoveSource_NonSystemOnly()
+    public async Task MergeAsync_TeamMembers_MoveNonSystemOnly()
     {
         Guid sharedTeamId = Guid.Empty, sourceOnlyTeamId = Guid.Empty;
 
@@ -561,7 +560,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .Where(tm => tm.UserId == targetId && tm.LeftAt == null
                 && (tm.TeamId == sharedTeamId || tm.TeamId == sourceOnlyTeamId))
             .Select(tm => tm.TeamId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         targetActiveTeams.Should().Contain(sharedTeamId);
         targetActiveTeams.Should().Contain(sourceOnlyTeamId);
 
@@ -569,12 +568,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(tm => tm.UserId == sourceId && tm.LeftAt == null
                 && (tm.TeamId == sharedTeamId || tm.TeamId == sourceOnlyTeamId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceActive.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_TeamJoinRequests_Move_DropDuplicateActive()
+    public async Task MergeAsync_TeamJoinRequests_DropDuplicateActive()
     {
         Guid contestedTeamId = Guid.Empty, sourceOnlyTeamId = Guid.Empty;
 
@@ -602,7 +601,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(r => r.UserId == targetId
                 && (r.TeamId == contestedTeamId || r.TeamId == sourceOnlyTeamId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetRequests.Should().HaveCount(2);
         targetRequests.Should().ContainSingle(r => r.TeamId == contestedTeamId);
@@ -612,12 +611,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(r => r.UserId == sourceId
                 && (r.TeamId == contestedTeamId || r.TeamId == sourceOnlyTeamId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceRequests.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_NotificationRecipients_Move_DropDuplicate()
+    public async Task MergeAsync_NotificationRecipients_DropDuplicate()
     {
         Guid sharedNotificationId = Guid.Empty, sourceOnlyNotificationId = Guid.Empty;
 
@@ -642,7 +641,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(nr => nr.UserId == targetId
                 && (nr.NotificationId == sharedNotificationId || nr.NotificationId == sourceOnlyNotificationId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
 
         targetRecipients.Should().HaveCount(2, "duplicate on shared notification dropped, source-only re-FK'd");
         targetRecipients.Should().ContainSingle(nr => nr.NotificationId == sharedNotificationId);
@@ -652,12 +651,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(nr => nr.UserId == sourceId
                 && (nr.NotificationId == sharedNotificationId || nr.NotificationId == sourceOnlyNotificationId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceRecipients.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_CampaignGrants_Move_DedupPerCampaign()
+    public async Task MergeAsync_CampaignGrants_DedupPerCampaign()
     {
         Guid contestedCampaignId, sourceOnlyCampaignId;
 
@@ -691,7 +690,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(g => g.UserId == targetId
                 && (g.CampaignId == contestedCampaignId || g.CampaignId == sourceOnlyCampaignId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         targetGrants.Should().HaveCount(2);
         targetGrants.Should().ContainSingle(g => g.CampaignId == contestedCampaignId);
         targetGrants.Should().ContainSingle(g => g.CampaignId == sourceOnlyCampaignId);
@@ -700,12 +699,12 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
             .AsNoTracking()
             .Where(g => g.UserId == sourceId
                 && (g.CampaignId == contestedCampaignId || g.CampaignId == sourceOnlyCampaignId))
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         sourceGrants.Should().BeEmpty();
     }
 
     [HumansFact(Timeout = 30_000)]
-    public async Task MergeAsync_BudgetAuditLog_NotMutated_StaysAtSourceId()
+    public async Task MergeAsync_BudgetChange_StaysAtSourceId()
     {
         var description = $"budget-source-action-{Guid.NewGuid():N}";
 
@@ -715,7 +714,7 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         {
             var builder = new MergeFixtureBuilder(scope, sourceId, targetId);
             var budgetYearId = builder.SeedBudgetYearNow($"BY-{Guid.NewGuid():N}".Substring(0, 6));
-            builder.WithSourceBudgetAuditLog(budgetYearId, description);
+            builder.WithSourceBudgetChange(budgetYearId, description);
             await builder.SaveAllAsync();
         }
 
@@ -728,16 +727,16 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         var budgetDb = assertScope.ServiceProvider.GetRequiredService<BudgetDbContext>();
 
         // Append-only: the fold never mutates it; chain-follow stitches at read time.
-        var rows = await budgetDb.BudgetAuditLogs
+        var rows = await budgetDb.BudgetChanges
             .AsNoTracking()
             .Where(l => l.Description == description)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         rows.Should().HaveCount(1);
         rows[0].ActorUserId.Should().Be(sourceId);
     }
 
     [HumansFact(Timeout = 60_000)]
-    public async Task MergeAsync_KeepsTheChosenAccount_AndClosesTheLeftoverRequest()
+    public async Task MergeAsync_Accepted_ClosesLeftoverRequest()
     {
         // A leftover request is Target=<new account>, Source=<primary>; the merge keeps whichever account it is told to.
         var (requestId, requestTargetId, requestSourceId) =
@@ -747,16 +746,16 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         await using (var scope = Factory.Services.CreateAsyncScope())
         {
             var sut = scope.ServiceProvider.GetRequiredService<IAccountMergeService>();
-            await sut.MergeAsync(requestSourceId, requestTargetId, adminId, ct: TestContext.Current.CancellationToken); // flip: keep the Source
+            await sut.MergeAsync(requestSourceId, requestTargetId, adminId); // flip: keep the Source
         }
 
         await using var assertScope = Factory.Services.CreateAsyncScope();
         var db = assertScope.ServiceProvider.GetRequiredService<UsersDbContext>();
-        (await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == requestSourceId, TestContext.Current.CancellationToken))!.MergedToUserId
+        (await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == requestSourceId))!.MergedToUserId
             .Should().BeNull("the kept account is never tombstoned");
-        (await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == requestTargetId, TestContext.Current.CancellationToken))!.MergedToUserId
+        (await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == requestTargetId))!.MergedToUserId
             .Should().Be(requestSourceId, "the request target was archived into the chosen survivor");
-        (await db.AccountMergeRequests.AsNoTracking().FirstOrDefaultAsync(r => r.Id == requestId, TestContext.Current.CancellationToken))!.Status
+        (await db.AccountMergeRequests.AsNoTracking().FirstOrDefaultAsync(r => r.Id == requestId))!.Status
             .Should().Be(AccountMergeRequestStatus.Accepted);
     }
 
@@ -765,9 +764,9 @@ public class AcceptAsyncFoldTests(HumansTestDatabase database) : IntegrationTest
         await using var scope = Factory.Services.CreateAsyncScope();
         // The self-service shape: the account that asked is kept and its pending address confirmed.
         var request = await scope.ServiceProvider.GetRequiredService<UsersDbContext>().AccountMergeRequests
-            .AsNoTracking().SingleAsync(r => r.Id == requestId, TestContext.Current.CancellationToken);
+            .AsNoTracking().SingleAsync(r => r.Id == requestId);
         await scope.ServiceProvider.GetRequiredService<IAccountMergeService>().MergeAsync(
             request.TargetUserId, request.SourceUserId, adminUserId,
-            pendingEmailIdToVerify: request.PendingEmailId, ct: TestContext.Current.CancellationToken);
+            pendingEmailIdToVerify: request.PendingEmailId);
     }
 }

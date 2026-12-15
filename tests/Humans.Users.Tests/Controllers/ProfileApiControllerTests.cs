@@ -130,52 +130,15 @@ public class ProfileApiControllerTests
             volunteerHistory: []);
     }
 
-    [HumansTheory]
-    [InlineData("search")]
-    [InlineData("count")]
-    [InlineData("lookup")]
-    public async Task Profile_reads_cancel_during_current_user_resolution(string action)
-    {
-        var viewer = MakeUser(Guid.NewGuid());
-        var targetId = Guid.NewGuid();
-        var profileId = Guid.NewGuid();
-        var sut = BuildSut(viewer);
-        using var request = new CancellationTokenSource();
-        sut.HttpContext.RequestAborted = request.Token;
-        _userService.GetUserInfoAsync(viewer.Id, Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return new ValueTask<UserInfo?>(MakeViewerUserInfo(viewer));
-            });
-        _userService.GetUserInfoAsync(targetId, Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<UserInfo?>(MakeUserInfo(targetId, profileId)));
-        _userService.SearchUsersAsync(Arg.Any<string>(), Arg.Any<PersonSearchFields>(),
-                Arg.Any<int>(), Arg.Any<CancellationToken>())
-            .Returns(new[] { MakeSearchResult(targetId, "Target Burner") });
-
-        Task<IActionResult> ReadAsync() => action switch
-        {
-            "search" => sut.Search("Target", ct: request.Token),
-            "count" => sut.BurnerNameCount("Target", request.Token),
-            _ => sut.GetByUserId(targetId, request.Token)
-        };
-
-        (await ReadAsync()).Should().BeOfType<OkObjectResult>();
-        await request.CancelAsync();
-        Func<Task> abandonedRead = async () => await ReadAsync();
-        await abandonedRead.Should().ThrowAsync<OperationCanceledException>();
-    }
-
     [HumansFact]
-    public async Task Search_returns_401_when_current_user_resolves_to_null()
+    public async Task Search_NoCurrentUser_Returns401()
     {
         // [Authorize] handles no-cookie at the framework layer. This covers the
         // session-valid-but-user-row-gone race: the action must fail closed
         // (401) instead of returning rows with empty details.
         var sut = BuildSut(currentUser: null);
 
-        var result = await sut.Search(q: "David", ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "David");
 
         result.Should().BeOfType<UnauthorizedResult>();
 
@@ -183,11 +146,11 @@ public class ProfileApiControllerTests
             Arg.Any<string>(), Arg.Any<PersonSearchFields>(),
             Arg.Any<int>(), Arg.Any<CancellationToken>());
         await _contactFieldService.DidNotReceive().GetViewerAccessLevelAsync(
-            Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+            Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Search_surfaces_visible_primary_email_as_detail()
+    public async Task Search_VisiblePrimaryEmail_IsDetail()
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -196,23 +159,21 @@ public class ProfileApiControllerTests
                 Arg.Any<PersonSearchFields>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns([MakeSearchResult(targetUserId, "David")]);
 
-        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
 
         _userEmailService.GetVisibleEmailsAsync(targetUserId,
                 ContactFieldVisibility.AllActiveProfiles, Arg.Any<CancellationToken>())
             .Returns([
-                new UserEmailDto(Guid.NewGuid(), "alt@example.com",
-                    IsVerified: true, Provider: null, ProviderKey: null,
+                new UserEmailDto("alt@example.com",
                     IsPrimary: false, Visibility: ContactFieldVisibility.AllActiveProfiles),
-                new UserEmailDto(Guid.NewGuid(), "primary@example.com",
-                    IsVerified: true, Provider: null, ProviderKey: null,
+                new UserEmailDto("primary@example.com",
                     IsPrimary: true, Visibility: ContactFieldVisibility.AllActiveProfiles)
             ]);
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "David", ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "David");
 
         var row = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject.Single();
@@ -221,7 +182,7 @@ public class ProfileApiControllerTests
     }
 
     [HumansFact]
-    public async Task Search_falls_back_to_contact_field_in_priority_order_when_no_visible_email()
+    public async Task Search_NoVisibleEmail_UsesTopContactField()
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -230,13 +191,13 @@ public class ProfileApiControllerTests
                 Arg.Any<PersonSearchFields>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns([MakeSearchResult(targetUserId, "David")]);
 
-        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
         _userEmailService.GetVisibleEmailsAsync(targetUserId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
             .Returns([]);
 
         // Mix of types — Phone must win over Signal regardless of insert order.
-        _contactFieldService.GetVisibleContactFieldsAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetVisibleContactFieldsAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns([
                 new ContactFieldDto(Guid.NewGuid(), ContactFieldType.Signal, "Signal", "signal-handle",
                     ContactFieldVisibility.AllActiveProfiles),
@@ -246,7 +207,7 @@ public class ProfileApiControllerTests
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "David", ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "David");
 
         var row = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject.Single();
@@ -254,7 +215,7 @@ public class ProfileApiControllerTests
     }
 
     [HumansFact]
-    public async Task Search_returns_null_detail_when_viewer_can_see_nothing()
+    public async Task Search_NothingVisible_ReturnsNullDetail()
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -263,16 +224,16 @@ public class ProfileApiControllerTests
                 Arg.Any<PersonSearchFields>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns([MakeSearchResult(targetUserId, "David")]);
 
-        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
         _userEmailService.GetVisibleEmailsAsync(targetUserId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
             .Returns([]);
-        _contactFieldService.GetVisibleContactFieldsAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetVisibleContactFieldsAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns([]);
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "David", ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "David");
 
         result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject
@@ -280,7 +241,7 @@ public class ProfileApiControllerTests
     }
 
     [HumansFact]
-    public async Task Search_skips_obsolete_email_contact_field_type()
+    public async Task Search_ObsoleteEmailContactType_IsSkipped()
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -289,13 +250,13 @@ public class ProfileApiControllerTests
                 Arg.Any<PersonSearchFields>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns([MakeSearchResult(targetUserId, "David")]);
 
-        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
         _userEmailService.GetVisibleEmailsAsync(targetUserId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
             .Returns([]);
 
 #pragma warning disable CS0618 // Verifying the controller skips the obsolete Email enum value.
-        _contactFieldService.GetVisibleContactFieldsAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetVisibleContactFieldsAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns([
                 new ContactFieldDto(Guid.NewGuid(), ContactFieldType.Email, "Email", "obsolete@example.com",
                     ContactFieldVisibility.AllActiveProfiles),
@@ -306,7 +267,7 @@ public class ProfileApiControllerTests
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "David", ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "David");
 
         var row = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject.Single();
@@ -314,7 +275,7 @@ public class ProfileApiControllerTests
     }
 
     [HumansFact]
-    public async Task Search_orders_results_by_relevance_score_then_name()
+    public async Task Search_Results_OrderByScoreThenName()
     {
         // An exact match (Ian) must outrank substring hits (Adrian, Brian…). The service returns matches
         // unordered; the controller must rank by Score desc, then name. Service order here is
@@ -332,16 +293,16 @@ public class ProfileApiControllerTests
                 MakeSearchResult(adrian, "Adrian", score: 60),
             ]);
 
-        _contactFieldService.GetViewerAccessLevelAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
         _userEmailService.GetVisibleEmailsAsync(Arg.Any<Guid>(), Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
             .Returns([]);
-        _contactFieldService.GetVisibleContactFieldsAsync(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+        _contactFieldService.GetVisibleContactFieldsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns([]);
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "Ian", ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "Ian");
 
         var rows = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject.ToList();
@@ -352,7 +313,7 @@ public class ProfileApiControllerTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Search_allowEmail_resolves_exact_email_to_single_row(bool mergedOwner)
+    public async Task Search_AllowEmailExactMatch_ReturnsOneRow(bool mergedOwner)
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -363,31 +324,31 @@ public class ProfileApiControllerTests
             .Returns([UserEmailFixtures.Row(targetUserId, "friend@example.com")]);
         _userService.GetUserInfoAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(MakeUserInfo(resolvedUserId, targetProfileId, burnerName: "Friend")));
-        _contactFieldService.GetViewerAccessLevelAsync(resolvedUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(resolvedUserId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
         _userEmailService.GetVisibleEmailsAsync(resolvedUserId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
             .Returns([]);
-        _contactFieldService.GetVisibleContactFieldsAsync(resolvedUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetVisibleContactFieldsAsync(resolvedUserId, Arg.Any<CancellationToken>())
             .Returns([new ContactFieldDto(Guid.NewGuid(), ContactFieldType.Signal, "Signal", "@friend",
                 ContactFieldVisibility.AllActiveProfiles)]);
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "Friend@Example.com", scope: null, allowEmail: true, ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "Friend@Example.com", scope: null, allowEmail: true);
 
         var row = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject.Single();
         row.UserId.Should().Be(resolvedUserId);
         row.Detail.Should().Be("Signal @friend");
         await _contactFieldService.Received(1).GetViewerAccessLevelAsync(
-            resolvedUserId, viewer.Id, TestContext.Current.CancellationToken);
+            resolvedUserId);
         // Exact-email path must NOT fan out to the name search.
         await _userService.DidNotReceive().SearchUsersAsync(
             Arg.Any<string>(), Arg.Any<PersonSearchFields>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task Search_allowEmail_returns_empty_when_email_unknown()
+    public async Task Search_AllowEmailUnknownAddress_ReturnsEmpty()
     {
         var viewer = MakeUser(Guid.NewGuid());
         _userEmailService.FindByAddressAsync(Arg.Any<string>(), false, true, Arg.Any<CancellationToken>())
@@ -395,14 +356,14 @@ public class ProfileApiControllerTests
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.Search(q: "nobody@example.com", scope: null, allowEmail: true, ct: TestContext.Current.CancellationToken);
+        var result = await sut.Search(q: "nobody@example.com", scope: null, allowEmail: true);
 
         result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeAssignableTo<IEnumerable<HumanLookupSearchResult>>().Subject.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Search_allowEmail_off_does_not_exact_match_email()
+    public async Task Search_AllowEmailOff_SkipsExactEmail()
     {
         var viewer = MakeUser(Guid.NewGuid());
         _userService.SearchUsersAsync(Arg.Any<string>(),
@@ -411,14 +372,14 @@ public class ProfileApiControllerTests
 
         var sut = BuildSut(viewer);
 
-        await sut.Search(q: "friend@example.com", scope: null, allowEmail: false, ct: TestContext.Current.CancellationToken);
+        await sut.Search(q: "friend@example.com", scope: null, allowEmail: false);
 
         await _userEmailService.DidNotReceive().FindByAddressAsync(
             Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task GetByUserId_returns_404_when_full_profile_not_in_cache()
+    public async Task GetByUserId_ProfileNotCached_Returns404()
     {
         var viewer = MakeUser(Guid.NewGuid());
         _userService.GetUserInfoAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
@@ -426,13 +387,13 @@ public class ProfileApiControllerTests
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.GetByUserId(Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await sut.GetByUserId(Guid.NewGuid());
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [HumansFact]
-    public async Task GetByUserId_returns_404_when_profile_is_rejected()
+    public async Task GetByUserId_RejectedProfile_Returns404()
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -443,13 +404,13 @@ public class ProfileApiControllerTests
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.GetByUserId(targetUserId, TestContext.Current.CancellationToken);
+        var result = await sut.GetByUserId(targetUserId);
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [HumansFact]
-    public async Task GetByUserId_returns_picker_row_with_viewer_visible_email()
+    public async Task GetByUserId_VisibleEmail_ReturnsPickerRow()
     {
         var viewer = MakeUser(Guid.NewGuid());
         var targetUserId = Guid.NewGuid();
@@ -457,18 +418,17 @@ public class ProfileApiControllerTests
 
         _userService.GetUserInfoAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<UserInfo?>(MakeUserInfo(targetUserId, targetProfileId, burnerName: "Davey")));
-        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, viewer.Id, Arg.Any<CancellationToken>())
+        _contactFieldService.GetViewerAccessLevelAsync(targetUserId, Arg.Any<CancellationToken>())
             .Returns(ContactFieldVisibility.AllActiveProfiles);
         _userEmailService.GetVisibleEmailsAsync(targetUserId, Arg.Any<ContactFieldVisibility>(), Arg.Any<CancellationToken>())
             .Returns([
-                new UserEmailDto(Guid.NewGuid(), "shared@example.com",
-                    IsVerified: true, Provider: null, ProviderKey: null,
+                new UserEmailDto("shared@example.com",
                     IsPrimary: true, Visibility: ContactFieldVisibility.AllActiveProfiles)
             ]);
 
         var sut = BuildSut(viewer);
 
-        var result = await sut.GetByUserId(targetUserId, TestContext.Current.CancellationToken);
+        var result = await sut.GetByUserId(targetUserId);
 
         var row = result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeOfType<HumanLookupSearchResult>().Subject;

@@ -1,8 +1,6 @@
-using Humans.Testing;
 using Humans.Shifts.Domain;
 using System.Security.Claims;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
 using Humans.Shifts.Services;
 using Humans.Shifts.Contracts;
 using Humans.Teams.Contracts;
@@ -126,7 +124,7 @@ public class ShiftsControllerToggleDayTests
     }
 
     [HumansFact]
-    public async Task SaveAvailability_without_an_active_event_returns_the_localized_error_without_writing()
+    public async Task SaveAvailability_NoActiveEvent_ReturnsLocalizedError()
     {
         var userId = Guid.NewGuid();
         var sut = BuildSut(userId, MakeUserInfo(userId, "Alice", "Alice", "Example"));
@@ -171,19 +169,15 @@ public class ShiftsControllerToggleDayTests
     }
 
     [HumansTheory]
-    [Xunit.InlineData(false, true, true)]
-    [Xunit.InlineData(true, true, true)]
-    [Xunit.InlineData(false, true, false)]
-    [Xunit.InlineData(true, true, false)]
-    [Xunit.InlineData(false, false, true)]
-    [Xunit.InlineData(true, false, true)]
+    [Xunit.InlineData(false, true)]
+    [Xunit.InlineData(true, true)]
+    [Xunit.InlineData(false, false)]
+    [Xunit.InlineData(true, false)]
     public async Task SelectionForms_RejectMalformedListsBeforeReplacingSavedSelections(
-        bool tags, bool malformed, bool viewerExists)
+        bool tags, bool malformed)
     {
         var userId = Guid.NewGuid();
         var sut = BuildSut(userId, MakeUserInfo(userId, "Alice", "Alice", "Example"));
-        if (!viewerExists)
-            _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>()).Returns((UserInfo?)null);
         _burnSettings.GetActiveAsync(Arg.Any<CancellationToken>()).Returns(Event);
         if (malformed) sut.ModelState.AddModelError(tags ? "tagIds[1]" : "dayOffsets[1]", "Invalid selection.");
         var tagId = Guid.NewGuid();
@@ -192,10 +186,9 @@ public class ShiftsControllerToggleDayTests
             ? await sut.SaveTagPreferences(malformed ? [tagId] : null)
             : await sut.SaveAvailability(malformed ? [-2] : null);
 
-        if (!viewerExists) result.Should().BeOfType<ChallengeResult>();
-        else if (malformed) result.Should().BeOfType<BadRequestObjectResult>();
+        if (malformed) result.Should().BeOfType<BadRequestObjectResult>();
         else result.Should().BeOfType<RedirectToActionResult>();
-        if (malformed || !viewerExists)
+        if (malformed)
         {
             await _volunteerTrackingService.DidNotReceiveWithAnyArgs().SetAvailabilityAsync(default, default, default!);
             await _shiftMgmt.DidNotReceiveWithAnyArgs().SetVolunteerTagPreferencesAsync(default, default!);
@@ -249,7 +242,7 @@ public class ShiftsControllerToggleDayTests
             Arg.Any<CancellationToken>()).Returns(outcome);
 
     [HumansFact]
-    public async Task ToggleDay_WhenNotSignedUp_SignsUp_AndSetsSignedUpHeaderTrue()
+    public async Task ToggleDay_NotSignedUp_SignsUp()
     {
         var userId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
@@ -259,7 +252,7 @@ public class ShiftsControllerToggleDayTests
         StubToggleOutcome(new ToggleDaySignupOutcome(SignupResult.Ok(created.Id), true, false, [created]));
         StubBrowseRow(shiftId, userId, SignupStatus.Confirmed);
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         result.Should().BeOfType<PartialViewResult>();
         ctrl.Response.Headers["X-Signed-Up"].ToString().Should().Be("true");
@@ -268,7 +261,7 @@ public class ShiftsControllerToggleDayTests
     }
 
     [HumansFact]
-    public async Task ToggleDay_WhenSignedUp_Bails_AndSetsSignedUpHeaderFalse()
+    public async Task ToggleDay_SignedUp_Bails()
     {
         var userId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
@@ -279,14 +272,14 @@ public class ShiftsControllerToggleDayTests
         StubToggleOutcome(new ToggleDaySignupOutcome(SignupResult.Ok(existing.Id), false, false, []));
         StubBrowseRow(shiftId, userId, rowStatus: null);
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         result.Should().BeOfType<PartialViewResult>();
         ctrl.Response.Headers["X-Signed-Up"].ToString().Should().Be("false");
     }
 
     [HumansFact]
-    public async Task ToggleDay_OnOverlapFail_SetsWarningToast_AndDoesNotSignUp()
+    public async Task ToggleDay_Overlap_SetsWarningToast()
     {
         var userId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
@@ -296,7 +289,7 @@ public class ShiftsControllerToggleDayTests
             SignupResult.Fail("Time conflict on day(s): Mon"), false, false, []));
         StubBrowseRow(shiftId, userId, rowStatus: null);
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         result.Should().BeOfType<PartialViewResult>();
         ctrl.Response.Headers["X-Toast-Type"].ToString().Should().Be("warning");
@@ -315,7 +308,7 @@ public class ShiftsControllerToggleDayTests
         StubToggleOutcome(new ToggleDaySignupOutcome(SignupResult.Ok(pending.Id), true, false, [pending]));
         StubBrowseRow(shiftId, userId, SignupStatus.Pending);
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         result.Should().BeOfType<PartialViewResult>();
         ctrl.Response.Headers["X-Signed-Up"].ToString().Should().Be("true");
@@ -338,21 +331,21 @@ public class ShiftsControllerToggleDayTests
         _burnSettings.GetActiveAsync(Arg.Any<CancellationToken>()).Returns(Event);
         _shiftMgmt.GetBrowseShiftsAsync(Arg.Any<ShiftBrowseQuery>(), Arg.Any<CancellationToken>()).Returns(new List<UrgentShiftInfo>());
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         result.Should().BeAssignableTo<IStatusCodeActionResult>()
             .Which.StatusCode.Should().Be(204);
     }
 
     [HumansFact]
-    public async Task ToggleDay_without_an_active_event_redirects_to_browse_without_mutating_signups()
+    public async Task ToggleDay_NoActiveEvent_RedirectsToBrowse()
     {
         var userId = Guid.NewGuid();
         var ctrl = BuildSut(userId, MakeUserInfo(userId, "Alice", "Alice", "Example"));
         ctrl.Url.Action(Arg.Is<Microsoft.AspNetCore.Mvc.Routing.UrlActionContext>(context =>
             context.Action == nameof(ShiftsController.Index))).Returns("/Shifts");
 
-        var result = await ctrl.ToggleDay(Guid.NewGuid(), Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(Guid.NewGuid());
 
         result.Should().BeAssignableTo<IStatusCodeActionResult>().Which.StatusCode.Should().Be(204);
         ctrl.Response.Headers["X-Redirect"].ToString().Should().Be("/Shifts");
@@ -360,7 +353,7 @@ public class ShiftsControllerToggleDayTests
     }
 
     [HumansFact]
-    public async Task ToggleDay_WithoutDietaryInfo_SignsUp_WithoutRedirect()
+    public async Task ToggleDay_NoDietaryInfo_SignsUpWithoutRedirect()
     {
         // Dietary info is opt-in and never blocks a signup; this member has no dietary answer.
         var userId = Guid.NewGuid();
@@ -371,7 +364,7 @@ public class ShiftsControllerToggleDayTests
         StubToggleOutcome(new ToggleDaySignupOutcome(SignupResult.Ok(created.Id), true, false, [created]));
         StubBrowseRow(shiftId, userId, SignupStatus.Confirmed);
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         result.Should().BeOfType<PartialViewResult>();
         ctrl.Response.Headers["X-Signed-Up"].ToString().Should().Be("true");
@@ -379,13 +372,13 @@ public class ShiftsControllerToggleDayTests
     }
 
     [HumansFact]
-    public async Task ToggleDay_WhenNameMissing_Returns204_WithRedirectHeader()
+    public async Task ToggleDay_NameMissing_Returns204WithRedirect()
     {
         var userId = Guid.NewGuid();
         var shiftId = Guid.NewGuid();
         var ctrl = BuildSut(userId, MakeUserInfo(userId, burner: "", first: "", last: ""));
 
-        var result = await ctrl.ToggleDay(shiftId, Xunit.TestContext.Current.CancellationToken);
+        var result = await ctrl.ToggleDay(shiftId);
 
         var status = result.Should().BeAssignableTo<IStatusCodeActionResult>().Subject;
         status.StatusCode.Should().Be(204);

@@ -3,6 +3,7 @@ using Humans.Base;
 using Humans.Base.Configuration;
 using Humans.Base.Extensions;
 using Humans.Web.ModelBinders;
+using Humans.Base.ModelBinding;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -16,8 +17,6 @@ using AwesomeAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Memory;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.FileProviders;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace Humans.Web.Tests.Infrastructure;
@@ -33,7 +32,7 @@ public sealed class ServiceProviderValidationTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("\t")]
-    public void Email_registration_allows_missing_or_blank_smtp_configuration(string? host)
+    public void EmailRegistration_BlankSmtp_IsAllowed(string? host)
     {
         var configuration = BuildMinimalConfiguration();
         configuration["Email:SmtpHost"] = host;
@@ -48,7 +47,7 @@ public sealed class ServiceProviderValidationTests
     [InlineData("https://example.com/", "/Account/SignInLinkConfirm")]
     [InlineData("https://example.com", "/Account/SignInLinkConfirm")]
     [InlineData("https://example.com/humans/", "/humans/Account/SignInLinkConfirm")]
-    public void Email_link_base_does_not_duplicate_route_separators(string baseUrl, string expectedPath)
+    public void EmailLinkBase_Built_HasSingleSeparators(string baseUrl, string expectedPath)
     {
         var configuration = BuildMinimalConfiguration();
         configuration["Email:BaseUrl"] = baseUrl;
@@ -62,16 +61,19 @@ public sealed class ServiceProviderValidationTests
     }
 
     [HumansFact]
-    public async Task FormBindingErrors_UseTheCurrentRequestCulture()
+    public async Task FormBindingErrors_NameFormatInRequestCulture()
     {
         var originalCulture = CultureInfo.CurrentUICulture;
         try
         {
             var registrations = new ServiceCollection().AddLogging().AddLocalization();
             Extensions.InfrastructureServiceCollectionExtensions.AddHumansInfrastructure(
-                registrations, BuildMinimalConfiguration(), new StubHostEnvironment());
+                registrations, BuildMinimalConfiguration());
             registrations.AddMvcCore(options =>
-                options.ModelBinderProviders.Insert(0, new LocalDateTimeModelBinderProvider()))
+                {
+                    options.ModelBinderProviders.Insert(0, new LocalDateTimeModelBinderProvider());
+                    options.ModelBinderProviders.Insert(0, new DotDecimalModelBinderProvider());
+                })
                 .AddViews().AddDataAnnotations();
             using var services = registrations.BuildServiceProvider();
             var metadataProvider = services.GetRequiredService<IModelMetadataProvider>();
@@ -94,16 +96,19 @@ public sealed class ServiceProviderValidationTests
                 var numericInput = services.GetRequiredService<IHtmlGenerator>().GenerateTextBox(
                     viewContext, metadataProvider.GetModelExplorerForType(typeof(double), 1.5),
                     "Value", value: 1.5, format: null, htmlAttributes: null);
-                var numberMessage = localizer["Validation_Number"];
+                var numberMessage = localizer["Validation_Format_Decimal"];
                 numberMessage.ResourceNotFound.Should().BeFalse();
                 numericInput.Attributes["data-val-number"].Should().Be(numberMessage.Value);
 
                 foreach (var (type, value, key) in new[]
                 {
-                    (typeof(int), "not-a-number", "Validation_InvalidValue"),
+                    (typeof(int), "not-a-number", "Validation_Format_WholeNumber"),
                     (typeof(int), "", "Validation_Required"),
-                    (typeof(LocalDate?), "not-a-date", "Validation_InvalidValue"),
-                    (typeof(LocalDateTime?), "not-a-date", "Validation_InvalidValue"),
+                    (typeof(decimal), "60,50", "Validation_Format_Decimal"),
+                    (typeof(double?), "1.234,5", "Validation_Format_Decimal"),
+                    (typeof(LocalDate?), "not-a-date", "Validation_Format_Date"),
+                    (typeof(LocalDateTime?), "not-a-date", "Validation_Format_DateTime"),
+                    (typeof(Guid), "not-an-id", "Validation_InvalidValue"),
                 })
                 {
                     var metadata = metadataProvider.GetMetadataForType(type);
@@ -126,8 +131,11 @@ public sealed class ServiceProviderValidationTests
                     context.Result.IsModelSet.Should().BeFalse();
                     var expected = localizer[key];
                     expected.ResourceNotFound.Should().BeFalse();
+                    var message = key.StartsWith("Validation_Format_", StringComparison.Ordinal)
+                        ? localizer["Validation_Format_Unreadable", value] + " " + expected
+                        : expected.Value;
                     context.ModelState["Value"]!.Errors.Should().ContainSingle()
-                        .Which.ErrorMessage.Should().Be(expected.Value);
+                        .Which.ErrorMessage.Should().Be(message);
                 }
             }
         }
@@ -156,13 +164,5 @@ public sealed class ServiceProviderValidationTests
         var builder = new ConfigurationBuilder();
         builder.Add(new MemoryConfigurationSource { InitialData = inMemory });
         return builder.Build();
-    }
-
-    private sealed class StubHostEnvironment : IHostEnvironment
-    {
-        public string EnvironmentName { get; set; } = "Development";
-        public string ApplicationName { get; set; } = "Humans.Web";
-        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
-        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
     }
 }

@@ -1,25 +1,15 @@
 using Humans.Governance.Domain;
 using Humans.Governance.Contracts;
+using Humans.Governance.Services.Dtos;
 using NodaTime;
 
 namespace Humans.Governance.Models;
 
 internal sealed class ApplicationIndexViewModel
 {
-    public List<ApplicationSummaryViewModel> Applications { get; set; } = [];
+    public IReadOnlyList<UserApplicationSnapshot> Applications { get; set; } = [];
     public bool CanSubmitNew { get; set; }
     public bool IsApprovedColaborador { get; set; }
-}
-
-internal sealed class ApplicationSummaryViewModel
-{
-    public Guid Id { get; set; }
-    public ApplicationStatus Status { get; set; }
-    public MembershipTier MembershipTier { get; set; }
-    public DateTime SubmittedAt { get; set; }
-    public DateTime? ResolvedAt { get; set; }
-    public LocalDate? TermExpiresAt { get; set; }
-    public string StatusBadgeClass { get; set; } = "bg-secondary";
 }
 
 internal abstract class ApplicationDetailViewModelBase
@@ -31,24 +21,16 @@ internal abstract class ApplicationDetailViewModelBase
     public string? SignificantContribution { get; set; }
     public string? RoleUnderstanding { get; set; }
     public MembershipTier MembershipTier { get; set; }
-    public DateTime SubmittedAt { get; set; }
+    public Instant SubmittedAt { get; set; }
     public Guid? ReviewedByUserId { get; set; }
     public string? DecisionNote { get; set; }
-    public List<ApplicationHistoryViewModel> History { get; set; } = [];
+    public IReadOnlyList<ApplicationStateHistoryDto> History { get; set; } = [];
 }
 
 internal sealed class ApplicationDetailViewModel : ApplicationDetailViewModelBase
 {
-    public DateTime? ResolvedAt { get; set; }
+    public Instant? ResolvedAt { get; set; }
     public bool CanWithdraw { get; set; }
-}
-
-internal sealed class ApplicationHistoryViewModel
-{
-    public ApplicationStatus Status { get; set; }
-    public DateTime ChangedAt { get; set; }
-    public Guid ChangedByUserId { get; set; }
-    public string? Notes { get; set; }
 }
 
 internal sealed class ApplicationCreateViewModel

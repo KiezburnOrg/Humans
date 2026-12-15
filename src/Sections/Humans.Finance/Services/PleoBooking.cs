@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
 using Humans.Finance.Contracts;
@@ -48,6 +48,7 @@ internal sealed partial class PleoBooking(
     IFinanceRepository repo,
     IAuditLogService audit,
     PleoBookingState state,
+    FinanceCaller financeCaller,
     IClock clock,
     ILogger<PleoBooking> logger) : IApplicationService
 {
@@ -67,7 +68,7 @@ internal sealed partial class PleoBooking(
     /// <summary><see cref="IHoldedWrite.PayPurchaseDocumentAsync"/>'s ref for a payment Holded took without an id.</summary>
     private const string UnconfirmedRef = "unconfirmed:";
 
-    private const string AuditEntityType = "PleoEntry";
+    private const string AuditSubjectType = "PleoEntry";
     private const string JobName = "pleo-booking";
 
     private DateTimeZone OrgZone => orgTimeZone.Zone;
@@ -131,7 +132,7 @@ internal sealed partial class PleoBooking(
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(e.Note)) parts.Add($"Nota / note: {e.Note.Trim()}");
         if (!string.IsNullOrWhiteSpace(e.Cardholder)) parts.Add($"Titular / cardholder: {e.Cardholder.Trim()}");
-        return parts.Count == 0 ? null : string.Join("\n", parts);
+        return parts.Count == 0 ? null : string.Join('\n', parts);
     }
 
     internal static string ReceiptFileName(string receiptId, string contentType) => "pleo-" + receiptId + contentType switch
@@ -290,7 +291,7 @@ internal sealed partial class PleoBooking(
             var corrections = Corrections(id, current, -amount, held, names);
             if (corrections.Count > 0)
                 changes.Add(new PleoChangeRow(id, row.Entry, held,
-                    string.Join("; ", corrections.Select(c => c.Description[(c.Description.IndexOf(':') + 2)..])),
+                    string.Join("; ", corrections.Select(c => c.Description[(c.Description.IndexOf(':', StringComparison.Ordinal) + 2)..])),
                     corrections));
         }
         return changes;
@@ -360,7 +361,6 @@ internal sealed partial class PleoBooking(
             NotConfigured(await repo.GetSettingsAsync(ct)),
             view,
             readyByAccount,
-            names,
             state.Run);
     }
 
@@ -372,8 +372,9 @@ internal sealed partial class PleoBooking(
     }
 
     /// <summary>Blank clears a value, which switches Pleo booking off. Audited.</summary>
-    public async Task SaveSettingsAsync(string? contactId, string? treasuryId, Guid actorUserId, CancellationToken ct = default)
+    public async Task SaveSettingsAsync(string? contactId, string? treasuryId, CancellationToken ct = default)
     {
+        var actorUserId = await financeCaller.RequireFinanceAdminAsync(ct);
         static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
         var settings = await repo.GetSettingsAsync(ct);
         settings.PleoHoldedContactId = Clean(contactId);
@@ -517,7 +518,7 @@ internal sealed partial class PleoBooking(
             lines.Add(line);
             await AuditAsync(FinanceAuditActions.PleoEntryBooked,
                 $"Pleo {row.Entry.Id} ({row.Entry.MerchantName}, {row.Date.ToInvariantDate()}): purchase {Number(row.Entry.Id)} "
-                + $"on {row.Account} for {row.Amount.ToEuro()}, paid from {PleoTreasury}, {line.Receipts} receipt(s) — "
+                + string.Create(CultureInfo.InvariantCulture, $"on {row.Account} for {row.Amount.ToEuro()}, paid from {PleoTreasury}, {line.Receipts} receipt(s) — ")
                 + $"{line.Outcome}{(line.Error is null ? "" : ": " + line.Error)}", actor);
             progress(null);
             if (stop) return "Stopped: Holded did not answer.";
@@ -755,6 +756,6 @@ internal sealed partial class PleoBooking(
 
     private Task AuditAsync(AuditActionDefinition action, string text, Guid? actor) =>
         actor is { } a
-            ? audit.LogAsync(action, AuditEntityType, Guid.Empty, text, a)
-            : audit.LogAsync(action, AuditEntityType, Guid.Empty, text, JobName);
+            ? audit.LogAsync(action, AuditSubjectType, Guid.Empty, text, a)
+            : audit.LogAsync(action, AuditSubjectType, Guid.Empty, text, JobName);
 }

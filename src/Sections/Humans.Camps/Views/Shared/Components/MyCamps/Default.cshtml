@@ -1,8 +1,31 @@
 @model Humans.Camps.Models.MyCampsViewModel
 
+@if (Model.Affiliation is { } affiliation)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            @if (affiliation.CampId is null)
+            {
+                <a asp-controller="FreeCamping" asp-action="Index">@Localizer["Camps_Plans_Hub"]</a>
+            }
+            else
+            {
+                @affiliation.CampName
+            }
+        </div>
+    </div>
+}
+
+@if (Model.Plan is { } plan)
+{
+    <partial name="~/Views/Shared/Components/MyCamps/_CampingPlan.cshtml" model="plan" />
+}
+
+@if (Model.Events.Count > 0)
+{
 <div class="card mb-3">
     <div class="card-header">
-        <h5 class="mb-0"><i class="fa-solid fa-campground me-1"></i> @Localizer["Camps_MyCamps_Title"]</h5>
+        <h2 class="h5 mb-0"><i class="fa-solid fa-campground me-1"></i> @Localizer["Camps_MyCamps_Title"]</h2>
     </div>
     <div class="card-body p-0">
         @foreach (var group in Model.Events)
@@ -14,7 +37,7 @@
                 @foreach (var membership in group.Memberships)
                 {
                     <li class="list-group-item d-flex justify-content-between align-items-center">
-                        <a asp-controller="Camp" asp-action="Details" asp-route-slug="@membership.CampSlug">
+                        <a asp-controller="Camp" asp-action="SeasonDetails" asp-route-slug="@membership.CampSlug" asp-route-eventSettingsId="@group.EventSettingsId">
                             @membership.CampName
                         </a>
                         @switch (membership.Status)
@@ -32,3 +55,4 @@
         }
     </div>
 </div>
+}

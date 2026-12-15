@@ -15,24 +15,11 @@ public sealed class ConcurrencyTokenAnalyzerTests
         }
         """;
 
-    // The analyzer downgrades to a warning when the containing type carries
-    // [Grandfathered("HUM0007", …)]; the stub lets the synthetic compilation resolve it.
-    private const string GrandfatheredStub = """
-        namespace Humans.Base.Attributes
-        {
-            [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-            public sealed class GrandfatheredAttribute : System.Attribute
-            {
-                public GrandfatheredAttribute(string ruleId, string justification, string since, string issueRef) { }
-            }
-        }
-        """;
-
     private static bool IsHum0007(Microsoft.CodeAnalysis.Diagnostic d) =>
         string.Equals(d.Id, ConcurrencyTokenAnalyzer.DiagnosticId, StringComparison.Ordinal);
 
     [HumansFact]
-    public async Task Fires_on_IsConcurrencyToken_in_live_infrastructure_source()
+    public async Task Analyze_IsConcurrencyToken_Fires()
     {
         var source = EfStub + """
 
@@ -55,7 +42,7 @@ public sealed class ConcurrencyTokenAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Fires_on_IsRowVersion_in_live_infrastructure_source()
+    public async Task Analyze_IsRowVersion_Fires()
     {
         var source = EfStub + """
 
@@ -78,7 +65,7 @@ public sealed class ConcurrencyTokenAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Fires_on_ConcurrencyCheck_attribute_in_live_domain_source()
+    public async Task Analyze_ConcurrencyCheckAttribute_Fires()
     {
         var source = """
             using System.ComponentModel.DataAnnotations;
@@ -102,7 +89,7 @@ public sealed class ConcurrencyTokenAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Fires_on_Timestamp_attribute_in_live_domain_source()
+    public async Task Analyze_TimestampAttribute_Fires()
     {
         var source = """
             using System.ComponentModel.DataAnnotations;
@@ -126,7 +113,7 @@ public sealed class ConcurrencyTokenAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_in_migration_namespace()
+    public async Task Analyze_MigrationNamespace_IsSilent()
     {
         var source = EfStub + """
 
@@ -149,7 +136,7 @@ public sealed class ConcurrencyTokenAnalyzerTests
     }
 
     [HumansFact]
-    public async Task Does_not_fire_on_same_named_non_EF_method()
+    public async Task Analyze_SameNamedNonEfMethod_IsSilent()
     {
         var source = """
             namespace Humans.Infrastructure.Services
@@ -172,95 +159,5 @@ public sealed class ConcurrencyTokenAnalyzerTests
             source);
 
         diagnostics.Should().BeEmpty();
-    }
-
-    [HumansFact]
-    public async Task Downgrades_EF_call_to_warning_when_class_has_Grandfathered_for_HUM0007()
-    {
-        var source = EfStub + GrandfatheredStub + """
-
-            namespace Humans.Infrastructure.Data.Configurations.Users
-            {
-                [Humans.Base.Attributes.Grandfathered(
-                    ruleId: "HUM0007",
-                    justification: "Pre-rule row-version pending removal.",
-                    since: "2026-05-25",
-                    issueRef: "nobodies-collective/Humans#0")]
-                public class UserConfiguration
-                {
-                    public void Configure(Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder builder) =>
-                        builder.IsConcurrencyToken();
-                }
-            }
-            """;
-
-        var diagnostics = await AnalyzerTestHarness.RunAsync(
-            new ConcurrencyTokenAnalyzer(),
-            "Humans.Infrastructure",
-            source);
-
-        var hits = diagnostics.Where(IsHum0007).ToList();
-        hits.Should().ContainSingle();
-        hits[0].Severity.Should().Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning);
-    }
-
-    [HumansFact]
-    public async Task Downgrades_attribute_to_warning_when_class_has_Grandfathered_for_HUM0007()
-    {
-        var source = GrandfatheredStub + """
-
-            namespace Humans.Domain.Entities
-            {
-                [Humans.Base.Attributes.Grandfathered(
-                    ruleId: "HUM0007",
-                    justification: "Pre-rule concurrency check pending removal.",
-                    since: "2026-05-25",
-                    issueRef: "nobodies-collective/Humans#0")]
-                public class User
-                {
-                    [System.ComponentModel.DataAnnotations.ConcurrencyCheck]
-                    public string Name { get; set; } = "";
-                }
-            }
-            """;
-
-        var diagnostics = await AnalyzerTestHarness.RunAsync(
-            new ConcurrencyTokenAnalyzer(),
-            "Humans.Domain",
-            source);
-
-        var hits = diagnostics.Where(IsHum0007).ToList();
-        hits.Should().ContainSingle();
-        hits[0].Severity.Should().Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Warning);
-    }
-
-    [HumansFact]
-    public async Task Grandfathered_for_a_different_rule_still_fires_error()
-    {
-        var source = EfStub + GrandfatheredStub + """
-
-            namespace Humans.Infrastructure.Data.Configurations.Users
-            {
-                [Humans.Base.Attributes.Grandfathered(
-                    ruleId: "HUM0042",
-                    justification: "Different rule.",
-                    since: "2026-05-25",
-                    issueRef: "nobodies-collective/Humans#0")]
-                public class UserConfiguration
-                {
-                    public void Configure(Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder builder) =>
-                        builder.IsConcurrencyToken();
-                }
-            }
-            """;
-
-        var diagnostics = await AnalyzerTestHarness.RunAsync(
-            new ConcurrencyTokenAnalyzer(),
-            "Humans.Infrastructure",
-            source);
-
-        var hits = diagnostics.Where(IsHum0007).ToList();
-        hits.Should().ContainSingle();
-        hits[0].Severity.Should().Be(Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
     }
 }

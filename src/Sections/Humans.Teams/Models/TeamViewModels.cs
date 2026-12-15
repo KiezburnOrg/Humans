@@ -1,4 +1,4 @@
-using Humans.Teams.Domain;
+using JetBrains.Annotations;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using System.ComponentModel.DataAnnotations;
 using Humans.Teams.Contracts;
@@ -12,37 +12,12 @@ namespace Humans.Teams.Models;
 
 internal sealed class TeamIndexViewModel
 {
-    public List<TeamSummaryViewModel> MyTeams { get; set; } = [];
-    public List<TeamSummaryViewModel> Departments { get; set; } = [];
-    public List<TeamSummaryViewModel> SystemTeams { get; set; } = [];
-    public List<TeamSummaryViewModel> HiddenTeams { get; set; } = [];
+    public List<TeamDirectorySummary> MyTeams { get; set; } = [];
+    public List<TeamDirectorySummary> Departments { get; set; } = [];
+    public List<TeamDirectorySummary> SystemTeams { get; set; } = [];
+    public List<TeamDirectorySummary> HiddenTeams { get; set; } = [];
     public bool CanCreateTeam { get; set; }
     public bool IsAuthenticated { get; set; }
-}
-
-internal sealed class TeamTreeViewModel
-{
-    public IReadOnlyList<TeamTreeNode> Departments { get; init; } = [];
-}
-
-internal sealed class TeamSummaryViewModel
-{
-    public Guid Id { get; set; }
-    public string Name { get; set; } = string.Empty;
-    public string? Description { get; set; }
-    public string Slug { get; set; } = string.Empty;
-    public int MemberCount { get; set; }
-    public bool IsSystemTeam { get; set; }
-    public bool IsHidden { get; set; }
-    public bool RequiresApproval { get; set; }
-    public bool IsPublicPage { get; set; }
-    public bool IsCurrentUserMember { get; set; }
-    public bool IsCurrentUserCoordinator { get; set; }
-    public string? ParentTeamName { get; set; }
-    public string? ParentTeamSlug { get; set; }
-
-    /// <summary>Groups sub-teams under their parent.</summary>
-    public string SortKey => ParentTeamName is not null ? $"{ParentTeamName} - {Name}" : Name;
 }
 
 internal sealed class TeamDetailViewModel
@@ -55,7 +30,7 @@ internal sealed class TeamDetailViewModel
     public bool RequiresApproval { get; set; }
     public bool IsSystemTeam { get; set; }
     public SystemTeamType? SystemTeamType { get; set; }
-    public DateTime CreatedAt { get; set; }
+    public Instant CreatedAt { get; set; }
 
     public TeamPageTeamLink? ParentTeam { get; init; }
     public IReadOnlyList<TeamPageTeamLink> ChildTeams { get; init; } = [];
@@ -64,12 +39,10 @@ internal sealed class TeamDetailViewModel
     public List<TeamResourceLinkViewModel> Resources { get; set; } = [];
     public List<TeamRoleDefinitionViewModel> RoleDefinitions { get; set; } = [];
 
-    public bool IsPublicPage { get; set; }
     public bool ShowCoordinatorsOnPublicPage { get; set; }
-    public string? PageContent { get; set; }
     public string? PageContentHtml { get; set; }
     public List<CallToAction>? CallsToAction { get; set; }
-    public DateTime? PageContentUpdatedAt { get; set; }
+    public Instant? PageContentUpdatedAt { get; set; }
     public Guid? PageContentUpdatedByUserId { get; set; }
 
     public bool IsAuthenticated { get; set; }
@@ -92,23 +65,16 @@ internal sealed class TeamDetailViewModel
     public Guid? ViewerUserId { get; init; }
 
     /// <summary>Departments only.</summary>
-    public List<ChildTeamMemberViewModel> SubteamLeads { get; set; } = [];
+    public IReadOnlyList<TeamPageChildTeamMemberSummary> SubteamLeads { get; set; } = [];
 
     /// <summary>Departments only.</summary>
-    public List<ChildTeamMemberViewModel> ChildTeamMembers { get; set; } = [];
-}
-
-internal sealed class ChildTeamMemberViewModel
-{
-    public Guid UserId { get; set; }
-    public string ChildTeamName { get; set; } = string.Empty;
-    public string? RoleTitle { get; set; }
+    public IReadOnlyList<TeamPageChildTeamMemberSummary> ChildTeamMembers { get; set; } = [];
 }
 
 internal sealed class TeamMemberViewModel
 {
     public Guid UserId { get; set; }
-    public DateTime JoinedAt { get; set; }
+    public Instant JoinedAt { get; set; }
     public bool IsCoordinator { get; set; }
 
     public string? NobodiesTeamEmail { get; set; }
@@ -120,7 +86,7 @@ internal sealed class TeamMemberViewModel
 internal sealed class MyTeamsViewModel
 {
     public List<MyTeamMembershipViewModel> Memberships { get; set; } = [];
-    public List<TeamJoinRequestSummaryViewModel> PendingRequests { get; set; } = [];
+    public IReadOnlyList<TeamJoinRequestSnapshot> PendingRequests { get; set; } = [];
 }
 
 internal sealed class MyTeamMembershipViewModel
@@ -129,18 +95,9 @@ internal sealed class MyTeamMembershipViewModel
     public string TeamSlug { get; set; } = string.Empty;
     public bool IsSystemTeam { get; set; }
     public bool IsCoordinator { get; set; }
-    public DateTime JoinedAt { get; set; }
+    public Instant JoinedAt { get; set; }
     public bool CanLeave { get; set; }
     public int PendingRequestCount { get; set; }
-}
-
-internal sealed class TeamJoinRequestSummaryViewModel
-{
-    public Guid Id { get; set; }
-    public string TeamName { get; set; } = string.Empty;
-    public string TeamSlug { get; set; } = string.Empty;
-    public string StatusBadgeClass { get; set; } = "bg-secondary";
-    public DateTime RequestedAt { get; set; }
 }
 
 internal sealed class JoinTeamViewModel
@@ -152,14 +109,6 @@ internal sealed class JoinTeamViewModel
 
     [StringLength(2000, ErrorMessage = "Validation_MaxLength")]
     public string? Message { get; set; }
-}
-
-internal sealed class TeamJoinRequestViewModel
-{
-    public Guid Id { get; set; }
-    public Guid UserId { get; set; }
-    public string? Message { get; set; }
-    public DateTime RequestedAt { get; set; }
 }
 
 internal sealed class CreateTeamViewModel : TeamFormViewModelBase;
@@ -236,7 +185,7 @@ internal sealed class TeamMembersViewModel
     /// </summary>
     public List<Guid> AllMemberUserIds { get; set; } = [];
 
-    public List<TeamJoinRequestViewModel> PendingRequests { get; set; } = [];
+    public IReadOnlyList<TeamJoinRequestSnapshot> PendingRequests { get; set; } = [];
     public bool CanManageRoles { get; set; }
     public bool CanProvisionEmails { get; set; }
 
@@ -291,9 +240,7 @@ internal sealed class TeamRoleDefinitionViewModel
 
     public HashSet<Guid> AssignedUserIds { get; set; } = [];
 
-    public static TeamRoleDefinitionViewModel FromSnapshot(
-        TeamRoleDefinitionSnapshot d,
-        IReadOnlyCollection<TeamMemberViewModel> teamMembers)
+    public static TeamRoleDefinitionViewModel FromSnapshot(TeamRoleDefinitionSnapshot d)
     {
         var slots = new List<TeamRoleSlotViewModel>();
         var assignedUserIds = new HashSet<Guid>();
@@ -353,7 +300,6 @@ internal sealed class RoleManagementViewModel
     public bool CanManage { get; set; }
     public bool CanToggleManagement { get; set; }
     public List<TeamRoleDefinitionViewModel> RoleDefinitions { get; set; } = [];
-    public List<TeamMemberViewModel> TeamMembers { get; set; } = [];
 
     /// <summary>
     /// Burner names resolved by the controller: an exception to the no-copied-display-name rule, because option text
@@ -368,6 +314,7 @@ internal sealed class TeamMemberDropdownItem
     public string BurnerName { get; set; } = string.Empty;
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class CreateRoleDefinitionModel
 {
     public string Name { get; set; } = string.Empty;
@@ -386,6 +333,7 @@ internal sealed class CreateRoleDefinitionModel
     public RolePeriod Period { get; set; } = RolePeriod.YearRound;
 }
 
+[UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 internal sealed class EditRoleDefinitionModel
 {
     public string Name { get; set; } = string.Empty;
@@ -438,7 +386,8 @@ internal sealed class AdminTeamListViewModel
     public List<AdminTeamViewModel> System { get; set; } = [];
     public List<AdminTeamViewModel> Hidden { get; set; } = [];
 
-    public bool HasAnyTeams => Departments.Count + System.Count + Hidden.Count > 0;
+    public int TotalCount => Departments.Count + System.Count + Hidden.Count;
+    public bool HasAnyTeams => TotalCount > 0;
 }
 
 internal sealed class AdminTeamViewModel
@@ -452,11 +401,10 @@ internal sealed class AdminTeamViewModel
     public SystemTeamType? SystemTeamType { get; set; }
     public int MemberCount { get; set; }
     public int PendingRequestCount { get; set; }
-    public bool HasMailGroup { get; set; }
     public string? GoogleGroupEmail { get; set; }
     public int DriveResourceCount { get; set; }
     public int RoleSlotCount { get; set; }
-    public DateTime CreatedAt { get; set; }
+    public Instant CreatedAt { get; set; }
     public bool IsChildTeam { get; set; }
     public bool IsHidden { get; set; }
 }

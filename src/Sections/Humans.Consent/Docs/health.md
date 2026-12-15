@@ -25,7 +25,7 @@ account state, the teams and the member's mail.
 | My data | "What have I signed; is my deletion pending?" | `/Consent/MyData` over the internal dashboard read |
 | Required-document set | "What is required, per team, right now?" | `ILegalDocumentSyncManagement` internal reads, all views over one cached active+required set |
 | Repository access | "Can the legal-document source be reached?" | `Health/GitHubHealthCheck`, registered as `github` through `ISectionHealthChecks` |
-| Keep documents current | "Has the source changed? Pull it." | the internal sync surface, the sync runner, the sync and reminder Hangfire jobs at 04:00 |
+| Keep documents current | "Has the source changed? Pull it." | the internal sync surface, the sync runner, the sync and reminder Cron jobs at 04:00 and 04:05 |
 | Admin CRUD | "Create/edit/archive/sync a document" | `IAdminLegalDocumentService`, the routes under `/Legal/Admin/Documents` |
 | Public statutes | "Show the published statutes/terms" | `ILegalDocumentService`, `/Legal/{slug?}`, GitHub-direct, no DB |
 | Coordinator review | "Who is waiting for a coordinator, and what do I do about them?" | `IConsentReviewQueueService` (internal), `/Consent/ReviewQueue` and `/Consent/ReviewQueue/{userId}`; reject goes to `IOnboardingIntake.RejectSignupAsync` |
@@ -34,7 +34,7 @@ account state, the teams and the member's mail.
 Owned tables: `legal_documents`, `document_versions`, `consent_records` (append-only, DB
 triggers), `consent_reviews`, `consent_reminders`. Cross-section calls out: Teams (names,
 members), Users (info, merge chains, rejected state for the legacy copy), Governance (required
-teams, completion), Notifications (fan-out), Email (two templates), AuditLog, HumanLifecycle
+teams, completion), Notifications (fan-out), Email (two templates), Audit, HumanLifecycle
 (suspension restore). Calls in: Onboarding (reject record, `Pending` threshold), Governance (required
 versions), Onboarding's widget (embeds the signing step). Config read:
 `GitHubSettings`, `EmailSettings` (reminder windows), `Email:DpoAddress`.
@@ -55,7 +55,7 @@ Three aggregates and one content proxy, each with a single writer:
   and the membership calculator, and writes through the section's own
   `IConsentWrite`. It owns no repository.
 - **Statutes proxy**: `LegalDocumentService`, GitHub to IMemoryCache, no DB.
-- Controllers translate only; jobs are schedule + metric + failure boundary over the sync runner
+- Controllers translate only; jobs are schedule + failure boundary over the sync runner
   and the reminder pass. Both jobs are internal: the section registers and schedules them itself.
 
 ## Invariants
@@ -140,7 +140,7 @@ Three aggregates and one content proxy, each with a single writer:
 - **The issue queue key is `Legal`**: stored issue rows carry the section's old name.
 - **`ConsentResource` must stay `namespace Humans.Consent`** and public (localization manifest
   naming).
-- **Reminder at 04:00, suspension (Users) at 04:30**: the half-hour gap is the design.
+- **Reminder at 04:05, suspension (Users) at 04:30**: the gap is the design.
 
 ## History
 

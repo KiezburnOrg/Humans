@@ -27,7 +27,7 @@ namespace Humans.Surveys.Tests.Models;
 public sealed class SurveyIdentityViewTests
 {
     [HumansFact]
-    public async Task ResultsAndInvitations_RenderCanonicalIdentity_AndEncodeNames()
+    public async Task IdentityViews_Names_AreEncoded()
     {
         using var culture = new CultureScope("en");
         var known = Guid.NewGuid();
@@ -64,7 +64,7 @@ public sealed class SurveyIdentityViewTests
     [Xunit.InlineData(false, false)]
     [Xunit.InlineData(true, false)]
     [Xunit.InlineData(true, true)]
-    public async Task AnonymousAndSecretBallotResults_DoNotResolveRespondentIdentities(bool vote, bool embargoed)
+    public async Task Results_AnonymousOrVote_ResolvesNoRespondentIdentity(bool vote, bool embargoed)
     {
         var users = Substitute.For<IUserService>();
         var model = new SurveyResultsViewModel

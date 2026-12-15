@@ -1,3 +1,5 @@
+using JetBrains.Annotations;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using AwesomeAssertions;
 using Humans.Base.Attributes;
@@ -60,6 +62,18 @@ public class ViewComponentSlotContractTests
     }
 
     [HumansFact]
+    public void RolesCard_Component_BindsRolesCardArgs()
+    {
+        var property = typeof(Roles.Contracts.RolesCard).GetProperty(nameof(Roles.Contracts.RolesCard.Component))!;
+        var attribute = property.GetCustomAttribute<ViewComponentSlotAttribute>();
+
+        attribute.Should().NotBeNull();
+        attribute.Args.Should().Be(typeof(Roles.Contracts.RolesCardArgs));
+        CheckComponentContract(Roles.Contracts.RolesCard.Component, attribute, "RolesCard.Component", isSingleContributor: true)
+            .Should().BeEmpty();
+    }
+
+    [HumansFact]
     public void ACheckedComponent_MissingANonOptionalArgument_Fails()
     {
         var failures = CheckComponentContract(
@@ -84,7 +98,7 @@ public class ViewComponentSlotContractTests
     }
 
     [HumansFact]
-    public void ACheckedComponent_OptionalParameterWithATypeMismatchedProperty_Fails()
+    public void CheckedComponent_MismatchedOptionalParameter_Fails()
     {
         // The parameter is optional, so presence alone would pass; a same-named property of the wrong type is drift.
         var failures = CheckComponentContract(
@@ -97,7 +111,7 @@ public class ViewComponentSlotContractTests
     }
 
     [HumansFact]
-    public void ASingleContributorSlot_WithAnArgsPropertyThatBindsToNoParameter_Fails()
+    public void SingleContributorSlot_UnboundArgsProperty_Fails()
     {
         var failures = CheckComponentContract(
             typeof(FakeSingleParameterViewComponent),
@@ -109,7 +123,7 @@ public class ViewComponentSlotContractTests
     }
 
     [HumansFact]
-    public void AFanoutSlot_WithAnArgsPropertyThatBindsToNoParameter_Passes()
+    public void FanoutSlot_UnboundArgsProperty_Passes()
     {
         // MVC ignores args properties a fanout contributor's Invoke doesn't declare.
         var failures = CheckComponentContract(
@@ -121,30 +135,37 @@ public class ViewComponentSlotContractTests
         failures.Should().BeEmpty();
     }
 
+    [UsedImplicitly(ImplicitUseKindFlags.Access, ImplicitUseTargetFlags.WithMembers)]
     private sealed record FakeArgs(Guid UserId);
 
+    [UsedImplicitly(ImplicitUseKindFlags.Access, ImplicitUseTargetFlags.WithMembers)]
     private sealed record FakeStringUserIdArgs(string UserId);
 
+    [UsedImplicitly(ImplicitUseKindFlags.Access, ImplicitUseTargetFlags.WithMembers)]
     private sealed record FakeArgsWithExtraProperty(Guid UserId, string Extra);
 
+    [SuppressMessage("Style", "IDE0060", Justification = "The Invoke signature is what the test reads.")]
     private sealed class FakeMissingArgumentViewComponent : ViewComponent
     {
-        public IViewComponentResult Invoke(Guid userId, string requiredButUnsupplied) => Content(string.Empty);
+        public IViewComponentResult Invoke([UsedImplicitly] Guid userId, [UsedImplicitly] string requiredButUnsupplied) => Content(string.Empty);
     }
 
+    [SuppressMessage("Style", "IDE0060", Justification = "The Invoke signature is what the test reads.")]
     private sealed class FakeNoArgsViewComponent : ViewComponent
     {
-        public IViewComponentResult Invoke(Guid? optional = null) => Content(string.Empty);
+        public IViewComponentResult Invoke([UsedImplicitly] Guid? optional = null) => Content(string.Empty);
     }
 
+    [SuppressMessage("Style", "IDE0060", Justification = "The Invoke signature is what the test reads.")]
     private sealed class FakeOptionalTypeMismatchViewComponent : ViewComponent
     {
-        public IViewComponentResult Invoke(Guid? userId = null) => Content(string.Empty);
+        public IViewComponentResult Invoke([UsedImplicitly] Guid? userId = null) => Content(string.Empty);
     }
 
+    [SuppressMessage("Style", "IDE0060", Justification = "The Invoke signature is what the test reads.")]
     private sealed class FakeSingleParameterViewComponent : ViewComponent
     {
-        public IViewComponentResult Invoke(Guid userId) => Content(string.Empty);
+        public IViewComponentResult Invoke([UsedImplicitly] Guid userId) => Content(string.Empty);
     }
 
     /// <summary>

@@ -2,7 +2,7 @@
 
 Unattended nightly native Codex goal against a **dedicated clone** of this
 repo — never your working checkout. Gates on build + test before publishing,
-opens one PR per run containing all substantive fixes. Ledger-only and test-only runs
+opens one PR per run containing all substantive fixes. Ledger-only runs, and test-only runs that grow the suite,
 fail without publishing. Scheduler: systemd user timer (the only one shipped here).
 
 A separate Claude cloud routine currently runs at 08:00 UTC using
@@ -22,7 +22,40 @@ The worker fixes production code and executable tooling. Standalone coverage
 work and test cleanup are not sweep objectives. Add or update focused tests
 when a code fix warrants them; prefer existing coverage when sufficient.
 Scoped tests validate each change; the wrapper runs the full non-integration
-suite once at the end. Test-only changes do not qualify a run for publication.
+suite once at the end. Test-only changes qualify only when they shrink the suite (more test lines deleted than added).
+
+## Surface-score target
+
+The job aims to take `SCORE_TARGET_PERCENT` (default `0.25`) off the Humans
+[`reforge surface-score`](https://github.com/peterdrier/reforge) total each night, through ladder rung 14:
+smell rules, methods of cognitive complexity 20 or more, and `classSize` by deletion only. Section splits and
+service splits always go to **Needs Peter**. Ledger rows still come first: rung 14 starts once none is
+actionable. It is a target, not a quota: a miss is printed in the PR and changes nothing else.
+
+The wrapper measures, the worker never self-reports. It scores the base commit before the work window opens
+and appends **Tonight's score target** to the worker's prompt (total, target and ceiling in points, the smell
+rules, the baseline file). After the final gate passes it scores the final commit against that baseline and
+appends `## Surface score` to the PR body: start → end total, target hit or missed, smell rules against their
+floor, reforge's gate verdict, the rules that moved, and how many commits carry a `Score:` line. Both scores
+come from the same base, so feature growth on `main` never counts against a run. A hit or miss is printed
+only when reforge itself compared the two reports: same scoring version, the start file untouched, the scoring
+config unchanged by the run, and a clean tree before and after each measurement. Otherwise, and on gate-failed
+drafts, the section reads `Not measured` with the reason.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SCORE_TARGET_PERCENT` | `0.25` | Nightly target, as a percentage of the start total. `0` switches score work off: rung 14 is skipped, the PR still shows the measured delta. |
+| `SCORE_CEILING_PERCENT` | `0.5` | The most rung 14's own commits may move in one night. Ledger fixes and rung-13 removals don't count against it. |
+| `SCORE_SMELL_FLOOR` | `750` | Smell-rule points below which the target switches itself off: no points target, rung 14 takes `classSize` and CC 20+ hotspots only, and with none workable the rung is skipped. CI's surface report stays the ratchet. |
+| `SCORE_TIMEOUT` | `30m` | One deadline for a whole scoring run: stopping a stale reforge server, `dotnet restore`, and the score (about two minutes on a warm machine). |
+| `REFORGE_BIN` | `reforge` | The reforge executable. |
+
+Which rules count as smells is `SMELL_RULES` in `score-target.py`.
+
+Scoring is best effort, like the spend comment. A missing, slow or failing reforge, or a tree reforge cannot
+compile, is logged and never blocks publishing validated fixes: the night runs without rung 14 and the PR says
+`Not measured`. Preflight logs the reforge path and version beside the other tools. Start and end scores are
+kept as `score-{start,end}-YYYY-MM-DD.json` in the log directory.
 
 ## Batching
 
@@ -40,11 +73,12 @@ individual scrutiny. The cumulative report lists items and split reasons.
 `TIME_BUDGET` defaults to `12h` and cannot exceed 12 hours. The worker finishes
 its active batch afterward; final build/test and publication may extend past it.
 The service pins only the quota guard; `TIME_BUDGET` in `debt-runner.env`
-remains effective for scheduled runs. Set it to `12h` for the full window, or
-choose a shorter duration.
+remains effective for scheduled runs.
 
-There is no fix-count target. Work existing ledger rows before searching for new
-debt. One branch and PR contain all completed substantive fixes.
+There is no fix-count target. Work existing ledger rows, then the ladder's Finds;
+when both are drained the worker reports `Stop: ledger drained`, the run stops early,
+publishes any substantive fixes, and exits 0 (`exit_reason=drained` when there is nothing
+to publish). One branch and PR contain all completed substantive fixes.
 
 Before starting work and after each validated, committed round, the runner reads
 live quota through `account/rateLimits/read`. It selects the `codex` bucket's
@@ -152,6 +186,12 @@ gh auth status || gh auth login
 # 4. codex CLI 0.159.2 or newer on PATH and authenticated
 #    (whatever `codex login` your install needs)
 codex --version
+
+# 5. reforge, for the nightly surface-score target. A global dotnet tool, the
+#    same package CI installs; ~/.dotnet/tools is already on the unit's PATH.
+#    Without it the job still runs, ledger-only, and the PR says "Not measured".
+dotnet tool install --global reforge   # later: dotnet tool update --global reforge
+reforge --version
 ```
 
 The clone at `~/.humans-debt-runner/clone` is disposable — the script hard

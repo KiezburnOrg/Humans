@@ -28,7 +28,7 @@
     <ProjectReference Include="..\Humans.Stripe\Humans.Stripe.csproj" />
     <ProjectReference Include="..\Humans.Settings\Humans.Settings.csproj" />
     <ProjectReference Include="..\Humans.Expenses\Humans.Expenses.csproj" />
-    <ProjectReference Include="..\Humans.Email.Contracts\Humans.Email.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -38,9 +38,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Jobs/SepaBankBookingJob.cs — [DisableConcurrentExecution] and IRecurringJob. A package, not
-         a project, so it cannot close a cycle. -->
-    <PackageReference Include="Hangfire.Core" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="NodaTime" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />

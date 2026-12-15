@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
+using NodaTime;
 
 namespace Humans.Google.Tests.Infrastructure;
 
@@ -28,13 +29,11 @@ public sealed class WorkspaceUserDirectoryClientTests
         using var service = CreateDirectory(handler);
         var client = CreateClient(service);
 
-        var accounts = await client.ListAccountsAsync(TestContext.Current.CancellationToken);
+        var accounts = await client.ListAccountsAsync();
 
         var account = accounts.Should().ContainSingle().Subject;
-        account.CreationTime.Should().Be(new DateTime(2026, 9, 29, 0, 10, 0, DateTimeKind.Utc));
-        account.CreationTime.Kind.Should().Be(DateTimeKind.Utc);
-        account.LastLoginTime.Should().Be(new DateTime(2026, 9, 30, 0, 20, 0, DateTimeKind.Utc));
-        account.LastLoginTime!.Value.Kind.Should().Be(DateTimeKind.Utc);
+        account.CreationTime.Should().Be(Instant.FromUtc(2026, 9, 29, 0, 10));
+        account.LastLoginTime.Should().Be(Instant.FromUtc(2026, 9, 30, 0, 20));
     }
 
     [HumansFact]
@@ -44,10 +43,10 @@ public sealed class WorkspaceUserDirectoryClientTests
         using var service = CreateDirectory(handler);
         var client = CreateClient(service);
 
-        var accounts = await client.ListAccountsAsync(TestContext.Current.CancellationToken);
+        var accounts = await client.ListAccountsAsync();
 
         var account = accounts.Should().ContainSingle().Subject;
-        account.CreationTime.Should().Be(DateTime.MinValue);
+        account.CreationTime.Should().Be(Instant.FromUtc(1, 1, 1, 0, 0));
         account.LastLoginTime.Should().BeNull();
     }
 
@@ -64,7 +63,7 @@ public sealed class WorkspaceUserDirectoryClientTests
         using var directory = CreateDirectory(handler);
         var client = CreateClient(directory);
         var create = () => client.ProvisionAccountAsync(
-            "new@nobodies.team", "New", "Member", "one-time-password", null, TestContext.Current.CancellationToken);
+            "new@nobodies.team", "New", "Member", "one-time-password", null);
 
         await create.Should().NotThrowAsync();
         handler.Methods.Should().Equal(HttpMethod.Post);
@@ -79,7 +78,7 @@ public sealed class WorkspaceUserDirectoryClientTests
     [InlineData(true, "{\"primaryEmail\":\" \"}")]
     [InlineData(false, "null")]
     [InlineData(true, "null")]
-    public async Task Account_reads_reject_items_without_a_usable_identity(bool lookup, string row)
+    public async Task AccountReads_NoUsableIdentity_AreRejected(bool lookup, string row)
     {
         var prefix = lookup ? "" : "{\"primaryEmail\":\"valid@nobodies.team\"},";
         using var handler = new ResponseHandler("{\"users\":[" + prefix + row + "]}");
@@ -87,8 +86,8 @@ public sealed class WorkspaceUserDirectoryClientTests
         var client = CreateClient(directory);
         async Task ReadAsync()
         {
-            if (lookup) await client.GetAccountAsync("requested@nobodies.team", TestContext.Current.CancellationToken);
-            else await client.ListAccountsAsync(TestContext.Current.CancellationToken);
+            if (lookup) await client.GetAccountAsync("requested@nobodies.team");
+            else await client.ListAccountsAsync();
         }
 
         var read = ReadAsync;
@@ -100,7 +99,7 @@ public sealed class WorkspaceUserDirectoryClientTests
     [InlineData(false, true)]
     [InlineData(true, true)]
     [InlineData(true, false)]
-    public async Task Account_reads_preserve_empty_results_and_usable_identities(bool lookup, bool empty)
+    public async Task AccountReads_EmptyResults_ArePreserved(bool lookup, bool empty)
     {
         using var handler = new ResponseHandler(empty ? "{}"
             : "{\"users\":[{\"primaryEmail\":\"ana@nobodies.team\"}]}");
@@ -109,12 +108,12 @@ public sealed class WorkspaceUserDirectoryClientTests
 
         if (lookup)
         {
-            var account = await client.GetAccountAsync("ana@nobodies.team", TestContext.Current.CancellationToken);
+            var account = await client.GetAccountAsync("ana@nobodies.team");
             if (empty) account.Should().BeNull();
             else account!.PrimaryEmail.Should().Be("ana@nobodies.team");
         }
         else
-            (await client.ListAccountsAsync(TestContext.Current.CancellationToken)).Should().BeEmpty();
+            (await client.ListAccountsAsync()).Should().BeEmpty();
     }
 
     private static DirectoryService CreateDirectory(ResponseHandler handler)

@@ -25,7 +25,7 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
     /// Written straight to the context: no caching decorator fronts <c>ApplicationDecisionService</c>. Without a row the
     /// list pages render empty and most keys never show.
     /// </summary>
-    private async Task<Guid> SeedApplicationAsync(Guid userId, CancellationToken ct)
+    private async Task<Guid> SeedApplicationAsync(Guid userId)
     {
         var now = SystemClock.Instance.GetCurrentInstant();
         using var scope = Factory.Services.CreateScope();
@@ -54,7 +54,7 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
             VotedAt = now,
         });
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(CancellationToken.None);
         return applicationId;
     }
 
@@ -75,15 +75,14 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_governance_overview_renders_its_copy_and_the_access_matrix_widget()
+    public async Task Overview_Renders_AccessMatrixWidget()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/Governance", ct);
+        var response = await Client.GetAsync("/Governance");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /Governance");
 
         html.Should().Contain("Who Should Apply?");            // Governance_WhoShouldApply
@@ -94,23 +93,22 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_my_applications_list_and_detail_render_without_raw_keys()
+    public async Task MyApplications_Render_NoRawKeys()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var userId = await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
-        var applicationId = await SeedApplicationAsync(userId, ct);
+        var applicationId = await SeedApplicationAsync(userId);
 
-        var list = await Client.GetAsync("/Governance/Applications", ct);
+        var list = await Client.GetAsync("/Governance/Applications");
         list.StatusCode.Should().Be(HttpStatusCode.OK);
-        var listHtml = await list.Content.ReadAsStringAsync(ct);
+        var listHtml = await list.Content.ReadAsStringAsync();
         AssertRenderedCleanly(listHtml, "GET /Governance/Applications");
         listHtml.Should().Contain("My Applications");                 // Governance_MyApplications_Title
         listHtml.Should().NotContain("ApplicationStatus_",
             "the ApplicationStatus_* keys stayed shared and must still resolve");
 
-        var detail = await Client.GetAsync($"/Governance/Applications/Details/{applicationId}", ct);
+        var detail = await Client.GetAsync($"/Governance/Applications/Details/{applicationId}");
         detail.StatusCode.Should().Be(HttpStatusCode.OK);
-        var detailHtml = await detail.Content.ReadAsStringAsync(ct);
+        var detailHtml = await detail.Content.ReadAsStringAsync();
         AssertRenderedCleanly(detailHtml, "GET /Governance/Applications/Details/{id}");
         detailHtml.Should().Contain("Application Information");       // Governance_ApplicationDetail_ApplicationInfo
         detailHtml.Should().Contain(SeededMotivation);
@@ -121,15 +119,14 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_new_application_form_renders_its_shared_and_carved_copy()
+    public async Task NewApplicationForm_Renders_SharedCopy()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
-        var response = await Client.GetAsync("/Governance/Applications/Create", ct);
+        var response = await Client.GetAsync("/Governance/Applications/Create");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /Governance/Applications/Create");
 
         html.Should().Contain("New Application");   // Governance_Create_NewApplication (carved)
@@ -140,16 +137,15 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_admin_list_and_detail_render_the_moved_shell_partials()
+    public async Task AdminPages_Render_MovedShellPartials()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var applicantId = Guid.NewGuid();
-        var applicationId = await SeedApplicationAsync(applicantId, ct);
+        var applicationId = await SeedApplicationAsync(applicantId);
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var list = await Client.GetAsync("/Governance/Applications/Admin", ct);
+        var list = await Client.GetAsync("/Governance/Applications/Admin");
         list.StatusCode.Should().Be(HttpStatusCode.OK);
-        var listHtml = await list.Content.ReadAsStringAsync(ct);
+        var listHtml = await list.Content.ReadAsStringAsync();
         AssertRenderedCleanly(listHtml, "GET /Governance/Applications/Admin");
         listHtml.Should().Contain("Asociado Applications");   // Governance_AdminApplications_Title
         // _ApplicationsListContent is resolved by name across application parts.
@@ -157,31 +153,30 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
         listHtml.Should().NotContain("AdminApp_",
             "AdminApp_Applicant stayed shared and must still resolve");
 
-        var detail = await Client.GetAsync($"/Governance/Applications/Admin/{applicationId}", ct);
+        var detail = await Client.GetAsync($"/Governance/Applications/Admin/{applicationId}");
         detail.StatusCode.Should().Be(HttpStatusCode.OK);
-        var detailHtml = await detail.Content.ReadAsStringAsync(ct);
+        var detailHtml = await detail.Content.ReadAsStringAsync();
         AssertRenderedCleanly(detailHtml, "GET /Governance/Applications/Admin/{id}");
         detailHtml.Should().Contain("Review Application");    // Governance_AdminApplicationDetail_Title
         detailHtml.Should().Contain(SeededMotivation);
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task The_board_voting_dashboard_and_detail_render_the_profile_card()
+    public async Task BoardVoting_Renders_ProfileCard()
     {
-        var ct = Xunit.TestContext.Current.CancellationToken;
         var applicantId = Guid.NewGuid();
-        var applicationId = await SeedApplicationAsync(applicantId, ct);
+        var applicationId = await SeedApplicationAsync(applicantId);
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Admin);
 
-        var dashboard = await Client.GetAsync("/Governance/BoardVoting", ct);
+        var dashboard = await Client.GetAsync("/Governance/BoardVoting");
         dashboard.StatusCode.Should().Be(HttpStatusCode.OK);
-        var dashboardHtml = await dashboard.Content.ReadAsStringAsync(ct);
+        var dashboardHtml = await dashboard.Content.ReadAsStringAsync();
         AssertRenderedCleanly(dashboardHtml, "GET /Governance/BoardVoting");
         dashboardHtml.Should().Contain("Board Voting Dashboard");   // Governance_BoardVoting_Title
 
-        var detail = await Client.GetAsync($"/Governance/BoardVoting/{applicationId}", ct);
+        var detail = await Client.GetAsync($"/Governance/BoardVoting/{applicationId}");
         detail.StatusCode.Should().Be(HttpStatusCode.OK);
-        var detailHtml = await detail.Content.ReadAsStringAsync(ct);
+        var detailHtml = await detail.Content.ReadAsStringAsync();
         AssertRenderedCleanly(detailHtml, "GET /Governance/BoardVoting/{id}");
         detailHtml.Should().Contain("Votes So Far");                // Governance_BoardVoting_VotesSoFar
         // ProfileCard is invoked by name and throws if unresolvable, so reaching this is the proof.
@@ -189,28 +184,27 @@ public class GovernancePageRenderTests(HumansTestDatabase database) : Integratio
     }
 
     [HumansFact(Timeout = 120000)]
-    public async Task Governance_pages_render_in_spanish_from_the_sections_satellite_assemblies()
+    public async Task GovernancePages_Spanish_UseSatelliteAssemblies()
     {
         // The neutral set is embedded in the main assembly and fallback is silent, so only Spanish proves the
         // satellites. HtmlEncoder escapes non-ASCII, so the checks stay on ASCII runs.
-        var ct = Xunit.TestContext.Current.CancellationToken;
         await Factory.SignInAsFullyOnboardedAsync(Client, DevPersona.Volunteer);
 
         // Accept-Language doesn't reach a signed-in user: the PreferredLanguage provider short-circuits the chain. Switch
         // the way the UI does.
-        var switcherPage = await (await Client.GetAsync("/Governance", ct)).Content.ReadAsStringAsync(ct);
+        var switcherPage = await (await Client.GetAsync("/Governance")).Content.ReadAsStringAsync();
         var token = ExtractAntiForgeryToken(switcherPage);
         token.Should().NotBeNullOrEmpty();
         await Client.PostAsync("/Language/SetLanguage", new FormUrlEncodedContent(
             [
                 new KeyValuePair<string, string>("__RequestVerificationToken", token),
                 new KeyValuePair<string, string>("culture", "es"),
-            ]), ct);
+            ]));
 
-        var response = await Client.GetAsync("/Governance", ct);
+        var response = await Client.GetAsync("/Governance");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        var html = await response.Content.ReadAsStringAsync(ct);
+        var html = await response.Content.ReadAsStringAsync();
         AssertRenderedCleanly(html, "GET /Governance (es)");
 
         html.Should().Contain("Gobernanza");                   // Governance_Title

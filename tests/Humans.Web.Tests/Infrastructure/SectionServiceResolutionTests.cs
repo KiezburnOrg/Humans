@@ -1,6 +1,4 @@
 using AwesomeAssertions;
-using Hangfire;
-using Hangfire.InMemory;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -8,7 +6,6 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using NSubstitute;
 
 namespace Humans.Web.Tests.Infrastructure;
 
@@ -21,7 +18,7 @@ namespace Humans.Web.Tests.Infrastructure;
 public sealed class SectionServiceResolutionTests
 {
     [HumansFact]
-    public async Task Every_registered_service_resolves()
+    public async Task RegisteredServices_Each_Resolves()
     {
         await using var factory = new NoDatabaseFactory();
         var provider = factory.Services;
@@ -89,9 +86,6 @@ public sealed class NoDatabaseFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IHostedService>();
-            services.RemoveAll<JobStorage>();
-            services.AddSingleton<JobStorage>(new InMemoryStorage());
-            services.AddSingleton(Substitute.For<IBackgroundJobClient>());
             // Key storage is the system DbContext; antiforgery and auth cookies need a provider that works without it.
             services.AddDataProtection().UseEphemeralDataProtectionProvider();
             Registrations = services.ToList();

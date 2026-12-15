@@ -1,6 +1,6 @@
 using Humans.Base.Helpers;
 using Humans.Email.Contracts;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.MailerLite.Data;
 using Humans.MailerLite.Domain;
 using Humans.MailerLite.Services.Dtos;
@@ -19,6 +19,7 @@ internal sealed class MailerLiteImportService(
     IAuditLogService audit,
     IMailerLiteRepository repository,
     IClock clock,
+    MailerLiteCaller caller,
     ILogger<MailerLiteImportService> logger) : IMailerLiteImportService
 {
     public async Task<MailerLiteSyncSnapshot?> GetLastReconciliationAsync(CancellationToken ct = default)
@@ -173,11 +174,12 @@ internal sealed class MailerLiteImportService(
     }
 
     public async Task<ImportResult> ApplyAsync(
-        ImportPlan plan, Guid actorUserId, int? maxPerOutcome = null, CancellationToken ct = default)
+        ImportPlan plan, int? maxPerOutcome = null, CancellationToken ct = default)
     {
+        var actorUserId = await caller.RequireAdminAsync(ct);
         var start = clock.GetCurrentInstant();
         int created = 0, flippedIn = 0, flippedOut = 0, preserved = 0,
-            replacedUnverified = 0, vanishedBetweenPlanAndApply = 0, marketingReset = 0, errors = 0;
+            replacedUnverified = 0, vanishedBetweenPlanAndApply = 0, marketingReset = 0, erasedSkipped = 0, errors = 0;
         var pulledIds = new HashSet<string>(StringComparer.Ordinal);
 
         var websiteGroupId = await ResolveWebsiteGroupIdAsync(ct);
@@ -269,8 +271,14 @@ internal sealed class MailerLiteImportService(
                                     governing.Email, displayName: null, ContactSource.MailerLite, ct)
                                 : await provisioning.FindOrCreateUserByEmailAsync(
                                     governing.Email, displayName: null, ContactSource.MailerLite, ct);
+                            if (provUserId is not { } provisionedUserId)
+                            {
+                                erasedSkipped++;
+                                break;
+                            }
+
                             if (provCreated) created++;
-                            var delta = await ApplyMarketingDeltaAsync(provUserId, governing, ct);
+                            var delta = await ApplyMarketingDeltaAsync(provisionedUserId, governing, ct);
                             if (delta == DeltaResult.FlippedToOptIn) flippedIn++;
                             else if (delta == DeltaResult.FlippedToOptOut) flippedOut++;
                             if (replacing) replacedUnverified++;
@@ -296,6 +304,7 @@ internal sealed class MailerLiteImportService(
             UnverifiedEmailsReplaced: replacedUnverified,
             AmbiguousSkipped: plan.Counts.AmbiguousMultipleVerified,
             UnconfirmedSkipped: plan.Counts.UnconfirmedSkipped,
+            ErasedSkipped: erasedSkipped,
             VanishedBetweenPlanAndApply: vanishedBetweenPlanAndApply,
             DecisionsThrottled: throttled,
             Errors: errors,
@@ -311,7 +320,7 @@ internal sealed class MailerLiteImportService(
 
         await audit.LogAsync(
             MailerLiteAuditActions.MailerLiteReconciliationCompleted,
-            entityType: "MailerLite", entityId: state.Id,
+            subjectType: "MailerLite", subjectId: state.Id,
             description: result.FormatSummary(),
             actorUserId: actorUserId);
 

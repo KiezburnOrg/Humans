@@ -15,16 +15,10 @@ public sealed class GuestTicketOrdersViewComponent(
             return Content(string.Empty);
         }
 
-        var ct = HttpContext.RequestAborted;
-
         UserTicketHoldings holdings;
         try
         {
-            holdings = await ticketService.GetUserTicketHoldingsAsync(userId, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
+            holdings = await ticketService.GetUserTicketHoldingsAsync(userId);
         }
         catch (Exception ex)
         {

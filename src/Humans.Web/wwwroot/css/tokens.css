@@ -3,10 +3,12 @@
    Renaissance / Da Vinci workshop aesthetic
    ========================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Source+Sans+3:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap');
+@import url('../lib/google-fonts/2026-12-11/humans.css');
 
 :root {
-  /* ——— Parchment & ink ——— */
+  /* ——— Parchment & ink ———
+     Text tokens (ink, umber, sepia, sepia-light, gold-dark) hold WCAG AA 4.5:1 on warm-white and
+     parchment-light; check the ratio before changing one. */
   --h-parchment:       #f5e6c8;
   --h-parchment-light: #faf3e6;
   --h-parchment-dark:  #e8d4ab;
@@ -14,14 +16,16 @@
   --h-aged-ink-light:  #5a4535;
   --h-gold:            #c9a96e;
   --h-gold-light:      #d9c08e;
-  --h-gold-dark:       #a88a4e;
+  --h-gold-dark:       #846a3e;
   --h-warm-white:      #fefaf3;
-  --h-sepia:           #8b7355;
-  --h-sepia-light:     #a69178;
+  --h-sepia:           #776047;
+  --h-sepia-light:     #7f6b57;
   --h-umber:           #6b5340;
   --h-vellum:          #f0e2c8;
   --h-border:          #d4c4a8;
   --h-border-light:    #e2d6bf;
+  /* Inputs, radios and checkboxes: 3:1 against the surface, unlike decorative card borders. */
+  --h-field-border:    #9a8973;
 
   /* ——— Status (warm-shifted) ——— */
   --h-sage:       #6b8f71;
@@ -32,19 +36,19 @@
   --h-amber-light: #daa84a;
   --h-rust:       #a04030;
   --h-rust-dark:  #86372a;
-  --h-blue-muted: #5b7d8f;
+  --h-blue-muted: #5a798a;
   --h-blue-muted-dark: #4a6977;
 
   /* ——— r, g, b twins: Bootstrap's rgba(var(--bs-*-rgb), …) utilities cannot take a hex.
      Each must restate its hex token above; a palette that changes one changes both. ——— */
   --h-aged-ink-rgb:   61, 43, 31;
-  --h-gold-dark-rgb:  168, 138, 78;
-  --h-sepia-rgb:      139, 115, 85;
+  --h-gold-dark-rgb:  132, 106, 62;
+  --h-sepia-rgb:      119, 96, 71;
   --h-vellum-rgb:     240, 226, 200;
   --h-sage-dark-rgb:  79, 112, 84;
   --h-amber-rgb:      196, 138, 42;
   --h-rust-rgb:       160, 64, 48;
-  --h-blue-muted-rgb: 91, 125, 143;
+  --h-blue-muted-rgb: 90, 121, 138;
 
   /* --- Semantic tokens --- */
   --h-text:            var(--h-aged-ink);
@@ -58,7 +62,7 @@
   --h-accent-hover:    var(--h-gold-dark);
   --h-ink:             var(--h-aged-ink);
   --h-shade:           #000;
-  --h-nav-restricted:  var(--h-amber);
+  --h-nav-restricted:  var(--h-amber-light);
 
   /* ——— Alerts ——— */
   --h-alert-warning-bg:   #fdf1dc;
@@ -159,7 +163,7 @@ body {
   background-image: var(--h-grain);
   background-repeat: repeat;
   background-size: 256px 256px;
-  font-size: 15px;
+  font-size: 0.9375rem;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }

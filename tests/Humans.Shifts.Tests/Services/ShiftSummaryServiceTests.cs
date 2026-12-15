@@ -1,3 +1,4 @@
+using Humans.Permissions.Contracts;
 using Humans.Shifts.Domain;
 using Humans.Teams.Domain;
 using AwesomeAssertions;
@@ -50,28 +51,32 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
         _event = new EventSettings
         {
             Id = Guid.NewGuid(),
+        };
+        Calendars[_event.Id] = new TestEventCalendar
+        {
+            Id = _event.Id,
             EventName = "Test Event",
             GateOpeningDate = new LocalDate(2026, 7, 1),
             TimeZoneId = "UTC",
-            IsActive = true
+            IsActive = true,
         };
 
         _burn = new BurnSettingsInfo(
             Id: _event.Id,
-            EventName: _event.EventName,
+            EventName: Calendars[_event.Id].EventName,
             Year: 2026,
-            TimeZoneId: _event.TimeZoneId,
-            GateOpeningDate: _event.GateOpeningDate,
-            BuildStartOffset: _event.BuildStartOffset,
-            EventEndOffset: _event.EventEndOffset,
-            StrikeEndOffset: _event.StrikeEndOffset,
-            FirstCrewStartOffset: _event.FirstCrewStartOffset,
-            SetupWeekStartOffset: _event.SetupWeekStartOffset,
-            PreEventWeekStartOffset: _event.PreEventWeekStartOffset,
-            FinishingWeekendStartOffset: _event.FinishingWeekendStartOffset,
+            TimeZoneId: Calendars[_event.Id].TimeZoneId,
+            GateOpeningDate: Calendars[_event.Id].GateOpeningDate,
+            BuildStartOffset: Calendars[_event.Id].BuildStartOffset,
+            EventEndOffset: Calendars[_event.Id].EventEndOffset,
+            StrikeEndOffset: Calendars[_event.Id].StrikeEndOffset,
+            FirstCrewStartOffset: -25,
+            SetupWeekStartOffset: -16,
+            PreEventWeekStartOffset: -9,
+            FinishingWeekendStartOffset: -4,
             EarlyEntryCapacity: new Dictionary<int, int>(),
             BarriosEarlyEntryAllocation: null,
-            EarlyEntryClose: _event.EarlyEntryClose,
+            EarlyEntryClose: Calendars[_event.Id].EarlyEntryClose,
             IsShiftBrowsingOpen: _event.IsShiftBrowsingOpen);
 
         SeedScenario();
@@ -106,6 +111,12 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
                 MakeCamp(_mwah, "mwah", "Camp Mwah"),
                 MakeCamp(_tiny, "tiny", "Tiny Camp"),
             ]));
+        _campService.GetVisibleCampingAsync(_event.Id, Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, CampingInfo>
+            {
+                [_userA] = new(_fuego, "Barrio Fuego", []),
+                [_userB] = new(_fuego, "Barrio Fuego", []),
+            });
 
         var serviceProvider = new ServiceLocatorBuilder()
             .With(_teamService)
@@ -118,6 +129,7 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
         _service = new ShiftManagementService(
             repo,
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
@@ -126,29 +138,9 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task BuildSummaryAsync_RotaScope_PreservesCancellationInScopeReads()
+    public async Task BuildSummaryAsync_Global_ListsEveryConfirmedHuman()
     {
-        using var cancellation = new CancellationTokenSource();
-        var seeded = await _service.GetRotaRowsAsync(ct: Xunit.TestContext.Current.CancellationToken);
-        var rows = Substitute.For<IShiftRotaRows>();
-        rows.GetRotaRowsAsync(Arg.Any<IReadOnlyCollection<Guid>?>(), Arg.Any<CancellationToken>()).Returns(seeded);
-        var services = new ServiceLocatorBuilder()
-            .With(_teamService).With(_userService).With(_campService).With(rows).Build();
-        var service = new ShiftManagementService(
-            Substitute.For<IShiftManagementRepository>(), AuditLog, services, NewCalendarResolver(), Clock,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ShiftManagementService>.Instance);
-
-        var summary = await service.BuildSummaryAsync(_burn, "power", _rPower, cancellation.Token);
-
-        summary.Should().NotBeNull();
-        await _teamService.Received(1).GetTeamsAsync(cancellation.Token);
-        await rows.Received(1).GetRotaRowsAsync(null, cancellation.Token);
-    }
-
-    [HumansFact]
-    public async Task BuildSummaryAsync_Global_FlatTableHasEveryConfirmedHumanWithCamp()
-    {
-        var summary = await _service.BuildSummaryAsync(_burn, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn);
 
         summary.Should().NotBeNull();
         summary.Scope.Should().Be(ShiftSummaryScope.Global);
@@ -173,13 +165,14 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task BuildSummaryAsync_AllDayShiftCountsWindowHours_OtherEventIgnored()
+    public async Task BuildSummaryAsync_AllDayShift_CountsWindowHours()
     {
         var allDay = SeedShift(_rWater, Duration.FromHours(24));
         ShiftsDb.Shifts.Local.Single(s => s.Id == allDay).IsAllDay = true;
-        var otherEvent = new EventSettings
+        var otherEvent = new EventSettings { Id = Guid.NewGuid() };
+        Calendars[otherEvent.Id] = new TestEventCalendar
         {
-            Id = Guid.NewGuid(),
+            Id = otherEvent.Id,
             EventName = "Other",
             GateOpeningDate = new LocalDate(2025, 7, 1),
             TimeZoneId = "UTC"
@@ -192,9 +185,9 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
         ShiftsDb.ShiftSignups.AddRange(
             MakeSignup(_userB, allDay, SignupStatus.Confirmed),
             MakeSignup(_userA, otherShift, SignupStatus.Confirmed));
-        await ShiftsDb.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await ShiftsDb.SaveChangesAsync();
 
-        var summary = await _service.BuildSummaryAsync(_burn, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn);
 
         var byUser = summary!.Humans.ToDictionary(h => h.UserId);
         byUser[_userB].Hours.Should().Be(8.0 + Shift.AllDayWindowHours);
@@ -203,38 +196,66 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task BuildSummaryAsync_UsesOneEventRosterForHumansAndCampRows()
+    public async Task BuildSummaryAsync_Event_UsesItsCampingData()
     {
         var otherEventId = Guid.NewGuid();
-        var current = MakeSeason(_fuego, "fuego", "Current event camp") with
+        var current = MakeSeason(_fuego, "Current event camp") with
         {
             EventSettingsId = _event.Id,
             Members = new[] { _userA, _userB }.Select(id => new CampSeasonMemberInfo(
                 Guid.NewGuid(), id, CampMemberStatus.Active, TestNow, false)).ToList()
         };
-        var prior = MakeSeason(_fuego, "fuego", "Other event camp") with { EventSettingsId = otherEventId };
+        var prior = MakeSeason(_fuego, "Other event camp") with { EventSettingsId = otherEventId };
         var camp = MakeCamp(_fuego, "fuego", "Unused") with { Seasons = [prior, current] };
         var otherOnly = MakeCamp(_tiny, "tiny", "Other event only") with
         {
-            Seasons = [MakeSeason(_tiny, "tiny", "Other event only") with { EventSettingsId = otherEventId }]
+            Seasons = [MakeSeason(_tiny, "Other event only") with { EventSettingsId = otherEventId }]
         };
         _campService.GetCampsForYearAsync(PublicYear, Arg.Any<CancellationToken>()).Returns([camp, otherOnly]);
         _campService.GetCampsForEventAsync(_event.Id, Arg.Any<CancellationToken>())
             .Returns([camp with { Seasons = [current] }]);
+        _campService.GetVisibleCampingAsync(_event.Id, Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, CampingInfo>
+            {
+                [_userA] = new(_fuego, current.Name, []),
+                [_userB] = new(_fuego, current.Name, []),
+            });
 
-        var summary = await _service.BuildSummaryAsync(_burn, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn);
 
         summary!.Humans.Where(h => h.CampId == _fuego).Select(h => h.CampName)
             .Should().Equal("Current event camp", "Current event camp");
         summary.Camps.Single(c => c.CampId == _fuego).CampName.Should().Be("Current event camp");
         summary.Camps.Should().NotContain(c => c.CampId == _tiny);
-        await _campService.Received(1).GetCampsForEventAsync(_event.Id, Xunit.TestContext.Current.CancellationToken);
+        await _campService.Received(1).GetCampsForEventAsync(_event.Id);
+        await _campService.Received(1).GetVisibleCampingAsync(_event.Id);
+    }
+
+    [HumansFact]
+    public async Task BuildSummaryAsync_FreeCamping_SeparatesUndisclosedRows()
+    {
+        _campService.GetVisibleCampingAsync(_event.Id, Arg.Any<CancellationToken>())
+            .Returns(new Dictionary<Guid, CampingInfo>
+            {
+                [_userA] = new(_fuego, "Barrio Fuego", []),
+                [_userC] = new(null, null, []),
+            });
+
+        var summary = await _service.BuildSummaryAsync(_burn);
+
+        var byUser = summary!.Humans.ToDictionary(h => h.UserId);
+        byUser[_userB].CampId.Should().BeNull();
+        byUser[_userB].CampName.Should().BeNull();
+        byUser[_userC].IsFreeCamping.Should().BeTrue();
+        summary.Camps.Single(c => c.CampId == _fuego).Hours.Should().Be(4);
+        summary.Camps.Single(c => c.IsFreeCamping).Hours.Should().Be(2);
+        summary.Camps.Single(c => c.CampId is null && !c.IsFreeCamping).Hours.Should().Be(8);
     }
 
     [HumansFact]
     public async Task BuildSummaryAsync_Global_PivotLeftJoinsRosterWithCamplessBucket()
     {
-        var summary = await _service.BuildSummaryAsync(_burn, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn);
 
         var byCamp = summary!.Camps.ToDictionary(c => c.CampId ?? Guid.Empty);
 
@@ -259,7 +280,7 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     [HumansFact]
     public async Task BuildSummaryAsync_Global_LinksToEachDepartment()
     {
-        var summary = await _service.BuildSummaryAsync(_burn, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn);
 
         // Non-promoted sub-team "Sub" rolls up into "Power"; departments = Power, Water.
         summary!.TeamLinks.Select(t => t.Slug).Should().BeEquivalentTo(["power", "water"]);
@@ -267,9 +288,9 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task BuildSummaryAsync_TeamScope_RestrictsFlatTableToTeamSetButKeepsFullRoster()
+    public async Task BuildSummaryAsync_TeamScope_LimitsTableToTeams()
     {
-        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "power", ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "power");
 
         summary.Should().NotBeNull();
         summary.Scope.Should().Be(ShiftSummaryScope.Team);
@@ -294,12 +315,11 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     [HumansFact]
     public async Task BuildSummaryAsync_RotaScope_RestrictsToSingleRota()
     {
-        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "power", rotaId: _rPower, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "power", rotaId: _rPower);
 
         summary.Should().NotBeNull();
         summary.Scope.Should().Be(ShiftSummaryScope.Rota);
-        summary.RotaId.Should().Be(_rPower);
-        summary.RotaName.Should().NotBeNullOrEmpty();
+        summary.RotaName.Should().Be("Rota-" + _rPower.ToString()[..8]);
 
         // Only userA is on rPower.
         summary.Humans.Select(h => h.UserId).Should().BeEquivalentTo([_userA]);
@@ -311,7 +331,7 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     public async Task BuildSummaryAsync_RotaNotInTeamSet_ReturnsNull()
     {
         // rWater belongs to Water, not Power's team-set.
-        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "power", rotaId: _rWater, ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "power", rotaId: _rWater);
 
         summary.Should().BeNull();
     }
@@ -319,7 +339,7 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
     [HumansFact]
     public async Task BuildSummaryAsync_UnknownTeamSlug_ReturnsNull()
     {
-        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "does-not-exist", ct: Xunit.TestContext.Current.CancellationToken);
+        var summary = await _service.BuildSummaryAsync(_burn, teamSlug: "does-not-exist");
 
         summary.Should().BeNull();
     }
@@ -399,7 +419,7 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
             Members: [],
             ParentTeamId: team.ParentTeamId);
 
-    private CampSeasonInfo MakeSeason(Guid campId, string slug, string name) =>
+    private CampSeasonInfo MakeSeason(Guid campId, string name) =>
         new(Guid.NewGuid(), campId, PublicYear, null,
             name, string.Empty, string.Empty, [], CampSeasonStatus.Active,
             YesNoMaybe.No, YesNoMaybe.No, AdultPlayspacePolicy.No,
@@ -408,7 +428,7 @@ public sealed class ShiftSummaryServiceTests : ShiftsTestHarness
 
     private CampInfo MakeCamp(Guid campId, string slug, string name, params Guid[] memberIds) =>
         new(campId, slug, "e@example.com", "+34 600 000 000", false, 0,
-            [MakeSeason(campId, slug, name) with
+            [MakeSeason(campId, name) with
             {
                 Members = memberIds.Select(id => new CampSeasonMemberInfo(
                     Guid.NewGuid(), id, CampMemberStatus.Active, TestNow, false)).ToList()

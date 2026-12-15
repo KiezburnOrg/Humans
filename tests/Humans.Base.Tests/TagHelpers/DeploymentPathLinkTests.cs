@@ -97,7 +97,7 @@ public class DeploymentPathLinkTests
         public string ToDeployment(string url, PathString pathBase = default)
         {
             var prefix = pathBase.HasValue && url.StartsWith(pathBase.Value + "/", StringComparison.OrdinalIgnoreCase)
-                ? pathBase.Value!
+                ? pathBase.Value
                 : "";
             foreach (var (from, to) in map)
             {

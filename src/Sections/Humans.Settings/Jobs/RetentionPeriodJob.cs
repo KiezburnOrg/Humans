@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Interfaces;
 using Humans.Settings.Contracts;
 using Humans.Settings.Services;
@@ -21,7 +21,7 @@ internal sealed class RetentionPeriodJob(
 
     public async Task ExecuteAsync(CancellationToken cancellationToken = default)
     {
-        var days = RetentionPeriod.Parse(await settings.GetValueAsync(RetentionPeriod.Key, cancellationToken));
+        var days = await settings.GetRetentionDaysAsync(cancellationToken);
         var cutoff = clock.GetCurrentInstant() - Duration.FromDays(days);
         var failed = false;
 
@@ -43,11 +43,11 @@ internal sealed class RetentionPeriodJob(
                 continue;
 
             await auditLog.LogAsync(
-                SettingsAuditActions.RetentionPeriodDeleted, AuditEntityTypes.RetentionPeriod, Guid.Empty,
+                SettingsAuditActions.RetentionPeriodDeleted, SettingsAuditSubjectTypes.RetentionPeriod, Guid.Empty,
                 $"Deleted {deleted} {contributor.Label} older than {days} days.", JobName);
         }
 
-        // Rethrown after the loop so Hangfire shows the run as failed without skipping the other contributors.
+        // Rethrown after the loop so Cron shows the run as failed without skipping the other contributors.
         if (failed)
             throw new InvalidOperationException("At least one retention period deletion failed; see the log.");
     }

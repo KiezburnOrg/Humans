@@ -75,10 +75,10 @@ How to use the skills and agents in this project. Ordered by typical workflow. E
 
 **When:** After deploying to QA or a preview environment.
 
-**What it does:** Runs browser-based smoke tests against the running site using the Chrome extension.
+**What it does:** Runs [versioned browser checks](.claude/skills/test-site/SKILL.md) with an approved synthetic identity. Set the target and suite independently. A URL alone requests observation only.
 
 ```
-/test-site smoke   # or: all | auth | profile | consent | teams | admin | gdpr | i18n | <url>
+/test-site smoke <approved-url>   # or: all | auth | profile | consent | teams | admin | gdpr | i18n
 ```
 
 ## Release: `/pr-prod`
@@ -91,12 +91,33 @@ How to use the skills and agents in this project. Ordered by typical workflow. E
 
 **When:** Run by the [maintenance dispatcher](docs/maintenance/dispatcher.md) on weekdays, or on demand.
 
-**What it does:** Picks a section, inventories every file, derives its target shape, and strikes a ranked list of findings on a 2–3h budget. One PR per run; the run report and Needs-Peter queue live in `docs/health/runs/`. `resume` applies Peter's answers later. Procedure: [`docs/maintenance/section-doctor/README.md`](docs/maintenance/section-doctor/README.md).
+**What it does:** Picks a section, inventories every file, derives its target shape, and strikes a ranked list of findings on a 2–3h budget. One PR per run; the run report and Needs-Peter queue live in `docs/health/runs/`. Once the PR is up, it captures the section's pages, looks at them against the screen rules and posts proposals on the PR. `resume` applies Peter's answers later. Procedure: [`docs/maintenance/section-doctor/README.md`](docs/maintenance/section-doctor/README.md).
 
 ```
 follow docs/maintenance/section-doctor/README.md
 follow docs/maintenance/section-doctor/README.md with --section=Camps
 follow docs/maintenance/section-doctor/README.md with resume
+```
+
+## Horizontal health: drift radar
+
+**When:** Run by the [maintenance dispatcher](docs/maintenance/dispatcher.md) on Saturdays, or on demand.
+
+**What it does:** Scans 30-day code/test/rules velocity (`scripts/drift-metrics.mjs`) plus a fresh sample of recent diffs to catch emerging cross-section slop and legacy rules getting in agents' way. Read-only toward the repo: opens at most one capped issue on `peterdrier/Humans` when something trips the bar. Procedure: [`docs/maintenance/drift-radar.md`](docs/maintenance/drift-radar.md).
+
+```
+follow docs/maintenance/drift-radar.md
+node scripts/drift-metrics.mjs --days 30
+```
+
+## Questions for Peter
+
+**When:** Started by the [maintenance dispatcher](docs/maintenance/dispatcher.md) each morning when anything carries the `question` label, or on demand.
+
+**What it does:** The one place Peter is asked things. Gathers the cards runs left on issues and PRs, drops the ones that are no longer questions, asks the rest one at a time, and writes each answer back where it was asked. Procedure: [`docs/maintenance/questions-for-peter.md`](docs/maintenance/questions-for-peter.md).
+
+```
+follow docs/maintenance/questions-for-peter.md
 ```
 
 ## Debt: `/debt-sweep` and debt review
@@ -135,13 +156,12 @@ follow docs/maintenance/freshness-sweep/README.md with --full
 
 ## Brand: `/redraw-logo`
 
-**When:** Every 2-3 months, when a new first-class model ships.
+**When:** Whenever a new model ships, once per model and effort level; runs in parallel.
 
-**What it does:** Redraws the Vitruvian Man mark against the standing brief (`src/Humans.Web/wwwroot/img/logo.md`), derives every icon from the master, archives the previous round under `docs/brand/logo-history/`, wires it in and opens the PR.
+**What it does:** Draws the Vitruvian Man against the frozen brief (`src/Humans.Web/wwwroot/img/logo-library/brief-v1.md`) and adds it as one entry to the logo library (`wwwroot/img/logo-library/`, shown at `/About/Logos`), then opens the PR. Never touches the live logo; promoting an entry is a separate step Peter asks for.
 
 ```
-/redraw-logo            # label the archive after the running model
-/redraw-logo opus-5.5   # explicit label
+/redraw-logo Claude Opus 5.5 high
 ```
 
 ## Triage: `/triage`
@@ -161,7 +181,6 @@ follow docs/maintenance/freshness-sweep/README.md with --full
 | Skill | When to use |
 |-------|-------------|
 | `/reforge` | Roslyn-powered queries for references, callers and implementations |
-| `/refactor-swarm` | Parallel Reforge-guided refactors across several sections, one draft PR each |
 
 ## Agents (not invoked directly)
 
@@ -172,10 +191,12 @@ These are used internally by the skills above:
 | `batch-worker` | `/execute-sprint` | Implements a batch of issues with review loops |
 | `spec-compliance-reviewer` | `/spec-review` | Checks code against issue acceptance criteria |
 | `doctor-reader` | section doctor | Reading threads (freshness, tests, history, comments, inbox) |
-| `doctor-reviewer`, `doctor-reviewer-light`, `doctor-reviewer-critical` | section doctor | Score-blind second-opinion gate for non-mechanical strikes, tiered by section risk |
+| `doctor-reviewer`, `doctor-reviewer-light` | section doctor | Follow [the selector](docs/maintenance/section-doctor/doctor.py). Escalate light reviews involving authorization, money or cross-section contracts to the normal reviewer |
 | `ef-migration-reviewer` | Manual (before committing migrations) | Reviews EF Core migrations for common traps |
 
 Codex runs its own nightly debt pass from `.codex/` (see `.codex/README.md`); debt review picks up their PRs.
+
+The menu describes tracked procedures. For installed adapters compare the host, source path, revision, hash and local customizations before replacing any copy. [Claude stewardship](.claude/steward.md) applies to that client. Use the actual host handoff elsewhere. The [G5 extraction template](docs/sections/G5-SECTION-TEMPLATE.md) is historical. Start new section work with the [current template](docs/sections/SECTION-TEMPLATE.md).
 
 ## Typical Session Flow
 

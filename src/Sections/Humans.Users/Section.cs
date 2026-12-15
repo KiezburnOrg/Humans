@@ -1,6 +1,6 @@
+using DnsClient;
 using Humans.Base.Extensions;
 using System.Globalization;
-using System.Security.Claims;
 using Humans.Base;
 using Humans.Base.Authorization;
 using Humans.Base.Configuration;
@@ -31,14 +31,17 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Auth.Contracts;
+using Humans.Users.Controllers;
+using NodaTime;
 
 [assembly: Humans.Base.Demo.NoDemoStory("The demo cast is created through Users by Development's cast story.")]
 
 namespace Humans.Users;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     IIssueQueueOwner,
     ISectionRoles,
     ISectionAccessMatrix,
@@ -47,6 +50,7 @@ public sealed class Section :
     ISectionChrome,
     ISectionConfiguration,
     ISectionDataMigrations,
+    ISectionHandovers,
     ISectionHelp,
     ISectionJobs,
     ISectionMemberDashboard,
@@ -63,13 +67,12 @@ public sealed class Section :
             FormerNames: ["HumanAdmin"]),
     ];
 
-    public bool CanBeSwitchedOff => false;
+    public override bool CanBeSwitchedOff => false;
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, UsersAuditActions>();
         services.AddSingleton<INotificationSourceContributor, UsersNotificationSources>();
-        services.AddScoped<INotificationMeterContributor, UsersNotificationMeters>();
         services.AddSectionDbContext<UsersDbContext>(sentinelTable: "users");
 
         services.AddIdentity<User, IdentityRole<Guid>>(options =>
@@ -118,11 +121,15 @@ public sealed class Section :
 
         services.AddHostedService(sp => sp.GetRequiredService<CachingUserService>());
 
+        services.AddSingleton<UsersMetricsService>();
+        services.AddHostedService(sp => sp.GetRequiredService<UsersMetricsService>());
+
 
         services.AddScoped<ContactFieldService>();
         services.AddScoped<IContactFieldService>(sp => sp.GetRequiredService<ContactFieldService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<ContactFieldService>());
 
+        services.AddScoped<UsersCaller>();
         services.AddScoped<UserEmailService>();
         services.AddScoped<IUserEmailService>(sp => sp.GetRequiredService<UserEmailService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<UserEmailService>());
@@ -131,10 +138,16 @@ public sealed class Section :
         services.AddScoped<IEmailPreviewContributor, UsersEmailPreviews>();
 
         services.AddScoped<IEmailProblemsService, EmailProblemsService>();
+        services.AddSingleton<ILookupClient>(new LookupClient(new LookupClientOptions
+        {
+            Timeout = TimeSpan.FromSeconds(3),
+            Retries = 1,
+        }));
         services.AddScoped<IProfileEditorService, ProfileEditorService>();
+        services.AddScoped<ErasedAddressService>();
         services.AddScoped<IAccountProvisioningService, AccountProvisioningService>();
 
-        services.AddSingleton<IAuthorizationHandler, UserEmailAuthorizationHandler>();
+        services.AddScoped<IAuthorizationHandler, UserEmailAuthorizationHandler>();
 
         services.AddScoped<ProfileService>();
         services.AddScoped<MedicalConditionsService>();
@@ -153,8 +166,6 @@ public sealed class Section :
 
         services.AddScoped<ProcessAccountDeletionsJob>();
         services.AddScoped<SuspendNonCompliantMembersJob>();
-
-        services.AddScoped<IUsersAudienceService, UsersAudienceService>();
     }
 
     // "Profiles", not "Users": stored rows still carry the merged-in section's old key.
@@ -196,40 +207,47 @@ public sealed class Section :
         }
     ];
 
+    private static readonly AdminNavItem HumansLink =
+        AdminLink<UsersAdminController>("Humans", nameof(UsersAdminController.AdminList), "fa-solid fa-users", UsersPolicies.Read, weight: 0);
+
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Users", [
-            new("Humans", "UsersAdmin", "AdminList", null, null, "fa-solid fa-users",    UsersPolicies.Read, Weight: 0),
-            new("Account merges", "UsersAdminAccountMerges", "Index", null, null, "fa-solid fa-code-merge", PolicyNames.AdminOnly, Weight: 30),
-            new("Email problems", "ProfileAdmin", "EmailProblems", null, null, "fa-solid fa-envelope-circle-check", PolicyNames.AdminOnly, Weight: 40),
-            new("Audience segmentation", "UsersAdmin", "Audience", null, null, "fa-solid fa-chart-pie", PolicyNames.AdminOnly, Weight: 50)
+        AdminGroup([
+            HumansLink,
+            AdminLink<UsersAdminAccountMergesController>("Account merges", nameof(UsersAdminAccountMergesController.Index), "fa-solid fa-code-merge", PolicyNames.AdminOnly, weight: 30),
+            AdminLink<ProfileAdminController>("Email problems", nameof(ProfileAdminController.EmailProblems), "fa-solid fa-envelope-circle-check", PolicyNames.AdminOnly, weight: 40),
+            AdminLink<UsersAdminErasedAddressesController>("Erased addresses", nameof(UsersAdminErasedAddressesController.Index), "fa-solid fa-user-slash", PolicyNames.AdminOnly, weight: 45)
         ])
     ];
 
     IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
     [
-        new AdminTile("users.total", "Total users", "fa-solid fa-users", TotalAsync, Weight: 10),
-        new AdminTile("users.profiles", "Active (has profile)", "fa-solid fa-id-card", ProfilesAsync, Weight: 20)
+        new AdminTile("users.profiles", "Humans", ProfilesAsync, UsersPolicies.Read, Weight: 30)
+        {
+            Tools =
+            [
+                HumansLink with { Label = "Find a human" },
+                new("Roles", "SystemRoles", "Roles", null, null, "fa-solid fa-id-badge", UsersPolicies.Read)
+            ]
+        }
     ];
-
-    private static async ValueTask<AdminTileValue?> TotalAsync(IServiceProvider sp, CancellationToken ct)
-    {
-        var count = (await SnapshotAsync(sp, ct)).Count;
-        return new AdminTileValue(count.ToString(CultureInfo.CurrentCulture), Summary: $"{count} users");
-    }
 
     private static async ValueTask<AdminTileValue?> ProfilesAsync(IServiceProvider sp, CancellationToken ct)
     {
-        var count = (await SnapshotAsync(sp, ct)).Count(u => u.IsActive);
-        return new AdminTileValue(count.ToString(CultureInfo.CurrentCulture), Summary: $"{count} with profile");
+        var users = await SnapshotAsync(sp, ct);
+        var since = sp.GetRequiredService<IClock>().GetCurrentInstant() - Duration.FromHours(24);
+        var created = users.Count(u => u.CreatedAt >= since);
+        return new AdminTileValue(users.Count(u => u.IsActive).ToString("N0", CultureInfo.CurrentCulture),
+            Detail: "active profiles",
+            Secondary: string.Create(CultureInfo.CurrentCulture, $"{created:N0} new {(created == 1 ? "account" : "accounts")} in 24h"));
     }
 
-    private static async Task<IReadOnlyCollection<UserInfo>> SnapshotAsync(IServiceProvider sp, CancellationToken ct) =>
-        await sp.GetRequiredService<IUserService>().GetAllUserInfosAsync(ct);
+    private static Task<IReadOnlyCollection<UserInfo>> SnapshotAsync(IServiceProvider sp, CancellationToken ct) =>
+        sp.GetRequiredService<IUserService>().GetAllUserInfosAsync(ct);
 
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
         [
-            new(ChromeSlots.AdminDashboard, typeof(PreferredLanguageCardViewComponent), Weight: 40),
+            new("client-diagnostics", typeof(HighContrastCardViewComponent), Weight: 10),
             new(ChromeSlots.WidgetGallery, typeof(UsersGalleryViewComponent)),
         ];
 
@@ -248,6 +266,10 @@ public sealed class Section :
 
     internal const string LeftoverMergeRequestsKey = "users.leftover-merge-requests";
 
+    internal const string ProfilePicturesByUserIdKey = "users.profile-pictures-by-user-id";
+
+    IEnumerable<Handover> ISectionHandovers.Handovers() => [TombstoneStateHandover.Handover];
+
     IEnumerable<DataMigration> ISectionDataMigrations.Migrations() =>
     [
         new(LegacyIdentityEmailsKey, SectionName,
@@ -258,6 +280,10 @@ public sealed class Section :
             "Dismiss merge requests left from before merges were self-service: removes each pending email, the accounts are untouched",
             "The leftover-request listing and dismiss code in AccountMergeService",
             LeftoverMergeRequestsStatusAsync, ApplyLeftoverMergeRequestsAsync),
+        new(ProfilePicturesByUserIdKey, SectionName,
+            "Copy each profile picture to a file named by its user id, so the profile id can go; the old file is deleted once the profile points at the copy. Moves nothing while any file is missing",
+            "The profile-id fallback in ProfilePictureKeys.Resolve, ahead of dropping Profile.Id",
+            ProfilePicturesStatusAsync, ApplyProfilePicturesAsync),
         new(ProfileChildOwnersKey, SectionName,
             "Give the profile child rows that lost their ProfileId before the user-id fill ran their owner back, as read from the pre-deploy snapshot",
             "This entry, then re-apply upstream's RequireProfileChildTablesUserId migration",
@@ -289,6 +315,21 @@ public sealed class Section :
 
     private static Task<int> ApplyProfileChildOwnersAsync(IServiceProvider sp, Guid actorUserId, CancellationToken ct) =>
         sp.GetRequiredService<ProfileService>().AssignProfileChildOwnersAsync(SnapshotOwnerByRowId, ct);
+
+    private static async Task<DataMigrationStatus> ProfilePicturesStatusAsync(IServiceProvider sp, CancellationToken ct) =>
+        new(["User", "Current file", "File on disk"],
+            [.. (await sp.GetRequiredService<UserService>().GetProfileKeyedPicturesAsync(ct))
+                .Select(p => (IReadOnlyList<string>)
+                [
+                    p.UserId.ToString(), p.Key, p.Stored ? "present" : "MISSING: nothing moves until this file is restored",
+                ])]);
+
+    private static Task<int> ApplyProfilePicturesAsync(IServiceProvider sp, Guid actorUserId, CancellationToken ct)
+    {
+        var cache = sp.GetRequiredService<IUserInfoSliceRefresher>();
+        return sp.GetRequiredService<UserService>().RekeyProfilePicturesAsync(
+            actorUserId, userId => cache.RefreshAsync(userId, CancellationToken.None), ct);
+    }
 
     private static async Task<DataMigrationStatus> LeftoverMergeRequestsStatusAsync(IServiceProvider sp, CancellationToken ct) =>
         new(["Address", "Asked by", "Already on", "Asked"],
@@ -336,10 +377,12 @@ public sealed class Section :
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            "users-account-deletions", typeof(ProcessAccountDeletionsJob), "0 0 * * *");
+            "users-account-deletions", typeof(ProcessAccountDeletionsJob), "0 0 * * *",
+            "Anonymizes accounts whose deletion grace period has ended, and emails each a confirmation.");
 
         yield return new RecurringJobDescriptor(
-            "users-suspend-non-compliant", typeof(SuspendNonCompliantMembersJob), "30 4 * * *");
+            "users-suspend-non-compliant", typeof(SuspendNonCompliantMembersJob), "30 4 * * *",
+            "Suspends members who still haven't signed a required document after the grace period.");
     }
 
     void ISectionPolicies.AddPolicies(AuthorizationOptions options)
@@ -355,9 +398,9 @@ public sealed class Section :
     }
 
     async ValueTask<IEnumerable<ThingsToDoEntry>> ISectionThingsToDo.EntriesAsync(
-        IServiceProvider services, ClaimsPrincipal user, CancellationToken ct)
+        IServiceProvider services, CancellationToken ct)
     {
-        if (user.GetUserId() is not { } userId)
+        if (services.GetRequiredService<ICurrentUserContext>().UserId is not { } userId)
         {
             return [];
         }
@@ -366,7 +409,13 @@ public sealed class Section :
         var logger = services.GetRequiredService<ILogger<Section>>();
         var info = await services.GetRequiredService<IUserService>().GetUserInfoAsync(userId, ct);
 
-        var entries = new List<ThingsToDoEntry> { await ProfileEntryAsync(services, localizer, info, userId, ct) };
+        var entries = new List<ThingsToDoEntry>();
+
+        var profile = await ProfileEntryAsync(services, localizer, info, userId, ct);
+        if (profile is not null)
+        {
+            entries.Add(profile);
+        }
 
         var medical = await MedicalEntryAsync(services, localizer, logger, userId, ct);
         if (medical is not null)
@@ -377,7 +426,7 @@ public sealed class Section :
         return entries;
     }
 
-    private static async ValueTask<ThingsToDoEntry> ProfileEntryAsync(
+    private static async ValueTask<ThingsToDoEntry?> ProfileEntryAsync(
         IServiceProvider services,
         IStringLocalizer<SharedResource> localizer,
         UserInfo? info,
@@ -388,17 +437,17 @@ public sealed class Section :
 
         // Hidden or derived required fields can cap real completion around 90–95%, so 80% is
         // "complete enough" and the nudge stops shouting at people who can't push it higher.
-        var complete = percent >= 80;
+        if (percent >= 80)
+        {
+            return null;
+        }
 
         return new ThingsToDoEntry("profile", localizer["Todo_Profile_Title"].Value, "fa-solid fa-user",
             Controller: "Profile", Action: "Edit", Weight: 10)
         {
-            Description = complete
-                ? localizer["Todo_Profile_Done"].Value
-                : localizer["Dashboard_ProfileCompletionPercent", percent],
-            IsDone = complete,
+            Description = localizer["Dashboard_ProfileCompletionPercent", percent],
             ActionText = localizer["Todo_Profile_Action"].Value,
-            PercentComplete = complete ? null : percent,
+            PercentComplete = percent,
         };
     }
 
@@ -453,9 +502,21 @@ public sealed class Section :
             "fa-solid fa-user", typeof(UserSearchResultViewComponent), SearchHumansAsync, Weight: 0),
     ];
 
-    // Public surface only: admin fields never reach /Search, whatever the viewer's role.
+    // The caller's view: the Users.Read roles also match emails, legal names and private contact fields, as the
+    // admin human list does; everyone else matches the public surface only.
     private static async Task<IReadOnlyList<SearchHit>> SearchHumansAsync(
-        IServiceProvider sp, string query, CancellationToken ct) =>
-        [.. (await sp.GetRequiredService<IUserService>().SearchUsersAsync(query, PersonSearchFields.PublicAll, int.MaxValue, ct))
+        IServiceProvider sp, string query, CancellationToken ct)
+    {
+        var fields = await CanSearchPrivateFieldsAsync(sp, ct) ? PersonSearchFields.AdminAll : PersonSearchFields.PublicAll;
+        return [.. (await sp.GetRequiredService<IUserService>().SearchUsersAsync(query, fields, int.MaxValue, ct))
             .Select(h => new SearchHit(h.UserId, h.BurnerName, h.Score, h.MatchField, h.MatchSnippet))];
+    }
+
+    private static async Task<bool> CanSearchPrivateFieldsAsync(IServiceProvider sp, CancellationToken ct)
+    {
+        if (sp.GetRequiredService<ICurrentUserContext>().UserId is not { } userId)
+            return false;
+        var roles = await sp.GetRequiredService<ISystemRoleService>().GetActiveForUserAsync(userId, ct);
+        return roles.Any(r => r.RoleName is UsersRoles.UsersAdmin or RoleNames.Board or RoleNames.Admin);
+    }
 }

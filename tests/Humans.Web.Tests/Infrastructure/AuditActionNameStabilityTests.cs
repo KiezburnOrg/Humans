@@ -1,5 +1,5 @@
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Humans.Web.Tests.Infrastructure;
@@ -17,7 +17,7 @@ public sealed class AuditActionNameStabilityTests
         "AgentSettingsUpdated", "AnomalousPermissionDetected", "AssemblyBallotCast", "AssemblyBallotChanged",
         "AssemblyBallotsViewed", "AssemblyVoteCancelled", "AssemblyVoteClosed", "AssemblyVoteExtended",
         "AssemblyVoteOpened", "AssemblyVotePeeked", "AssemblyVoteRemindersSent", "AssemblyVoteRosterMerged",
-        "AssemblyVoteStopped", "BackdoorApiKeyCreated", "BackdoorApiKeyIssued", "BackdoorApiKeyRevoked",
+        "AssemblyVoteSeatsChanged", "AssemblyVoteStopped", "BackdoorApiKeyCreated", "BackdoorApiKeyIssued", "BackdoorApiKeyRevoked",
         "CalendarEventCreated",
         "CalendarEventDeleted", "CalendarEventUpdated", "CalendarFeedTokenCreated", "CalendarFeedTokenRotated",
         "CalendarOccurrenceCancelled", "CalendarOccurrenceOverridden", "CampCreated", "CampDeleted",
@@ -37,9 +37,9 @@ public sealed class AuditActionNameStabilityTests
         "ConsentCheckFlagged", "ContactCreated", "ContainerCreated", "ContainerDeleted",
         "ContainerPlacementCleared", "ContainerPlacementNotesUpdated", "ContainerPlacementSaved",
         "ContainerUpdated", "CoordinatorRotaMessageSent", "CoordinatorTeamRotasMessageSent",
-        "DataMigrationApplied", "DuplicateAccountFlagged", "EarlyEntryGranted", "EarlyEntryRevoked",
+        "DataMigrationApplied", "DuplicateAccountFlagged", "EarlyEntryGranted", "EarlyEntryRevoked", "EarlyEntryRosterExported",
         "EarlyEntryUpdated", "EmailComposerSelfTestSent", "EmailDailySendCountsBackfilled", "EmailOutboxDiscarded",
-        "EmailOutboxRetried", "EmailSendingPaused", "EmailSendingResumed", "EventGuideExported",
+        "EmailOutboxRetried", "EmailSendingPaused", "EmailSendingResumed", "ErasedAddressRemoved", "EventGuideExported",
         "EventSettingsUpdated", "ExpenseApprove", "ExpenseAttachmentRemoved", "ExpenseAttachmentUploaded",
         "ExpenseCategoryOverride", "ExpenseCoordinatorReject", "ExpenseCreatedOnBehalf", "ExpenseEditedOnBehalf",
         "ExpenseEndorse", "ExpenseHoldedFailed", "ExpenseHoldedPushed", "ExpenseHoldedRequeued",
@@ -53,7 +53,7 @@ public sealed class AuditActionNameStabilityTests
         "GoogleResourceUpdated", "GoogleSyncRetryScheduled", "GrantIssued", "GrantNoticeResent",
         "GrantProgramCreated", "GrantProgramEdited", "GrantProgramManagerAdded", "GrantProgramManagerRemoved",
         "GrantRevoked", "HoldedCategoryAccountProvisioned", "HoldedCreditorAccountNumChanged",
-        "HoldedCreditorBound", "HoldedCreditorUnbound", "HoldedDuplicateRemoved",
+        "HoldedCreditorBound", "HoldedCreditorContactUpdated", "HoldedCreditorDriftDetected", "HoldedCreditorUnbound", "HoldedDuplicateRemoved",
         "HoldedExpenseAccountActiveChanged", "HoldedExpenseAccountCreated", "HoldedExpenseAccountLinked",
         "IbanRemove", "IbanReveal", "IbanSet", "IssueAssigneeChanged", "IssueCreated", "IssueGitHubLinked",
         "IssueSectionChanged", "IssueStatusChanged", "LegacyIdentityEmailBackfilled", "LegalDocumentArchived",
@@ -70,7 +70,7 @@ public sealed class AuditActionNameStabilityTests
         "RideshareSettingsUpdated", "RoleAssigned", "RoleEnded", "RotaMovedToTeam", "SepaBankLineSkipped",
         "SepaPayoutTransfer", "SepaPayoutTransferBooked", "SepaPayoutTransferWithdrawn", "ShiftSignupBailed",
         "ShiftSignupCancelled", "ShiftSignupConfirmed", "ShiftSignupCreated", "ShiftSignupNoShow",
-        "ShiftSignupReassigned", "ShiftSignupRefused", "ShiftSignupVoluntold", "SignupRejected",
+        "ShiftSignupReassigned", "ShiftSignupRefused", "ShiftSignupVoluntold", "ShiftsCopiedFromEvent", "SignupRejected",
         "StoreCounterpartyEdited", "StoreInvoiceIssued", "StoreLineAdded", "StoreLineRemoved", "StoreOrderCreated",
         "StoreOrderDeleted", "StoreOrderYearBackfilled", "StorePaymentDeleted", "StorePaymentExpired",
         "StorePaymentFailed", "StorePaymentMethodBackfilled", "StorePaymentRecorded", "StorePaymentSettled",
@@ -100,7 +100,7 @@ public sealed class AuditActionNameStabilityTests
     ];
 
     [HumansFact]
-    public async Task Every_stored_action_name_is_still_declared()
+    public async Task StoredActionNames_Each_IsStillDeclared()
     {
         await using var factory = new NoDatabaseFactory();
 

@@ -1,11 +1,9 @@
-using Humans.Users.Contracts;
 using Humans.Teams.Contracts;
 using System.Security.Claims;
 using AwesomeAssertions;
 using Humans.Base.Constants;
 using Humans.Shifts.Contracts;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using NSubstitute;
 using Xunit;
 
@@ -13,71 +11,13 @@ namespace Humans.Camps.Tests.Authorization;
 
 public sealed class CampComplianceAccessHandlerTests
 {
-    private readonly IUserService _users = Substitute.For<IUserService>();
     private readonly IShiftService _shiftManagement = Substitute.For<IShiftService>();
     private readonly CampComplianceAccessHandler _handler;
-    private readonly HttpContextAccessor _httpContext = new();
 
     public CampComplianceAccessHandlerTests()
     {
-        _users.GetUserInfoAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(call => UserInfo.Create(new User { Id = call.Arg<Guid>() }, [], [], null));
-        _handler = new CampComplianceAccessHandler(_shiftManagement, _users, _httpContext);
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(Arg.Any<Guid>()).Returns(false);
-    }
-
-    [HumansTheory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public async Task MembershipAccess_UsesResolvedAccountAndDeniesMissingAccounts(
-        bool accountExists, bool survivorAuthorized)
-    {
-        var coordinatorId = Guid.NewGuid();
-        var cookieId = survivorAuthorized ? Guid.NewGuid() : coordinatorId;
-        var survivorId = survivorAuthorized ? coordinatorId : Guid.NewGuid();
-        _users.GetUserInfoAsync(cookieId, Arg.Any<CancellationToken>()).Returns(accountExists
-            ? UserInfo.Create(new User { Id = survivorId }, [], [], null)
-            : null);
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(coordinatorId, Arg.Any<CancellationToken>())
-            .Returns(true);
-
-        var allowed = await EvaluateAsync(CreateUserWithIdAndRole(cookieId, "SomeNonAdminRole"));
-
-        allowed.Should().Be(accountExists && survivorAuthorized);
-    }
-
-    [HumansTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CoordinatorLookup_PropagatesAbandonedRequests(bool atUser)
-    {
-        using var request = new CancellationTokenSource();
-        _httpContext.HttpContext = new DefaultHttpContext { RequestAborted = request.Token };
-        var userId = Guid.NewGuid();
-        var observed = CancellationToken.None;
-        _users.GetUserInfoAsync(userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            var ct = call.Arg<CancellationToken>();
-            if (atUser)
-            {
-                observed = ct;
-                request.Cancel();
-            }
-            ct.ThrowIfCancellationRequested();
-            return UserInfo.Create(new User { Id = userId }, [], [], null);
-        });
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(userId, Arg.Any<CancellationToken>()).Returns(call =>
-        {
-            observed = call.Arg<CancellationToken>();
-            if (!atUser) request.Cancel();
-            observed.ThrowIfCancellationRequested();
-            return true;
-        });
-
-        Func<Task> authorize = () => EvaluateAsync(CreateUserWithIdAndRole(userId, "SomeNonAdminRole"));
-        await authorize.Should().ThrowAsync<OperationCanceledException>();
-        observed.Should().Be(request.Token);
+        _handler = new CampComplianceAccessHandler(_shiftManagement);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync().Returns(false);
     }
 
     [HumansTheory]
@@ -86,30 +26,30 @@ public sealed class CampComplianceAccessHandlerTests
     [InlineData(RoleNames.Board, true)]
     [InlineData(TeamsRoles.TeamsAdmin, false)]
     [InlineData(ShiftsRoles.ShiftsAdmin, false)]
-    public async Task ChecksCorrectRoles(string role, bool expected)
+    public async Task Handle_Roles_AreChecked(string role, bool expected)
     {
         var result = await EvaluateAsync(CreateUserWithRole(role));
         result.Should().Be(expected);
     }
 
     [HumansFact]
-    public async Task AllowsUserWithCoordinatedTeams()
+    public async Task Handle_CoordinatedTeams_Allows()
     {
         var userId = Guid.NewGuid();
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(userId).Returns(true);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync().Returns(true);
 
-        var result = await EvaluateAsync(CreateUserWithIdAndRole(userId, "SomeNonAdminRole"));
+        var result = await EvaluateAsync(CreateUserInRole(userId, "SomeNonAdminRole"));
 
         result.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task DeniesUserWithNoRoleAndNoCoordinatedTeams()
+    public async Task Handle_NoRoleNoTeams_Denies()
     {
         var userId = Guid.NewGuid();
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(userId).Returns(false);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync().Returns(false);
 
-        var result = await EvaluateAsync(CreateUserWithIdAndRole(userId, "SomeNonAdminRole"));
+        var result = await EvaluateAsync(CreateUserInRole(userId, "SomeNonAdminRole"));
 
         result.Should().BeFalse();
     }
@@ -120,7 +60,7 @@ public sealed class CampComplianceAccessHandlerTests
         var result = await EvaluateAsync(CreateUserWithRole(CampsRoles.CampsAdmin));
 
         result.Should().BeTrue();
-        await _shiftManagement.DidNotReceive().CanManageOrApproveAnyShiftsAsync(Arg.Any<Guid>());
+        await _shiftManagement.DidNotReceive().CanManageOrApproveAnyShiftsAsync();
     }
 
     private async Task<bool> EvaluateAsync(ClaimsPrincipal user)
@@ -132,9 +72,9 @@ public sealed class CampComplianceAccessHandlerTests
     }
 
     private static ClaimsPrincipal CreateUserWithRole(string role) =>
-        CreateUserWithIdAndRole(Guid.NewGuid(), role);
+        CreateUserInRole(Guid.NewGuid(), role);
 
-    private static ClaimsPrincipal CreateUserWithIdAndRole(Guid userId, string role)
+    private static ClaimsPrincipal CreateUserInRole(Guid userId, string role)
     {
         var claims = new List<Claim>
         {

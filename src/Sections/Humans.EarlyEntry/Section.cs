@@ -1,15 +1,22 @@
+using Humans.Audit.Contracts;
 using Humans.Base.Constants;
 using Humans.Base.Interfaces;
 using Humans.EarlyEntry.Contracts;
+using Humans.EarlyEntry.Models;
 using Humans.EarlyEntry.Services;
+using Humans.EarlyEntry.ViewComponents;
+using Humans.Permissions.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Humans.EarlyEntry.Controllers;
 
 namespace Humans.EarlyEntry;
 
-public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectionPolicies
+public sealed class Section : SectionBase, ISectionRoles, ISectionAdminNav, ISectionPolicies, IUserPart, ISectionPermissions
 {
+    public override string DisplayName => "Early Entry";
+
     IReadOnlyList<RoleDefinition> ISectionRoles.Roles { get; } =
     [
         new(EarlyEntryRoles.EarlyEntryAdmin, "Early Entry Admin",
@@ -18,20 +25,33 @@ public sealed class Section : ISection, ISectionRoles, ISectionAdminNav, ISectio
             FormerNames: ["EETeamAdmin"]),
     ];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         // Scoped and uncached: fresh every request, so no contributing section has to evict anything.
         services.AddScoped<IEarlyEntryService, EarlyEntryService>();
+        services.AddScoped<EarlyEntryRosterXlsxBuilder>();
+        services.AddSingleton<IAuditActionContributor, EarlyEntryAuditActions>();
     }
 
-    void ISectionPolicies.AddPolicies(AuthorizationOptions options) =>
+    IReadOnlyList<Permission> ISectionPermissions.Permissions { get; } = [EarlyEntryPolicies.RosterPermission];
+
+    void ISectionPolicies.AddPolicies(AuthorizationOptions options)
+    {
         options.AddPolicy(EarlyEntryPolicies.Roster, policy =>
-            policy.RequireRole(RoleNames.Admin, RoleNames.Board, EarlyEntryRoles.EarlyEntryAdmin));
+            policy.AddRequirements(new PermissionRequirement(EarlyEntryPolicies.RosterPermission)));
+        options.AddPolicy(EarlyEntryPolicies.Manage, policy =>
+            policy.RequireRole(RoleNames.Admin, EarlyEntryRoles.EarlyEntryAdmin));
+    }
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Early Entry", [
-            new("Early entry", "EarlyEntryRoster", "Index", null, null, "fa-solid fa-door-open", EarlyEntryPolicies.Roster)
+        AdminGroup([
+            AdminLink<EarlyEntryRosterController>("Early entry", nameof(EarlyEntryRosterController.Index), "fa-solid fa-door-open", EarlyEntryPolicies.Roster)
         ])
+    ];
+
+    IEnumerable<UserPart> IUserPart.Parts() =>
+    [
+        new(UserPartSlots.ProfileSidebar, typeof(EarlyEntryCardViewComponent)),
     ];
 }

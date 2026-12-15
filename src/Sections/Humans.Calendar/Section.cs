@@ -1,3 +1,4 @@
+using Humans.Calendar.Mcp;
 using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
 using Humans.Base.Interfaces.Caching;
@@ -9,20 +10,21 @@ using Humans.Gdpr.Contracts;
 using Humans.Users.Contracts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Calendar;
 
 /// <summary>The keyed inner service and the Singleton decorator move as a unit.</summary>
-public sealed class Section : ISection, ISectionChrome, ISectionNav, IUserPart
+public sealed class Section : SectionBase, ISectionChrome, ISectionNav, IUserPart
 {
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
         [new(ChromeSlots.WidgetGallery, typeof(CalendarGalleryViewComponent))];
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
+        services.AddMcpServer().WithTools<MyCalendarTool>();
         services.AddSingleton<IAuditActionContributor, CalendarAuditActions>();
         services.AddSectionDbContext<CalendarDbContext>(sentinelTable: "calendar_events");
 

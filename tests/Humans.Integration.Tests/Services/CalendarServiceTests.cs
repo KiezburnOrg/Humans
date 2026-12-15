@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Humans.Teams.Data;
 using Humans.Teams.Domain;
 using AwesomeAssertions;
@@ -5,10 +6,10 @@ using Humans.Calendar.Domain;
 using Humans.Calendar.Services.Dtos;
 using Humans.Calendar.Services;
 using Humans.Integration.Tests.Infrastructure;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
-using Xunit;
 using Humans.Users.Contracts;
 
 namespace Humans.Integration.Tests.Services;
@@ -16,7 +17,7 @@ namespace Humans.Integration.Tests.Services;
 public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTestBase(database)
 {
     [HumansFact]
-    public async Task CreateEventWithResultAsync_persists_and_GetEventById_returns_it()
+    public async Task CreateEventWithResultAsync_Valid_IsReadable()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -24,7 +25,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, "Test Team A");
-        var userId = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var userId = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         var start = Instant.FromUtc(2026, 5, 1, 17, 0);
         var end = Instant.FromUtc(2026, 5, 1, 18, 0);
@@ -40,12 +41,11 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
                 EndUtc: end,
                 IsAllDay: false,
                 RecurrenceRule: null,
-                RecurrenceTimezone: null),
-            userId);
+                RecurrenceTimezone: null));
 
         created.Id.Should().NotBe(Guid.Empty);
 
-        var fetched = await read.GetEventByIdAsync(created.Id, TestContext.Current.CancellationToken);
+        var fetched = await read.GetEventInfoAsync(created.Id);
         fetched.Should().NotBeNull();
         fetched.Title.Should().Be("Community call");
         fetched.OwningTeamId.Should().Be(team.Id);
@@ -54,7 +54,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
     }
 
     [HumansFact]
-    public async Task GetOccurrencesInWindow_returns_single_event_when_overlapping()
+    public async Task GetOccurrencesInWindow_Overlapping_ReturnsSingleEvent()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -62,25 +62,25 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var userId = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var userId = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         await CreateAsync(svc, new CreateCalendarEventDto(
             "Inside", null, null, null, team.Id,
             Instant.FromUtc(2026, 6, 15, 17, 0),
             Instant.FromUtc(2026, 6, 15, 18, 0),
-            false, null, null), userId);
+            false, null, null));
 
         await CreateAsync(svc, new CreateCalendarEventDto(
             "Outside", null, null, null, team.Id,
             Instant.FromUtc(2027, 1, 1, 0, 0),
             Instant.FromUtc(2027, 1, 1, 1, 0),
-            false, null, null), userId);
+            false, null, null));
 
         var occ = await read.GetOccurrencesInWindowAsync(
             from: Instant.FromUtc(2026, 6, 1, 0, 0),
             to: Instant.FromUtc(2026, 7, 1, 0, 0),
             viewerZone: DateTimeZone.Utc,
-            teamId: team.Id, ct: TestContext.Current.CancellationToken);
+            teamId: team.Id);
 
         occ.Should().ContainSingle(o => o.Title == "Inside");
         occ.Should().NotContain(o => o.Title == "Outside");
@@ -88,7 +88,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
     }
 
     [HumansFact]
-    public async Task GetOccurrencesInWindow_filters_by_team()
+    public async Task GetOccurrencesInWindow_Team_FiltersByTeam()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -97,30 +97,30 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
 
         var a = await SeedTeamAsync(db, $"A-{Guid.NewGuid():N}");
         var b = await SeedTeamAsync(db, $"B-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         await CreateAsync(svc, new CreateCalendarEventDto(
             "A-evt", null, null, null, a.Id,
             Instant.FromUtc(2026, 6, 15, 17, 0),
-            Instant.FromUtc(2026, 6, 15, 18, 0), false, null, null), uid);
+            Instant.FromUtc(2026, 6, 15, 18, 0), false, null, null));
 
         await CreateAsync(svc, new CreateCalendarEventDto(
             "B-evt", null, null, null, b.Id,
             Instant.FromUtc(2026, 6, 15, 19, 0),
-            Instant.FromUtc(2026, 6, 15, 20, 0), false, null, null), uid);
+            Instant.FromUtc(2026, 6, 15, 20, 0), false, null, null));
 
         var occ = await read.GetOccurrencesInWindowAsync(
             Instant.FromUtc(2026, 6, 1, 0, 0),
             Instant.FromUtc(2026, 7, 1, 0, 0),
             viewerZone: DateTimeZone.Utc,
-            teamId: a.Id, ct: TestContext.Current.CancellationToken);
+            teamId: a.Id);
 
         occ.Should().ContainSingle(o => o.Title == "A-evt");
         occ.Should().NotContain(o => o.Title == "B-evt");
     }
 
     [HumansFact]
-    public async Task Soft_deleted_events_do_not_appear_in_window()
+    public async Task Occurrences_SoftDeleted_AreHidden()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -128,26 +128,26 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         var ev = await CreateAsync(svc, new CreateCalendarEventDto(
             "DoomedEvent", null, null, null, team.Id,
             Instant.FromUtc(2026, 6, 15, 17, 0),
-            Instant.FromUtc(2026, 6, 15, 18, 0), false, null, null), uid);
+            Instant.FromUtc(2026, 6, 15, 18, 0), false, null, null));
 
-        await svc.DeleteEventAsync(ev.Id, uid, TestContext.Current.CancellationToken);
+        await svc.DeleteEventAsync(ev.Id);
 
         var occ = await read.GetOccurrencesInWindowAsync(
             Instant.FromUtc(2026, 6, 1, 0, 0),
             Instant.FromUtc(2026, 7, 1, 0, 0),
             viewerZone: DateTimeZone.Utc,
-            teamId: team.Id, ct: TestContext.Current.CancellationToken);
+            teamId: team.Id);
 
         occ.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Recurring_weekly_event_stays_at_local_time_across_Madrid_DST()
+    public async Task Occurrences_WeeklyAcrossDst_KeepLocalTime()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -155,7 +155,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         // Tuesday 24 March 2026 19:00 Madrid (CET, UTC+1) = 18:00 UTC.
         // After Madrid DST flip on 29 Mar 2026, 19:00 Madrid (CEST, UTC+2) = 17:00 UTC.
@@ -169,13 +169,13 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
             EndUtc: firstUtc.Plus(Duration.FromHours(1)),
             IsAllDay: false,
             RecurrenceRule: "FREQ=WEEKLY;BYDAY=TU;COUNT=4",
-            RecurrenceTimezone: "Europe/Madrid"), uid);
+            RecurrenceTimezone: "Europe/Madrid"));
 
         var occ = await read.GetOccurrencesInWindowAsync(
             from: Instant.FromUtc(2026, 3, 1, 0, 0),
             to: Instant.FromUtc(2026, 5, 1, 0, 0),
             viewerZone: zone,
-            teamId: team.Id, ct: TestContext.Current.CancellationToken);
+            teamId: team.Id);
 
         occ.Should().HaveCount(4);
         foreach (var o in occ)
@@ -187,7 +187,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
     }
 
     [HumansFact]
-    public async Task Recurring_bounded_event_is_skipped_when_until_before_window()
+    public async Task Occurrences_UntilBeforeWindow_AreSkipped()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -195,7 +195,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         await CreateAsync(svc, new CreateCalendarEventDto(
             "Old", null, null, null, team.Id,
@@ -203,19 +203,19 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
             EndUtc: Instant.FromUtc(2024, 1, 7, 19, 0),
             IsAllDay: false,
             RecurrenceRule: "FREQ=WEEKLY;UNTIL=20240201T000000Z",
-            RecurrenceTimezone: "Europe/Madrid"), uid);
+            RecurrenceTimezone: "Europe/Madrid"));
 
         var occ = await read.GetOccurrencesInWindowAsync(
             Instant.FromUtc(2026, 1, 1, 0, 0),
             Instant.FromUtc(2026, 2, 1, 0, 0),
             viewerZone: DateTimeZone.Utc,
-            teamId: team.Id, ct: TestContext.Current.CancellationToken);
+            teamId: team.Id);
 
         occ.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Cancelled_exception_removes_that_occurrence()
+    public async Task Occurrences_CancelledException_RemovesOccurrence()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -223,7 +223,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
         var zone = DateTimeZoneProviders.Tzdb["Europe/Madrid"];
 
         var first = new LocalDateTime(2026, 5, 5, 19, 0).InZoneLeniently(zone).ToInstant();
@@ -231,24 +231,24 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var ev = await CreateAsync(svc, new CreateCalendarEventDto(
             "Weekly", null, null, null, team.Id,
             first, first.Plus(Duration.FromHours(1)),
-            false, "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "Europe/Madrid"), uid);
+            false, "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "Europe/Madrid"));
 
         // Cancel the 3rd occurrence (2026-05-19 19:00 Madrid).
         var cancel = new LocalDateTime(2026, 5, 19, 19, 0).InZoneLeniently(zone).ToInstant();
-        await svc.CancelOccurrenceAsync(ev.Id, cancel, uid, TestContext.Current.CancellationToken);
+        await svc.CancelOccurrenceAsync(ev.Id, cancel);
 
         var occ = await read.GetOccurrencesInWindowAsync(
             Instant.FromUtc(2026, 5, 1, 0, 0),
             Instant.FromUtc(2026, 6, 1, 0, 0),
             viewerZone: zone,
-            teamId: team.Id, ct: TestContext.Current.CancellationToken);
+            teamId: team.Id);
 
         occ.Should().HaveCount(3);
         occ.Select(o => o.OccurrenceStartUtc).Should().NotContain(cancel);
     }
 
     [HumansFact]
-    public async Task Override_changes_title_and_moves_occurrence()
+    public async Task Occurrences_Override_MovesRetitled()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -256,7 +256,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
         var zone = DateTimeZoneProviders.Tzdb["Europe/Madrid"];
 
         var first = new LocalDateTime(2026, 5, 5, 19, 0).InZoneLeniently(zone).ToInstant();
@@ -264,7 +264,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var ev = await CreateAsync(svc, new CreateCalendarEventDto(
             "Weekly", null, null, null, team.Id,
             first, first.Plus(Duration.FromHours(1)),
-            false, "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "Europe/Madrid"), uid);
+            false, "FREQ=WEEKLY;BYDAY=TU;COUNT=4", "Europe/Madrid"));
 
         // Move the 2nd occurrence from 19:00 to 20:00.
         var original = new LocalDateTime(2026, 5, 12, 19, 0).InZoneLeniently(zone).ToInstant();
@@ -276,13 +276,13 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
             OverrideTitle: "Special week",
             OverrideDescription: null,
             OverrideLocation: null,
-            OverrideLocationUrl: null), uid, TestContext.Current.CancellationToken);
+            OverrideLocationUrl: null));
 
         var occ = await read.GetOccurrencesInWindowAsync(
             Instant.FromUtc(2026, 5, 1, 0, 0),
             Instant.FromUtc(2026, 6, 1, 0, 0),
             viewerZone: zone,
-            teamId: team.Id, ct: TestContext.Current.CancellationToken);
+            teamId: team.Id);
 
         occ.Should().HaveCount(4);
         var special = occ.Single(o => string.Equals(o.Title, "Special week", StringComparison.Ordinal));
@@ -291,7 +291,7 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
     }
 
     [HumansFact]
-    public async Task UpdateEvent_changes_fields_and_preserves_id()
+    public async Task UpdateEvent_Fields_KeepsId()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -299,20 +299,20 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         var ev = await CreateAsync(svc, new CreateCalendarEventDto(
             "Original", null, null, null, team.Id,
             Instant.FromUtc(2026, 7, 1, 17, 0),
-            Instant.FromUtc(2026, 7, 1, 18, 0), false, null, null), uid);
+            Instant.FromUtc(2026, 7, 1, 18, 0), false, null, null));
 
         var updated = await svc.UpdateEventWithResultAsync(ev.Id, new CreateCalendarEventDto(
             "Updated", "new desc", "Hall", null, team.Id,
             Instant.FromUtc(2026, 7, 2, 17, 0),
-            Instant.FromUtc(2026, 7, 2, 18, 0), false, null, null), uid, TestContext.Current.CancellationToken);
+            Instant.FromUtc(2026, 7, 2, 18, 0), false, null, null));
         updated.Succeeded.Should().BeTrue(updated.ErrorMessage);
 
-        var fetched = await read.GetEventByIdAsync(ev.Id, TestContext.Current.CancellationToken);
+        var fetched = await read.GetEventInfoAsync(ev.Id);
         fetched.Should().NotBeNull();
         fetched.Title.Should().Be("Updated");
         fetched.Description.Should().Be("new desc");
@@ -320,14 +320,14 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
     }
 
     [HumansFact]
-    public async Task CreateEvent_rejects_malformed_rrule()
+    public async Task CreateEvent_MalformedRrule_IsRejected()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         var result = await svc.CreateEventWithResultAsync(new CreateCalendarEventDto(
             "Bad", null, null, null, team.Id,
@@ -335,26 +335,26 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
             Instant.FromUtc(2026, 5, 1, 18, 0),
             false,
             RecurrenceRule: "FREQ=NOT_A_REAL_FREQ",
-            RecurrenceTimezone: "Europe/Madrid"), uid, TestContext.Current.CancellationToken);
+            RecurrenceTimezone: "Europe/Madrid"));
 
         result.Succeeded.Should().BeFalse();
         result.ErrorMessage.Should().Be("Calendar_InvalidTimedRecurrence");
     }
 
     [HumansFact]
-    public async Task UpdateEvent_rejects_malformed_rrule()
+    public async Task UpdateEvent_MalformedRrule_IsRejected()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         var ev = await CreateAsync(svc, new CreateCalendarEventDto(
             "Original", null, null, null, team.Id,
             Instant.FromUtc(2026, 5, 1, 17, 0),
-            Instant.FromUtc(2026, 5, 1, 18, 0), false, null, null), uid);
+            Instant.FromUtc(2026, 5, 1, 18, 0), false, null, null));
 
         var result = await svc.UpdateEventWithResultAsync(ev.Id, new CreateCalendarEventDto(
             "Updated", null, null, null, team.Id,
@@ -362,14 +362,14 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
             Instant.FromUtc(2026, 5, 2, 18, 0),
             false,
             RecurrenceRule: "FREQ=NOT_A_REAL_FREQ",
-            RecurrenceTimezone: "Europe/Madrid"), uid, TestContext.Current.CancellationToken);
+            RecurrenceTimezone: "Europe/Madrid"));
 
         result.Succeeded.Should().BeFalse();
         result.ErrorMessage.Should().Be("Calendar_InvalidTimedRecurrence");
     }
 
     [HumansFact]
-    public async Task DeleteEvent_soft_deletes_and_hides_from_queries()
+    public async Task DeleteEvent_Deleted_HiddenFromQueries()
     {
         await using var scope = Factory.Services.CreateAsyncScope();
         var svc = scope.ServiceProvider.GetRequiredService<ICalendarService>();
@@ -377,23 +377,22 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
         var db = scope.ServiceProvider.GetRequiredService<TeamsDbContext>();
 
         var team = await SeedTeamAsync(db, $"T-{Guid.NewGuid():N}");
-        var uid = await SeedUserAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
+        var uid = await SeedCallerAsync(scope, $"calsvc-{Guid.NewGuid():N}@example.test");
 
         var ev = await CreateAsync(svc, new CreateCalendarEventDto(
             "ToDelete", null, null, null, team.Id,
             Instant.FromUtc(2026, 8, 1, 10, 0),
-            Instant.FromUtc(2026, 8, 1, 11, 0), false, null, null), uid);
+            Instant.FromUtc(2026, 8, 1, 11, 0), false, null, null));
 
-        await svc.DeleteEventAsync(ev.Id, uid, TestContext.Current.CancellationToken);
+        await svc.DeleteEventAsync(ev.Id);
 
-        (await read.GetEventByIdAsync(ev.Id, TestContext.Current.CancellationToken)).Should().BeNull();
+        (await read.GetEventInfoAsync(ev.Id)).Should().BeNull();
     }
 
     // Create is published only in its result-returning form; unwrap once here instead of at every seeding call.
-    private static async Task<CalendarEvent> CreateAsync(
-        ICalendarService svc, CreateCalendarEventDto dto, Guid userId)
+    private static async Task<CalendarEvent> CreateAsync(ICalendarService svc, CreateCalendarEventDto dto)
     {
-        var result = await svc.CreateEventWithResultAsync(dto, userId, TestContext.Current.CancellationToken);
+        var result = await svc.CreateEventWithResultAsync(dto);
         result.Succeeded.Should().BeTrue(result.ErrorMessage);
         return result.Event!;
     }
@@ -411,18 +410,33 @@ public class CalendarServiceTests(HumansTestDatabase database) : IntegrationTest
             UpdatedAt = now,
         };
         db.Teams.Add(team);
-        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await db.SaveChangesAsync();
         // The row went in behind the Teams cache, which the calendar's owning-team check reads.
         Factory.Services.GetRequiredService<Humans.Teams.Services.CachingTeamService>().InvalidateActiveTeamsCache();
         return team;
     }
 
-    private static async Task<Guid> SeedUserAsync(IServiceScope scope, string email)
+    /// <summary>Seeds a user and signs them in as the caller: Calendar reads who acts itself.</summary>
+    /// <remarks>
+    /// Not async: the accessor holds the request in an AsyncLocal, and a value set inside an async method is gone once
+    /// it returns. Set here, before the first await, it stays with the calling test.
+    /// </remarks>
+    private static Task<Guid> SeedCallerAsync(IServiceScope scope, string email)
+    {
+        var userId = Guid.NewGuid();
+        scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>().HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test")),
+        };
+        return SeedUserAsync(scope, userId, email);
+    }
+
+    private static async Task<Guid> SeedUserAsync(IServiceScope scope, Guid userId, string email)
     {
         var um = scope.ServiceProvider.GetRequiredService<UserManager<User>>();
         var user = new User
         {
-            Id = Guid.NewGuid(),
+            Id = userId,
             DisplayName = "Test Human",
             Email = email,
             UserName = email,

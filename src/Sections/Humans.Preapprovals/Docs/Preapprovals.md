@@ -27,7 +27,7 @@ applications, decisions) stays inside. Spec: [`docs/features/global/preapprovals
   grant in `Applied` is a member's request for one; the row is the same.
 - A **Manager** is a person who issues, approves, declines and revokes grants in one
   program. Named per program by a finance admin or an admin.
-- The **claim deadline** (`ClaimBy`, Europe/Madrid date) is when expense reports against the
+- The **claim deadline** (`ClaimBy`, a date in the org time zone) is when expense reports against the
   program's grants must be submitted. Checked at submit; nothing runs when it passes.
 - **Kind** decides sizing: `FixedPerPerson` (every grant is the program's amount) or
   `PerGrantAmount` (one figure per grant). Locked once the program has a grant.
@@ -134,6 +134,8 @@ Admin pages live under the section's URL space, not `/Admin`; they are localizat
   stays Open with its amount; the member page reads "deadline passed" from the date.
 - `MaxAmount` is never zeroed or rewritten by the system; a manager's amount change is
   audited with old and new value (`PreapprovalGrantAmountChanged`).
+- Program displays derive committed from Open + Claimed + Consumed grants and remaining from ceiling minus committed. Not claimed sums Revoked grants plus Open grants past ClaimBy; pending requests are listed separately. Closing a program never zeroes these amounts. Claimability uses Open and the organization-local date on or before ClaimBy, independently of whether the program is Closed.
+- The member index shows own active grants and history, links a grant to `/Expenses/New?grant={id}` only while claimable, and marks Open grants in their last seven days as urgent. Past deadlines display as passed without a filing link. The program page offers its apply form only while Open, accepting requests and not past the deadline. Manage leads authorized viewers to the program administration pages; there is no member menu entry.
 - Ceiling: Σ `MaxAmount` over Open + Claimed + Consumed never exceeds `TotalCeiling`.
   Checked on issue, issue-many (all or nothing), approve and amount change; a ceiling edit
   below what is committed is refused (`CeilingCheck`, `CeilingBelowCommitted`).
@@ -181,12 +183,15 @@ Admin pages live under the section's URL space, not `/Admin`; they are localizat
 - A program manager **cannot** create or edit a program, set its ceiling, name managers or
   close it (`ProgramOperationRequirement.Administer` is roles only).
 - A manager of program A **cannot** manage, issue under, or act on grants of program B
-  (`ProgramAuthorizationHandler`, `ControllerTests.GrantOfAnotherProgram_UnderMyProgramsUrl_IsNotFound_EvenWithMalformedInput`).
+  (`ControllerTests.Grant_UnderOtherProgramsUrl_IsNotFound`, `GrantTests.Issue_ManagerOfOtherProgram_IsDenied`).
+- Program and grant writes check their caller in the service (`PreapprovalsCaller`, roles read from the role
+  table); `ProgramAuthorizationHandler` only adapts it for pages. Claim, release and consume (`IPreapprovalWrite`,
+  called by Expenses) trust the actor they are given.
 - A member **cannot** apply to a Closed program, one not accepting applications, or one past
   its deadline.
 - Expenses **cannot** claim a grant that is Revoked, Consumed, Claimed by another report, or
   Open past its deadline; it **cannot** release or consume a grant its report does not hold.
-- The reminder job **cannot** change any row but `preapproval_sent_reminders`.
+- The reminder job **cannot** change grant or program state. Its delivery transaction writes email and `preapproval_sent_reminders`; its audit follows commit. It never renews an in-app prompt.
 
 ## Triggers
 
@@ -197,18 +202,18 @@ Admin pages live under the section's URL space, not `/Admin`; they are localizat
   text is invariant.
 - Issue / approve: `PreapprovalFileBy` notification (Actionable, source key
   `pre-grant:{id}`) and `preapproval_issued` email to the beneficiary. Claim resolves the
-  notification; release re-raises it.
+  notification; release resolves the prior occurrence before sending a fresh prompt if still claimable.
 - Apply: `PreapprovalApplicationReceived` to every manager (source key `pre-request:{id}`)
   plus email; approve, decline and a merge-drop resolve it. Each manager notice and email is
-  best effort on its own: one failing never skips the others or fails the application.
+  best effort on its own: one failing never skips the others or fails the application. Editing a pending application preserves its prompt occurrence and sends only the existing email update.
 - Decline, revoke, amount change: `PreapprovalGrantDecided` notification and the matching
-  email. A revoke on a Claimed grant links the holding expense report.
+  email. A revoke on a Claimed grant prompts correction of the holding expense report, keyed `pre-revoked:{grantId}:{reportId}`. `GrantOption.CorrectionPrompt` carries that identity to Expenses; only Preapprovals builds or resolves it. Releasing a revoked holding report resolves the prompt after commit without changing the grant.
 - Deadline moved: the stale file-by prompt is resolved, a new High-priority one and an email
-  go to every Open holder; reminders run again for the new date.
-- Nightly `preapprovals-reminders` (05:00): 14-day and 3-day reminders to Open holders,
+  go to every still-claimable holder; the email also reaches expired Open holders. Email reminders run again for the new date.
+- Nightly `preapprovals-reminders` (05:05): email reminders to Open holders within the last 14 days (D14) or last 3 days including the deadline (D3), never after it,
   once per `(grant, kind, deadline)`, audited under job name `PreapprovalRemindersJob`. A failed
-  notification or email leaves no sent marker; the pass finishes the other grants, then fails
-  so Hangfire retries. A shutdown checkpoint precedes each grant: cancellation rolls back the
+  email leaves no sent marker; the pass finishes the other grants, then fails
+  so the next run tries again. A shutdown checkpoint precedes each grant: cancellation rolls back the
   active reminder transaction and stops later grants, keeping earlier failures in an aggregate
   with the cancellation; with no earlier failure it propagates with a stack-free Warning.
   Delivery and marker writes keep the job token inside their transaction; the post-commit audit
@@ -220,6 +225,8 @@ Admin pages live under the section's URL space, not `/Admin`; they are localizat
   the original manager-added timestamp, dedups manager rows, and collapses duplicate pending
   applications to the older one with an audit entry.
 
+- Live work comes from `PreapprovalService` through `INotificationMeterContributor`: pending applications for named program managers, and claimable grants for their beneficiaries. Each row supplies the exact prompt keys and owning program link. Role loss, decisions and the day after the organization-local claim deadline remove the corresponding work. Newly named managers inherit current work without replaying alerts; general administrator oversight stays on the dashboard.
+
 ## Cross-Section Dependencies
 
 - **Audit actions:** declared on `PreapprovalsAuditActions` (`src/Sections/Humans.Preapprovals/PreapprovalsAuditActions.cs`), one `AuditActionDefinition` each, written through `IAuditLogService`: `PreapprovalProgramCreated`, `PreapprovalProgramEdited`, `PreapprovalProgramClosed`, `PreapprovalProgramManagerAdded`, `PreapprovalProgramManagerRemoved`, `PreapprovalGrantIssued`, `PreapprovalGrantApplied`, `PreapprovalGrantApproved`, `PreapprovalGrantDeclined`, `PreapprovalGrantRevoked`, `PreapprovalGrantClaimed`, `PreapprovalGrantReleased`, `PreapprovalGrantConsumed`, `PreapprovalGrantAmountChanged`, `PreapprovalReminderSent`, `PreapprovalMergeDroppedApplication`.
@@ -227,18 +234,18 @@ Admin pages live under the section's URL space, not `/Admin`; they are localizat
   display and canonical email from the same recipient snapshot); implements `IUserMerge`.
 - **Finance**: `IFinanceService.ListExpenseAccountsAsync` to resolve the program's
   account id at save.
-- **Notifications**: `INotificationEmitter.SendAsync`, `INotificationAutoResolve.ResolveBySourceKeyAsync`. Its sources are declared in `PreapprovalsNotificationSources` (`src/Sections/Humans.Preapprovals/PreapprovalsNotificationSources.cs`), one `NotificationSourceDefinition` each: `PreapprovalFileBy` (actionable, to the beneficiary: pre-approval issued, released, reminded, or its deadline moved; resolved when the grant leaves Open); `PreapprovalApplicationReceived` (actionable, to the program's managers: someone applies to a pre-approval program; resolved on approve or decline); `PreapprovalGrantDecided` (informational (actionable when a grant is revoked while Claimed by an expense report), to the beneficiary: pre-approval declined, revoked, or its amount changed).
+- **Notifications**: `INotificationEmitter.SendAsync`, `INotificationAutoResolve.ResolveBySourceKeyAsync`. Its sources are declared in `PreapprovalsNotificationSources` (`src/Sections/Humans.Preapprovals/PreapprovalsNotificationSources.cs`), one `NotificationSourceDefinition` each: `PreapprovalFileBy` (actionable, to the beneficiary: pre-approval issued, released, or its deadline moved; resolved when the grant leaves Open); `PreapprovalApplicationReceived` (actionable, to the program's managers: someone applies to a pre-approval program; resolved on approve or decline); `PreapprovalGrantDecided` (informational (actionable when a grant is revoked while Claimed by an expense report), to the beneficiary: pre-approval declined, revoked, or its amount changed).
 - **Email**: `IEmailService.SendAsync`; `IEmailPreviewContributor` for the seven templates.
-- **AuditLog**: `IAuditLogService.LogAsync` (actor and job overloads).
+- **Audit**: `IAuditLogService.LogAsync` (actor and job overloads).
 - **Gdpr**: implements `IUserDataContributor`.
 - **Expenses** (consumer, PR 3 of the feature): `IPreapprovalWrite.ClaimAsync` / `ReleaseAsync` /
   `ConsumeAsync` inside its own `TransactionScope`; `IPreapprovalService.GetGrantsAsync`.
 
 ## Architecture
 
-`PreapprovalService` is one class (partial files by area: grants, programs, GDPR) holding reads,
+`PreapprovalService` is one class in one file holding reads,
 the three Expenses transitions, program create and edit, export/erasure/merge and audit text.
-`PreapprovalInput` owns the money and text rules; grant and program mutations call it directly.
+`PreapprovalService` owns the shared money and text rules as private members used by its grant and program mutations.
 `GetGrantsAsync` builds the public grant options directly from the repository, preserving all statuses,
 manager/holder identities and the org-date claimability rule. Neither path has a forwarding alias.
 

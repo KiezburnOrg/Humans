@@ -18,15 +18,10 @@ internal sealed class GoogleSyncLogViewComponent(
 
         try
         {
-            var ct = HttpContext.RequestAborted;
             if (resourceId.HasValue)
-                model.Entries = await syncLog.GetForResourceAsync(resourceId.Value, ct);
+                model.Entries = await syncLog.GetForResourceAsync(resourceId.Value);
             else if (userId.HasValue)
-                model.Entries = await syncLog.GetForUserAsync(userId.Value, ct);
-        }
-        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
-        {
-            throw;
+                model.Entries = await syncLog.GetForUserAsync(userId.Value);
         }
         catch (Exception ex)
         {

@@ -6,13 +6,13 @@ Folder: `src/Sections/Humans.Camps/Services/`, repository under `Data/`.
 **DbContext:** `CampsDbContext`. `CampRepository` injects
 `IDbContextFactory<CampsDbContext>` directly. Owns `Camps`, `CampSeasons`,
 `CampHistoricalNames`, `CampImages`, `CampSettings`, `CampEventSettings`, `CampMembers`,
-`CampRoleDefinitions`, `CampRoleAssignments`.
+`CampRoleDefinitions`, `CampRoleAssignments`, `CampingPlans`.
 
 Lead authority is `CampRoleAssignment` (against the `SpecialRole=Lead`
 definition) — there is no separate `camp_leads` table. `SeedSystemRolesAsync`
 seeds role definitions for fresh environments.
 
-Camp-role persistence is the `.Roles.cs` partial of `ICampRepository`;
+Camp-role persistence lives in `ICampRepository`;
 `CampRoleService` injects `ICampRepository` directly.
 The Camps section is a single repository owning all of its tables.
 `IEarlyEntryProvider` is implemented by `CampService`; the registered
@@ -41,18 +41,21 @@ Repository: `ICampRepository`.
 | CampHistoricalNames | R/W |
 | CampImages | R/W |
 | CampSettings | R/W |
-| CampEventSettings | R/W (per-event registration-open flag) |
+| CampEventSettings | R/W (per-event registration flag and public Free Camping resources) |
+| CampingPlans | R/W (one optional declaration per user and event) |
 | CampMembers | R/W |
 
 The `Camp.CampInfo` projection is evicted by the decorator after the inner
 write returns; the inner service never signals it.
 
-Cross-section calls via `IUserService`, `ITicketService` (has the member entered the event),
+The viewer-specific `GetVisibleCampingAsync` result stays uncached. Community listings and personal labels use this read.
+
+Cross-section calls via `IUserService`, `ITicketService` (ticket eligibility and event entry),
 `IAuditLogService`, `ISystemTeamSync`, `IFileStorage`, `INotificationEmitter`,
 `ISettingsService` (active event settings), plus
 `Lazy<ICampRoleService>` and `Lazy<IEnumerable<ICampDeletionListener>>` (camp deletion
 lets other sections drop rows keyed on its seasons) to break DI cycles. Implements `ICampLeadDirectory`, `IEarlyEntryProvider` (via `ICampManagement`),
-`IUserMerge`, and the GDPR export/erasure bodies (all-year/all-status memberships and role assignments, with deletion for both slices) on `ICampManagement`; the registered `IUserDataContributor` is the decorator, which calls them. All caching lives in the decorator
+`IUserMerge`, and the GDPR export/erasure bodies (memberships, role assignments and camping declarations for all events) on `ICampManagement`. The registered `IUserDataContributor` is the decorator, which calls them. All caching lives in the decorator
 — the inner service never touches `IMemoryCache`.
 
 ### CachingCampService (Singleton, `Humans.Camps.Services`)
@@ -82,8 +85,7 @@ Repository: `ICampRepository`.
 
 Cross-section calls via `ICampRoleCampAccess` (implemented by
 `CachingCampService` — camp-member status without the full camp surface),
-`IUserService`, `IGoogleService` (Workspace
-identities for the role drill-down through `CampRoleService`), `IAuditLogService`,
+`IUserService`, `IAuditLogService`,
 `INotificationEmitter`. The decorator evicts the cached `CampInfo` after its
 role writes. Implements
 `IGoogleGroupMembershipSource` (camp-role Google group membership). No

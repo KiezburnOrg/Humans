@@ -1,3 +1,4 @@
+using Humans.Notifications.Mcp;
 using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
 using Humans.Gdpr.Contracts;
@@ -9,36 +10,33 @@ using Humans.Notifications.ViewComponents;
 using Humans.Users.Contracts;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 
 [assembly: Humans.Base.Demo.NoDemoStory("Crosscut: filled by the actions other sections' stories take.")]
 
 namespace Humans.Notifications;
 
-public sealed class Section : ISection, ISectionChrome, ISectionJobs
+public sealed class Section : SectionBase, ISectionChrome, ISectionJobs
 {
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
+        services.AddMcpServer().WithTools<NotificationsTool>();
         services.AddSectionDbContext<NotificationsDbContext>(sentinelTable: "notifications");
 
         services.AddSingleton<INotificationRepository, NotificationRepository>();
 
         services.AddSingleton<INotificationSourceContributor, RetiredNotificationSources>();
         services.AddSingleton<NotificationSourceRegistry>();
-        services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<NotificationSourceRegistry>());
 
-        // Only ValidateOnBuild at startup catches a regression of the emitter's DI-cycle break.
-        services.AddScoped<NotificationEmitter>();
-        services.AddScoped<INotificationEmitter>(sp => sp.GetRequiredService<NotificationEmitter>());
+        services.AddScoped<INotificationEmitter, NotificationEmitter>();
         services.AddScoped<NotificationService>();
-        services.AddScoped<INotificationService>(sp => sp.GetRequiredService<NotificationService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<NotificationService>());
+        services.AddScoped<INotificationAutoResolve>(sp => sp.GetRequiredService<NotificationService>());
 
         services.AddScoped<NotificationInboxService>();
         services.AddScoped<INotificationInboxService>(sp => sp.GetRequiredService<NotificationInboxService>());
-        services.AddScoped<INotificationAutoResolve>(sp => sp.GetRequiredService<NotificationInboxService>());
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<NotificationInboxService>());
 
+        services.AddScoped<NotificationsCaller>();
         services.AddScoped<NotificationMeterProvider>();
         services.AddScoped<INotificationInboxRead, NotificationInboxRead>();
 
@@ -53,6 +51,7 @@ public sealed class Section : ISection, ISectionChrome, ISectionJobs
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
         yield return new RecurringJobDescriptor(
-            "notifications-cleanup", typeof(CleanupNotificationsJob), "30 4 * * *");
+            "notifications-cleanup", typeof(CleanupNotificationsJob), "40 4 * * *",
+            "Deletes notifications dealt with over 7 days ago, open alerts older than 30 days, and leftovers of retired features.");
     }
 }

@@ -21,7 +21,7 @@ public class MailerLiteClientDeleteSubscriberTests
         var handler = new DeleteHandler(HttpStatusCode.OK);
         var client = BuildClient(handler);
 
-        await client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        await client.DeleteSubscriberAsync(Erased);
 
         handler.Requests.Should().Equal(
             (HttpMethod.Get, "/api/subscribers/" + Uri.EscapeDataString(Erased)),
@@ -35,7 +35,7 @@ public class MailerLiteClientDeleteSubscriberTests
         var client = BuildClient(handler);
         await DrainAsync(client);
 
-        await client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        await client.DeleteSubscriberAsync(Erased);
 
         (await SnapshotEmailsAsync(client)).Should().NotContain(Erased);
         handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get);
@@ -45,13 +45,13 @@ public class MailerLiteClientDeleteSubscriberTests
     [InlineData("{}")]
     [InlineData("""{"data":{"id":" ","email":"erased@example.org","status":"active"}}""")]
     [InlineData("""{"data":{"id":"2","email":"other@example.org","status":"active"}}""")]
-    public async Task DeleteSubscriberAsync_InvalidLookup_PreservesSnapshotAndDoesNotForget(string payload)
+    public async Task DeleteSubscriberAsync_InvalidLookup_KeepsSnapshot(string payload)
     {
         var handler = new DeleteHandler(HttpStatusCode.OK) { LookupPayload = payload };
         var client = BuildClient(handler);
         await DrainAsync(client);
 
-        var erase = () => client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        var erase = () => client.DeleteSubscriberAsync(Erased);
 
         (await erase.Should().ThrowAsync<HttpRequestException>()).WithMessage("*subscriber*");
         handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get);
@@ -64,18 +64,18 @@ public class MailerLiteClientDeleteSubscriberTests
         var client = BuildClient(new DeleteHandler(HttpStatusCode.NoContent));
         await DrainAsync(client);
 
-        await client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        await client.DeleteSubscriberAsync(Erased);
 
         (await SnapshotEmailsAsync(client)).Should().NotContain(Erased);
     }
 
     [HumansFact]
-    public async Task DeleteSubscriberAsync_NotFoundAtTheRemote_StillEvictsFromTheSnapshot()
+    public async Task DeleteSubscriberAsync_NotFoundRemotely_EvictsFromSnapshot()
     {
         var client = BuildClient(new DeleteHandler(HttpStatusCode.NotFound));
         await DrainAsync(client);
 
-        await client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        await client.DeleteSubscriberAsync(Erased);
 
         (await SnapshotEmailsAsync(client)).Should().NotContain(Erased,
             "an erased human's address must not survive in the no-TTL subscriber cache");
@@ -96,24 +96,24 @@ public class MailerLiteClientDeleteSubscriberTests
     public async Task DeleteSubscriberAsync_UpdatesStatusTotals(string status, HttpStatusCode response)
     {
         var client = BuildClient(new DeleteHandler(response, status));
-        var before = await client.GetAccountSummaryAsync(TestContext.Current.CancellationToken);
+        var before = await client.GetAccountSummaryAsync();
         (before.ActiveCount + before.UnsubscribedCount + before.UnconfirmedCount
             + before.BouncedCount + before.JunkCount).Should().Be(1);
 
-        await client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        await client.DeleteSubscriberAsync(Erased);
 
-        var after = await client.GetAccountSummaryAsync(TestContext.Current.CancellationToken);
+        var after = await client.GetAccountSummaryAsync();
         (after.ActiveCount + after.UnsubscribedCount + after.UnconfirmedCount
             + after.BouncedCount + after.JunkCount).Should().Be(0);
     }
 
     [HumansFact]
-    public async Task Unknown_status_remains_in_the_snapshot_and_logs_a_warning()
+    public async Task DeleteSubscriberAsync_UnknownStatus_KeepsSnapshot()
     {
         var logger = new CapturingLogger<MailerLiteClient>();
         var client = BuildClient(new DeleteHandler(HttpStatusCode.NoContent, "future-status"), logger);
 
-        var summary = await client.GetAccountSummaryAsync(TestContext.Current.CancellationToken);
+        var summary = await client.GetAccountSummaryAsync();
 
         (summary.ActiveCount + summary.UnsubscribedCount + summary.UnconfirmedCount
             + summary.BouncedCount + summary.JunkCount).Should().Be(0);
@@ -127,17 +127,17 @@ public class MailerLiteClientDeleteSubscriberTests
     [HumansTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task DeleteSubscriberAsync_Failure_PreservesSnapshotAndStatusTotals(bool lookupFails)
+    public async Task DeleteSubscriberAsync_Failure_KeepsSnapshot(bool lookupFails)
     {
         var client = BuildClient(new DeleteHandler(lookupFails ? HttpStatusCode.OK : HttpStatusCode.InternalServerError)
         { LookupStatus = lookupFails ? HttpStatusCode.InternalServerError : HttpStatusCode.OK });
-        var before = await client.GetAccountSummaryAsync(TestContext.Current.CancellationToken);
+        var before = await client.GetAccountSummaryAsync();
 
-        var delete = () => client.DeleteSubscriberAsync(Erased, TestContext.Current.CancellationToken);
+        var delete = () => client.DeleteSubscriberAsync(Erased);
         await delete.Should().ThrowAsync<HttpRequestException>();
 
         (await SnapshotEmailsAsync(client)).Should().Contain(Erased);
-        (await client.GetAccountSummaryAsync(TestContext.Current.CancellationToken)).Should().Be(before);
+        (await client.GetAccountSummaryAsync()).Should().Be(before);
     }
 
     private static async Task DrainAsync(MailerLiteClient client)
@@ -148,7 +148,7 @@ public class MailerLiteClientDeleteSubscriberTests
     private static async Task<List<string>> SnapshotEmailsAsync(MailerLiteClient client)
     {
         var emails = new List<string>();
-        await foreach (var s in client.ListSubscribersAsync(TestContext.Current.CancellationToken))
+        await foreach (var s in client.ListSubscribersAsync())
             emails.Add(s.Email);
         return emails;
     }

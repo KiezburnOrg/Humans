@@ -1,8 +1,8 @@
 using AwesomeAssertions;
+using Humans.Stripe.Contracts;
 using Humans.Stripe.Data;
 using Humans.Stripe.Domain;
 using Humans.Stripe.Services;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -26,7 +26,7 @@ public sealed class StripeMirrorSyncTests
 
     public StripeMirrorSyncTests()
     {
-        var options = new DbContextOptionsBuilder<StripeDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var options = TestDbOptions.InMemory<StripeDbContext>();
         _repo = new Repository(new TestDbContextFactory<StripeDbContext>(options));
         var accounts = new StripeMirrorOptions
         {
@@ -35,8 +35,6 @@ public sealed class StripeMirrorSyncTests
         _service = new StripeMirrorService(_repo, _client, Options.Create(accounts),
             new FakeClock(Instant.FromUtc(2026, 11, 5, 12, 0)), _users, NullLogger<StripeMirrorService>.Instance);
     }
-
-    private static CancellationToken Ct => Xunit.TestContext.Current.CancellationToken;
 
     private static StripeBalanceTransaction Txn(string id, string account, long net, string category = "charge",
         string? name = null, string? email = null, string? pi = null, string? metadata = null) => new()
@@ -71,7 +69,7 @@ public sealed class StripeMirrorSyncTests
     [Xunit.InlineData(SyncBoundary.DetachedSave)]
     [Xunit.InlineData(SyncBoundary.InitialSaveFailure)]
     [Xunit.InlineData(SyncBoundary.UnrelatedCancellation)]
-    public async Task Account_shutdown_respects_the_mirror_commit_boundary(SyncBoundary boundary)
+    public async Task Sweep_Shutdown_RespectsCommitBoundary(SyncBoundary boundary)
     {
         using var shutdown = new CancellationTokenSource();
         var now = Instant.FromUtc(2026, 11, 5, 12, 0);
@@ -142,7 +140,7 @@ public sealed class StripeMirrorSyncTests
     }
 
     [HumansFact]
-    public async Task Shutdown_does_not_hide_an_earlier_account_failure()
+    public async Task Sweep_ShutdownAfterFailure_KeepsFailure()
     {
         using var shutdown = new CancellationTokenSource();
         var failure = new IOException("Tickets unavailable");
@@ -155,26 +153,26 @@ public sealed class StripeMirrorSyncTests
 
         var action = () => _service.SyncAsync(shutdown.Token);
         await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*1*account*fail*");
-        var states = await _repo.GetSyncStatesAsync(Ct);
+        var states = await _repo.GetSyncStatesAsync();
         states.Single(s => string.Equals(s.AccountId, Tickets.Id, StringComparison.Ordinal)).LastError.Should().Be(failure.Message);
         states.Single(s => string.Equals(s.AccountId, Store.Id, StringComparison.Ordinal)).SyncStatus.Should().Be(StripeSyncStatus.Idle);
     }
 
     [HumansFact]
-    public async Task A_sweep_replaces_its_account_and_leaves_the_others()
+    public async Task Sweep_OneAccount_LeavesOthers()
     {
         Returns(Tickets, Txn("t1", "acct_t", 100), Txn("t2", "acct_t", 200));
         Returns(Store, Txn("s1", "acct_s", 50));
-        (await _service.SyncAsync(Ct)).Should().Be(StripeSyncOutcome.Synced);
+        (await _service.SyncAsync()).Should().Be(StripeSyncOutcome.Synced);
 
         Returns(Tickets, Txn("t2", "acct_t", 250));
         _client.FetchAsync(Store, Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("Stripe down"));
-        (await _service.SyncAsync(Ct)).Should().Be(StripeSyncOutcome.SomeFailed);
+        (await _service.SyncAsync()).Should().Be(StripeSyncOutcome.SomeFailed);
 
-        var rows = await _repo.GetTransactionsAsync(Ct);
+        var rows = await _repo.GetTransactionsAsync();
         rows.Select(t => t.Id).Should().BeEquivalentTo(["t2", "s1"]);
         rows.Single(t => string.Equals(t.Id, "t2", StringComparison.Ordinal)).Net.Should().Be(250);
-        var states = await _repo.GetSyncStatesAsync(Ct);
+        var states = await _repo.GetSyncStatesAsync();
         states.Single(s => string.Equals(s.AccountId, "acct_s", StringComparison.Ordinal)).Should().Match<StripeSyncState>(s =>
             s.SyncStatus == StripeSyncStatus.Error && string.Equals(s.LastError, "Stripe down", StringComparison.Ordinal) && s.LastSyncAt != null);
         states.Single(s => string.Equals(s.AccountId, "acct_t", StringComparison.Ordinal)).LastCount.Should().Be(1);
@@ -184,32 +182,32 @@ public sealed class StripeMirrorSyncTests
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Failed_sweep_stores_a_complete_unicode_error_and_continues_other_accounts(bool pairFits)
+    public async Task Sweep_AccountFails_ContinuesOtherAccounts(bool pairFits)
     {
         var prefix = new string('e', pairFits ? 1998 : 1999);
         _client.FetchAsync(Tickets, Arg.Any<CancellationToken>())
             .Returns(Task.FromException<StripeAccountFetch>(new IOException(prefix + "😀tail")));
         Returns(Store, Txn("healthy", "acct_s", 100));
 
-        (await _service.SyncAsync(Ct)).Should().Be(StripeSyncOutcome.SomeFailed);
+        (await _service.SyncAsync()).Should().Be(StripeSyncOutcome.SomeFailed);
 
-        var error = (await _repo.GetSyncStatesAsync(Ct)).Single(s => string.Equals(s.AccountId, Tickets.Id, StringComparison.Ordinal));
+        var error = (await _repo.GetSyncStatesAsync()).Single(s => string.Equals(s.AccountId, Tickets.Id, StringComparison.Ordinal));
         error.LastError.Should().Be(prefix + (pairFits ? "😀" : ""));
         var encode = () => new System.Text.UTF8Encoding(false, true).GetBytes(error.LastError!);
         encode.Should().NotThrow();
-        (await _repo.GetTransactionsAsync(Ct)).Should().ContainSingle().Which.Id.Should().Be("healthy");
+        (await _repo.GetTransactionsAsync()).Should().ContainSingle().Which.Id.Should().Be("healthy");
     }
 
     [HumansTheory]
     [Xunit.InlineData(false)]
     [Xunit.InlineData(true)]
-    public async Task Diagnostic_save_failure_preserves_account_isolation_and_cancellation(bool requestAborted)
+    public async Task Sweep_DiagnosticSaveFails_KeepsAccountsIsolated(bool requestAborted)
     {
         Returns(Tickets, Txn("old-ticket", Tickets.Id, 100));
         Returns(Store, Txn("old-store", Store.Id, 50));
-        await _service.SyncAsync(Ct);
-        var oldCursor = (await _repo.GetSyncStatesAsync(Ct)).Single(state => string.Equals(state.AccountId, Tickets.Id, StringComparison.Ordinal)).LastSyncAt;
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        await _service.SyncAsync();
+        var oldCursor = (await _repo.GetSyncStatesAsync()).Single(state => string.Equals(state.AccountId, Tickets.Id, StringComparison.Ordinal)).LastSyncAt;
+        using var cancellation = new CancellationTokenSource();
         Exception failure = requestAborted
             ? new OperationCanceledException(cancellation.Token)
             : new InvalidOperationException("Stripe unavailable");
@@ -255,27 +253,27 @@ public sealed class StripeMirrorSyncTests
         }
         logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Error
             && ReferenceEquals(entry.Exception, diagnosticFailure) && entry.Message.Contains(Tickets.Id, StringComparison.Ordinal));
-        (await _repo.GetSyncStatesAsync(Ct)).Single(state => string.Equals(state.AccountId, Tickets.Id, StringComparison.Ordinal)).LastSyncAt.Should().Be(oldCursor);
-        (await _repo.GetTransactionsAsync(Ct)).Select(row => row.Id)
+        (await _repo.GetSyncStatesAsync()).Single(state => string.Equals(state.AccountId, Tickets.Id, StringComparison.Ordinal)).LastSyncAt.Should().Be(oldCursor);
+        (await _repo.GetTransactionsAsync()).Select(row => row.Id)
             .Should().BeEquivalentTo(["old-ticket", requestAborted ? "old-store" : "new-store"]);
 
         Returns(Tickets, Txn("recovered-ticket", Tickets.Id, 125));
-        (await service.SyncAsync(Ct)).Should().Be(StripeSyncOutcome.Synced);
+        (await service.SyncAsync()).Should().Be(StripeSyncOutcome.Synced);
     }
 
     [HumansFact]
-    public async Task No_configured_key_means_no_sweep()
+    public async Task Sweep_NoConfiguredKey_DoesNothing()
     {
         var service = new StripeMirrorService(_repo, _client,
             Options.Create(new StripeMirrorOptions { Accounts = [new StripeMirrorAccount { Name = "Tickets", Id = "acct_t" }] }),
             new FakeClock(Instant.FromUtc(2026, 11, 5, 12, 0)), _users, NullLogger<StripeMirrorService>.Instance);
 
-        (await service.SyncAsync(Ct)).Should().Be(StripeSyncOutcome.NotConfigured);
+        (await service.SyncAsync()).Should().Be(StripeSyncOutcome.NotConfigured);
         await _client.DidNotReceiveWithAnyArgs().FetchAsync(default!);
     }
 
     [HumansFact]
-    public void A_refund_takes_its_buyer_from_the_charge_on_the_same_intent()
+    public void Sweep_Refund_TakesBuyerFromCharge()
     {
         var rows = StripeMirrorService.FillFromSiblings(
         [
@@ -290,7 +288,7 @@ public sealed class StripeMirrorSyncTests
     }
 
     [HumansFact]
-    public void Sibling_buyer_fields_fill_independently_without_overwriting_populated_values()
+    public void Sweep_PopulatedBuyerFields_AreNotOverwritten()
     {
         var rows = StripeMirrorService.FillFromSiblings(
         [
@@ -309,7 +307,7 @@ public sealed class StripeMirrorSyncTests
     [HumansTheory]
     [Xunit.InlineData("")]
     [Xunit.InlineData("  ")]
-    public void Blank_intent_ids_cannot_attribute_a_refund_to_an_unrelated_buyer(string intent)
+    public void Sweep_BlankIntentId_AttributesNoBuyer(string intent)
     {
         var rows = StripeMirrorService.FillFromSiblings(
         [
@@ -323,23 +321,23 @@ public sealed class StripeMirrorSyncTests
     }
 
     [HumansFact]
-    public async Task Search_finds_an_order_by_buyer_email_or_metadata_order_id()
+    public async Task Search_BuyerEmailOrOrderId_FindsOrder()
     {
         Returns(Tickets,
             Txn("t1", "acct_t", 100, email: "Ana@Example.org", metadata: """{"order_id":"79159110"}"""),
             Txn("t2", "acct_t", 200, name: "Ben"));
         Returns(Store);
-        await _service.SyncAsync(Ct);
+        await _service.SyncAsync();
 
-        (await _service.GetTransactionsPageAsync(new(null, null, "ana@example", null), Ct)).Rows.Select(r => r.Id)
+        (await _service.GetTransactionsPageAsync(new(null, null, "ana@example", null))).Rows.Select(r => r.Id)
             .Should().Equal("t1");
-        (await _service.GetTransactionsPageAsync(new(null, null, "79159110", null), Ct)).Rows.Select(r => r.Id)
+        (await _service.GetTransactionsPageAsync(new(null, null, "79159110", null))).Rows.Select(r => r.Id)
             .Should().Equal("t1");
-        (await _service.GetTransactionsPageAsync(new("acct_s", null, null, null), Ct)).Rows.Should().BeEmpty();
+        (await _service.GetTransactionsPageAsync(new("acct_s", null, null, null))).Rows.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Summary_reconciles_to_the_balance_and_shows_the_reserve_peak()
+    public async Task Summary_Totals_ReconcileToBalance()
     {
         var hold = Txn("h", "acct_t", -300, StripeLedger.RiskReserve);
         hold.AvailableOn = Instant.FromUtc(2026, 7, 9, 0, 0);
@@ -352,9 +350,9 @@ public sealed class StripeMirrorSyncTests
             [Txn("c", "acct_t", 1000), hold, release, payout, minimumHold, minimumRelease], [],
             [new StripeBalance { AccountId = "acct_t", Currency = "EUR", Available = 90, Pending = 0 }]));
         Returns(Store);
-        await _service.SyncAsync(Ct);
+        await _service.SyncAsync();
 
-        var tickets = (await _service.GetSummaryAsync(Ct)).Accounts.Single(a => string.Equals(a.Id, "acct_t", StringComparison.Ordinal));
+        var tickets = (await _service.GetSummaryAsync()).Accounts.Single(a => string.Equals(a.Id, "acct_t", StringComparison.Ordinal));
 
         tickets.Computed.Should().Be(1.00m);
         tickets.Difference.Should().Be(-0.10m, "Stripe holds 0.90 against 1.00 computed");
@@ -366,7 +364,45 @@ public sealed class StripeMirrorSyncTests
     }
 
     [HumansFact]
-    public async Task A_cancelled_sweep_does_not_leave_its_account_running()
+    public async Task AccountActivity_EurRows_SumToMonthlyNet()
+    {
+        var charge = Txn("c", "acct_t", 970);
+        charge.Amount = 1000;
+        charge.Fee = 30;
+        var hold = Txn("h", "acct_t", -300, StripeLedger.RiskReserve);
+        hold.AvailableOn = Instant.FromUtc(2026, 7, 9, 0, 0);
+        var refund = Txn("r", "acct_t", -100, "refund");
+        var adjustment = Txn("a", "acct_t", -5, "adjustment");
+        var payout = Txn("p", "acct_t", -500, "payout");
+        payout.Created = Instant.FromUtc(2026, 8, 2, 10, 0);
+        var usd = Txn("u", "acct_t", 999);
+        usd.Currency = "USD";
+        _client.FetchAsync(Tickets, Arg.Any<CancellationToken>()).Returns(new StripeAccountFetch(
+            [charge, hold, refund, adjustment, payout, usd],
+            [
+                new StripePayout { Id = "po_1", AccountId = "acct_t", Amount = 500, Currency = "EUR", Status = "paid",
+                    Automatic = false, ArrivalDate = Instant.FromUtc(2026, 8, 3, 0, 0) },
+                new StripePayout { Id = "po_usd", AccountId = "acct_t", Amount = 1, Currency = "USD", Status = "paid" },
+            ],
+            [new StripeBalance { AccountId = "acct_t", Currency = "EUR", Available = 65 }]));
+        Returns(Store);
+        await _service.SyncAsync();
+
+        var tickets = (await _service.GetAccountActivityAsync()).Single(a => string.Equals(a.AccountId, "acct_t", StringComparison.Ordinal));
+
+        var july = tickets.Months.Single(m => m.Month == 7);
+        july.Should().Be(new StripeMonthActivity(2026, 7, 10.00m, 0.30m, -1.00m, -3.00m, 0m, -0.05m));
+        july.Net.Should().Be(5.65m, "the month's rows net to 9.70 − 3.00 − 1.00 − 0.05");
+        tickets.Months.Single(m => m.Month == 8).Payouts.Should().Be(-5.00m);
+        tickets.ReserveHeldEur.Should().Be(3.00m);
+        tickets.Payouts.Should().ContainSingle()
+            .Which.Should().Be(new StripePayoutInfo("po_1", 5.00m, "paid", false, new LocalDate(2026, 8, 3)));
+        (await _service.GetAccountActivityAsync()).Should().NotContain(a => string.Equals(a.AccountId, "acct_s", StringComparison.Ordinal),
+            "an account with no EUR row is absent");
+    }
+
+    [HumansFact]
+    public async Task Sweep_Cancelled_ClearsRunningState()
     {
         using var cts = new CancellationTokenSource();
         _client.FetchAsync(Tickets, Arg.Any<CancellationToken>()).Returns<StripeAccountFetch>(_ =>
@@ -378,27 +414,27 @@ public sealed class StripeMirrorSyncTests
         var act = () => _service.SyncAsync(cts.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
-        (await _repo.GetSyncStatesAsync(Ct)).Single().SyncStatus.Should().Be(StripeSyncStatus.Idle);
+        (await _repo.GetSyncStatesAsync()).Single().SyncStatus.Should().Be(StripeSyncStatus.Idle);
     }
 
     private static UserEmailInfo Email(string address, bool verified) => new(Guid.NewGuid(), address, verified, false,
         null, null, null, null, Instant.MinValue, Instant.MinValue);
 
     [HumansFact]
-    public async Task Export_holds_the_members_payments_by_verified_email_only()
+    public async Task Export_UnverifiedEmail_IsExcluded()
     {
         var userId = Guid.NewGuid();
         _users.GetUserInfoAsync(userId, Arg.Any<CancellationToken>()).Returns(new UserInfo(
-            userId, "Ana", false, "en", null, Instant.MinValue, null, null, null, null, null, null, null, null, null,
+            userId, "Ana", "en", Instant.MinValue, null, null, null, null, null, null, null, null, null,
             [Email("Ana@Example.org", verified: true), Email("other@example.org", verified: false)], [], null));
         Returns(Tickets,
             Txn("mine", "acct_t", 100, email: "ana@example.org"),
             Txn("unverified", "acct_t", 200, email: "other@example.org"),
             Txn("theirs", "acct_t", 300, email: "ben@example.org"));
         Returns(Store);
-        await _service.SyncAsync(Ct);
+        await _service.SyncAsync();
 
-        var slices = await _service.ContributeForUserAsync(userId, Ct);
+        var slices = await _service.ContributeForUserAsync(userId, CancellationToken.None);
 
         slices.Should().ContainSingle().Which.SectionName.Should().Be(StripeMirrorService.PaymentsSlice);
         System.Text.Json.JsonSerializer.Serialize(slices[0].Data).Should().Contain("\"mine\"")

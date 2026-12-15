@@ -63,7 +63,7 @@ Services/           IRideshareService + RideshareService — every rule in the s
                     CachingRideshareService  — Singleton decorator over the snapshot; carries F1
                     RideshareReadModels      — the snapshot and its per-row views; derived facts live here
                     RideshareMutationResult / RideshareRefusal — untranslated refusal keys and arguments, localized by controllers
-                    AuditEntityTypes         — the one audit discriminator
+                    RideshareAuditSubjectTypes         — the one audit discriminator
                     Routing/                 — IRouteProvider, the OpenRouteService client, its options, the geometry check — R1
 Data/               one repository over every table, one context, one factory, a configuration per entity, the migrations
 Domain/             an entity per table, the enums they carry
@@ -155,12 +155,9 @@ Stated so a violation is recognisable, each with where the code enforces it:
 Specified-but-unbuilt work. Not built here, not ranked — reserved so items touching it are
 shaped by it.
 
-- **Notification board.** The interest-received, accepted and declined notifications are
-  today three `INotificationEmitter` sends, rendered in the recipient's language, with a link
-  to Mine. The notification-board spec
-  (`src/Sections/Humans.Notifications/Docs/features/notification-board.md`) makes
-  interest-received a board entry and the accept/decline pair emails. When it lands,
-  `NotifyAsync` is the one place that changes.
+- **[Notification Board](../../Humans.Notifications/Docs/features/notification-board.md).**
+  Acceptance and decline are personal notices. Pending interest stays
+  in the decision maker's work list until it is decided, withdrawn or no longer actionable.
 - **"Near my pickup" highlight.** The design record reserves a client-side proximity aid
   for a later version; the board stays fully manual until someone asks.
 

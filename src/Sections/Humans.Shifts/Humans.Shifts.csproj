@@ -29,8 +29,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Humans.Base\Humans.Base.csproj" />
-    <!-- IIssueQueueOwner: this section declares the issue queue it owns. -->
-    <ProjectReference Include="..\Humans.Issues\Humans.Issues.csproj" />
     <!--
       Humans.Base above carries the shared enums whose persisted strings this section reads;
       the section's own persisted-string enums (SignupStatus, ShiftPriority, SignupPolicy,
@@ -67,20 +65,23 @@
       (nobodies-collective/Humans#866, G5 lane 4b-2c).
     -->
     <ProjectReference Include="..\Humans.Calendar\Humans.Calendar.csproj" />
-    <ProjectReference Include="..\Humans.Email.Contracts\Humans.Email.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Email\Humans.Email.csproj" />
     <ProjectReference Include="..\Humans.Consent\Humans.Consent.csproj" />
-    <ProjectReference Include="..\Humans.Notifications.Contracts\Humans.Notifications.Contracts.csproj" />
-    <!-- Permissions: declares Shifts.Manage and Shifts.Approve, and checks them on teams. -->
-    <ProjectReference Include="..\Humans.Permissions\Humans.Permissions.csproj" />
+    <ProjectReference Include="..\Humans.Notifications\Humans.Notifications.csproj" />
+    <!-- Roles: role hours in the workload report. -->
+    <ProjectReference Include="..\Humans.Roles\Humans.Roles.csproj" />
     <ProjectReference Include="..\Humans.Teams\Humans.Teams.csproj" />
     <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Tickets.Contracts\Humans.Tickets.Contracts.csproj" />
     <ProjectReference Include="..\Humans.EarlyEntry\Humans.EarlyEntry.csproj" />
+    <!-- Fills Google's IGoogleGroupMembershipSource slot for the department shift lists. -->
+    <ProjectReference Include="..\Humans.Google\Humans.Google.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- ClosedXML: the volunteer-tracking XLSX export builder. -->
     <PackageReference Include="ClosedXML" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="NodaTime" />
     <!-- VolunteerBuildStatusConfiguration's JSON column converter. Arrived transitively

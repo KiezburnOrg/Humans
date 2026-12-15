@@ -1,7 +1,5 @@
 using Humans.Base.Authorization;
 using Humans.Base.Interfaces;
-using Humans.Teams.Contracts;
-using NodaTime;
 
 namespace Humans.Roles.Contracts;
 
@@ -9,8 +7,6 @@ namespace Humans.Roles.Contracts;
 public interface IRoleService : IApplicationService
 {
     Task<IReadOnlyList<RoleInfo>> GetRolesAsync(CancellationToken ct = default);
-
-    Task<RoleInfo?> GetRoleAsync(Guid roleId, CancellationToken ct = default);
 }
 
 /// <summary>One role with its holders.</summary>

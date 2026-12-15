@@ -2,13 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AwesomeAssertions.Execution;
 using AwesomeAssertions;
-using Humans.Base.Constants;
-using Humans.Notifications.Contracts;
 using Humans.Workgroups.Domain;
 using Humans.Workgroups.Services;
 using Humans.Workgroups.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
-using NSubstitute;
 
 namespace Humans.Workgroups.Tests.Services;
 
@@ -20,7 +17,7 @@ namespace Humans.Workgroups.Tests.Services;
 public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
 {
     [HumansFact]
-    public async Task Export_ReturnsOneSlicePerRowType_NamedByContributorConstants()
+    public async Task Export_EachRowType_HasOneSlice()
     {
         var workgroup = await SeedWorkgroupAsync();
         var author = workgroup.Members.Single().UserId;
@@ -31,9 +28,9 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
         document.CreatedByUserId = author;
         meeting.CreatedByUserId = author;
         workgroup.Members.Single().LeftAt = Clock.GetCurrentInstant();
-        await Db.SaveChangesAsync(Ct);
+        await Db.SaveChangesAsync();
 
-        var slices = await NewService().ContributeForUserAsync(author, Ct);
+        var slices = await NewService().ContributeForUserAsync(author, CancellationToken.None);
 
         slices.Select(s => s.SectionName).Should().BeEquivalentTo(
         [
@@ -82,7 +79,7 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
     }
 
     [HumansFact]
-    public async Task Export_IncludesGroupsThisPersonAppliedFor_TheColumnTheErasureNulls()
+    public async Task Export_GroupsAppliedFor_AreIncluded()
     {
         // AppliedByUserId is attribution the register keeps on the group row itself. The
         // erasure nulls it, so Art. 15 has to disclose it — the pairing this test pins.
@@ -91,7 +88,7 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
         var applicant = SeedUser("Applicant");
         var workgroup = await SeedWorkgroupAsync(status: WorkgroupStatus.Applied, coordinatorUserId: applicant);
 
-        var slices = await NewService().ContributeForUserAsync(applicant, Ct);
+        var slices = await NewService().ContributeForUserAsync(applicant, CancellationToken.None);
 
         var applications = slices.Single(s =>
             string.Equals(s.SectionName, WorkgroupService.WorkgroupApplications, StringComparison.Ordinal));
@@ -101,16 +98,16 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
         json.RootElement.EnumerateArray().Single().GetProperty("RegisteredAt").ValueKind
             .Should().Be(JsonValueKind.Null);
 
-        await NewService().EraseForUserAsync(applicant, Ct);
+        await NewService().EraseForUserAsync(applicant, CancellationToken.None);
 
-        var erased = await NewService().ContributeForUserAsync(applicant, Ct);
+        var erased = await NewService().ContributeForUserAsync(applicant, CancellationToken.None);
         erased.Single(s =>
                 string.Equals(s.SectionName, WorkgroupService.WorkgroupApplications, StringComparison.Ordinal))
             .Data.Should().BeEquivalentTo(Array.Empty<object>());
     }
 
     [HumansFact]
-    public async Task Export_IncludesCommentsThisPersonRespondedToOrHid_NotOnlyTheirOwn()
+    public async Task Export_CommentsRespondedOrHidden_AreIncluded()
     {
         // The erasure nulls all three attribution columns, so the export has to show all three:
         // a responder or moderator's id is stored on somebody else's comment.
@@ -122,13 +119,13 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
 
         await using (var ctx = OpenContext())
         {
-            var row = await ctx.Comments.SingleAsync(c => c.Id == theirs.Id, Ct);
+            var row = await ctx.Comments.SingleAsync(c => c.Id == theirs.Id);
             row.RespondedByUserId = moderator;
             row.HiddenByUserId = moderator;
-            await ctx.SaveChangesAsync(Ct);
+            await ctx.SaveChangesAsync();
         }
 
-        var slices = await NewService().ContributeForUserAsync(moderator, Ct);
+        var slices = await NewService().ContributeForUserAsync(moderator, CancellationToken.None);
 
         var comments = slices.Single(s =>
             string.Equals(s.SectionName, WorkgroupService.WorkgroupComments, StringComparison.Ordinal)).Data;
@@ -137,7 +134,7 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
     }
 
     [HumansFact]
-    public async Task Erase_NullsAttribution_ButKeepsCommentAndLogBodies()
+    public async Task Erase_Attribution_IsNulledBodiesKept()
     {
         var workgroup = await SeedWorkgroupAsync();
         // Read the seeded coordinator before adding the second: AddMemberAsync appends to the
@@ -151,70 +148,57 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
         // Mutate the entry/comment bodies through EF directly: the seeders don't set bodies.
         await using (var ctx = OpenContext())
         {
-            var trackedEntry = await ctx.LogEntries.SingleAsync(e => e.Id == entry.Id, Ct);
+            var trackedEntry = await ctx.LogEntries.SingleAsync(e => e.Id == entry.Id);
             trackedEntry.Body = "What we decided and why";
-            await ctx.SaveChangesAsync(Ct);
+            await ctx.SaveChangesAsync();
         }
 
-        await NewService().EraseForUserAsync(author, Ct);
+        await NewService().EraseForUserAsync(author, CancellationToken.None);
 
         await using var reload = OpenContext();
-        (await reload.Members.CountAsync(m => m.UserId == author, Ct)).Should().Be(0);
-        var reloadedEntry = await reload.LogEntries.SingleAsync(e => e.Id == entry.Id, Ct);
+        (await reload.Members.CountAsync(m => m.UserId == author)).Should().Be(0);
+        var reloadedEntry = await reload.LogEntries.SingleAsync(e => e.Id == entry.Id);
         reloadedEntry.AuthorUserId.Should().BeNull();
         reloadedEntry.Body.Should().Be("What we decided and why");
-        var reloadedComment = await reload.Comments.SingleAsync(c => c.Id == comment.Id, Ct);
+        var reloadedComment = await reload.Comments.SingleAsync(c => c.Id == comment.Id);
         reloadedComment.AuthorUserId.Should().BeNull();
         reloadedComment.Body.Should().Be(comment.Body);
     }
 
     [HumansFact]
-    public async Task Erase_TheLastCoordinatorOfAnActiveGroup_NotifiesTheBoard()
+    public async Task Erase_LastCoordinator_CreatesAdminProblem()
     {
-        var workgroup = await SeedWorkgroupAsync(status: WorkgroupStatus.Active);
-        var onlyCoordinator = workgroup.Members.Single().UserId;
+        var group = await SeedWorkgroupAsync();
+        var service = NewService();
+        await service.EraseForUserAsync(group.Members.Single().UserId, CancellationToken.None);
+        Caller.AsUser(SeedUser());
+        var contributor = new Humans.Workgroups.Services.Contributors.WorkgroupProblems(Caller, Roles, service);
 
-        await NewService().EraseForUserAsync(onlyCoordinator, Ct);
+        var problem = (await contributor.GetProblemsAsync(CancellationToken.None)).Should().ContainSingle().Subject;
 
-        await RoleNotifications.Received(1).SendToRoleAsync(
-            Arg.Any<NotificationSourceDefinition>(),
-            Arg.Any<NotificationClass>(),
-            Arg.Any<NotificationPriority>(),
-            Arg.Any<string>(), RoleNames.Board, Arg.Any<string?>(),
-            Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+        problem.Key.Should().Be($"workgroups/no-coordinator/{group.Id}");
+        problem.ActionLabel.Should().Be("Review group");
+        problem.ActionUrl.Should().Be($"/Workgroups/{group.Slug}");
+        NotificationCalls().Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Erase_LongGroupName_DispatchesFullBoardNotice()
+    public async Task Erase_SecondCoordinatorRemains_HasNoProblem()
     {
-        var group = await SeedWorkgroupAsync(name: new string('x', 200));
-        await NewService().EraseForUserAsync(group.Members.Single().UserId, Ct);
+        var group = await SeedWorkgroupAsync();
+        var first = group.Members.Single().UserId;
+        await AddMemberAsync(group.Id, SeedUser(), WorkgroupMemberRole.Coordinator);
+        var service = NewService();
+        await service.EraseForUserAsync(first, CancellationToken.None);
+        Caller.AsUser(SeedUser());
+        var contributor = new Humans.Workgroups.Services.Contributors.WorkgroupProblems(Caller, Roles, service);
 
-        var notice = NotificationCalls().Should().ContainSingle().Subject.GetArguments();
-        notice[3].Should().Be($"No coordinator: {group.Name}");
-        notice[5].Should().Be("The group's only coordinator was erased under GDPR. Name a coordinator from its members.");
+        (await contributor.GetProblemsAsync(CancellationToken.None)).Should().BeEmpty();
+        NotificationCalls().Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task Erase_WithASecondCoordinatorStillStanding_DoesNotNotifyTheBoard()
-    {
-        var workgroup = await SeedWorkgroupAsync(status: WorkgroupStatus.Active);
-        var first = workgroup.Members.Single().UserId;
-        var second = SeedUser("Second coordinator");
-        await AddMemberAsync(workgroup.Id, second, WorkgroupMemberRole.Coordinator);
-
-        await NewService().EraseForUserAsync(first, Ct);
-
-        await RoleNotifications.DidNotReceive().SendToRoleAsync(
-            Arg.Any<NotificationSourceDefinition>(),
-            Arg.Any<NotificationClass>(),
-            Arg.Any<NotificationPriority>(),
-            Arg.Any<string>(), RoleNames.Board, Arg.Any<string?>(),
-            Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
-    }
-
-    [HumansFact]
-    public async Task Reassign_RePointsAttribution_AndCollapsesDuplicateMemberships()
+    public async Task Reassign_DuplicateMemberships_AreCollapsed()
     {
         var workgroup = await SeedWorkgroupAsync();
         var source = SeedUser("Old account");
@@ -223,11 +207,11 @@ public sealed class WorkgroupServiceGdprTests : WorkgroupsTestHarness
         await AddMemberAsync(workgroup.Id, target);
         var entry = await AddLogEntryAsync(workgroup.Id, WorkgroupLogKind.Update, authorUserId: source);
 
-        await NewService().ReassignAsync(source, target, SeedUser("Actor"), Clock.GetCurrentInstant(), Ct);
+        await NewService().ReassignAsync(source, target, SeedUser("Actor"), Clock.GetCurrentInstant(), CancellationToken.None);
 
         await using var ctx = OpenContext();
-        (await ctx.Members.CountAsync(m => m.WorkgroupId == workgroup.Id && m.LeftAt == null, Ct)).Should().Be(2); // coordinator + target
-        (await ctx.Members.CountAsync(m => m.UserId == target && m.LeftAt == null, Ct)).Should().Be(1);
-        (await ctx.LogEntries.SingleAsync(e => e.Id == entry.Id, Ct)).AuthorUserId.Should().Be(target);
+        (await ctx.Members.CountAsync(m => m.WorkgroupId == workgroup.Id && m.LeftAt == null)).Should().Be(2); // coordinator + target
+        (await ctx.Members.CountAsync(m => m.UserId == target && m.LeftAt == null)).Should().Be(1);
+        (await ctx.LogEntries.SingleAsync(e => e.Id == entry.Id)).AuthorUserId.Should().Be(target);
     }
 }

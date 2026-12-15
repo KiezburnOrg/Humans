@@ -1,18 +1,19 @@
-using System.Globalization;
-using System.Security.Claims;
-using Humans.AuditLog.Contracts;
-using Humans.Base.Constants;
+using Humans.Notifications.Contracts;
+using Humans.Base.Authorization;
+using Humans.Audit.Contracts;
 using Humans.Base.Demo;
-using Humans.Base.Extensions;
 using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
 using Humans.Base.Models.Tables;
 using Humans.Email.Contracts;
 using Humans.Gdpr.Contracts;
 using Humans.Permissions.Contracts;
+using Humans.Tasks.Authorization;
 using Humans.Tasks.Contracts;
 using Humans.Tasks.Data;
 using Humans.Tasks.Domain;
+using Humans.Tasks.Mcp;
+using Humans.Tasks.Models;
 using Humans.Tasks.Services;
 using Humans.Tasks.Services.Demo;
 using Humans.Teams.Contracts;
@@ -21,10 +22,11 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
+using Humans.Tasks.Controllers;
 
 namespace Humans.Tasks;
 
-public sealed class Section : ISection, ISectionRoles, ISectionNav, ISectionAdminNav, ISectionPolicies, ISectionPermissions,
+public sealed class Section : SectionBase, ISectionRoles, ISectionNav, ISectionAdminNav, ISectionPolicies, ISectionPermissions,
     ISectionThingsToDo, ISectionChrome, ITeamTasksPart
 {
     IEnumerable<ChromeComponent> ISectionChrome.Components() =>
@@ -49,13 +51,17 @@ public sealed class Section : ISection, ISectionRoles, ISectionNav, ISectionAdmi
         [new("Nav_Tasks", Controller: "Tasks", Action: "Index", Weight: 22)];
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
-        [new("Tasks", [new("Tasks", "TasksAdmin", "Index", null, null, "fa-solid fa-list-check", TasksPolicies.Read)])];
+        [AdminGroup([AdminLink<TasksAdminController>("Tasks", nameof(TasksAdminController.Index), "fa-solid fa-list-check", TasksPolicies.Read)])];
 
-    void ISectionPolicies.AddPolicies(AuthorizationOptions options) =>
+    void ISectionPolicies.AddPolicies(AuthorizationOptions options)
+    {
         options.AddPolicy(TasksPolicies.Read, policy =>
-            policy.RequireRole(TasksSystemRoles.TasksAdmin, RoleNames.Board, RoleNames.Admin));
+            policy.RequireRole(TasksAccess.SeesAllRoles));
+        options.AddPolicy(TasksManagerPolicy.Name, policy =>
+            policy.RequireAuthenticatedUser().AddRequirements(new TasksManagerRequirement()));
+    }
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         EnumBadgeMap.Register(new Dictionary<Enum, string>
         {
@@ -64,6 +70,11 @@ public sealed class Section : ISection, ISectionRoles, ISectionNav, ISectionAdmi
             [TaskItemStatus.Blocked] = "bg-warning text-dark",
             [TaskItemStatus.Done] = "bg-success",
             [TaskItemStatus.Cancelled] = "bg-secondary",
+
+            [TaskTag.Understaffed] = "bg-danger",
+            [TaskTag.Waiting] = "bg-warning text-dark",
+            [TaskTag.NeedsApproval] = "bg-light text-dark border",
+            [TaskTag.Hidden] = "bg-light text-dark border",
         });
 
         services.AddSingleton<IAuditActionContributor, TasksAuditActions>();
@@ -73,11 +84,17 @@ public sealed class Section : ISection, ISectionRoles, ISectionNav, ISectionAdmi
 
         services.AddDemoStory<TasksDemoStory>(configuration);
 
+        services.AddScoped<IAuthorizationHandler, TasksManagerHandler>();
+        services.AddScoped<TasksMcpKit>();
+        services.AddMcpServer().WithTools<TasksTool>().WithTools<TaskMemberTool>().WithTools<TaskManagerTool>();
+
         services.AddScoped<TasksEmails>();
         services.AddScoped<IEmailPreviewContributor, TasksEmailPreviews>();
 
         services.AddScoped<TaskService>();
+        services.AddScoped<INotificationMeterContributor>(sp => sp.GetRequiredService<TaskService>());
         services.AddScoped<ITaskService>(sp => sp.GetRequiredService<TaskService>());
+        services.AddScoped<ITaskSeeding>(sp => sp.GetRequiredService<TaskService>());
         services.AddScoped<ITaskWrite>(sp => sp.GetRequiredService<TaskService>());
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<TaskService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<TaskService>());
@@ -88,13 +105,13 @@ public sealed class Section : ISection, ISectionRoles, ISectionNav, ISectionAdmi
     /// every team for TasksAdmin and Admin, so they see every team's.
     /// </summary>
     async ValueTask<IEnumerable<ThingsToDoEntry>> ISectionThingsToDo.EntriesAsync(
-        IServiceProvider services, ClaimsPrincipal user, CancellationToken ct)
+        IServiceProvider services, CancellationToken ct)
     {
-        if (user.GetUserId() is not { } userId)
+        if (services.GetRequiredService<ICurrentUserContext>().UserId is not { } userId)
             return [];
 
         var managed = (await services.GetRequiredService<IPermissionService>()
-                .GetOwnersAsync(userId, TasksPermissions.Manage, ct))
+                .GetOwnersAsync(TasksPermissions.Manage, ct))
             .Where(o => string.Equals(o.Kind, TeamOwner.Kind, StringComparison.Ordinal))
             .Select(o => o.Id)
             .ToHashSet();

@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using NodaTime;
 
 namespace Humans.Web.Tests.ViewComponents;
 
@@ -38,15 +39,15 @@ public class AdminSidebarViewComponentTests
                 new("Logs",     "Debug", "Logs",    null, null, "icon", PolicyNames.AdminOnly),
                 new("DB stats", "Debug", "DbStats", null, null, "icon", PolicyNames.AdminOnly)
             ]),
-            new("Development", [
-                new("Seed data", "DevSeed", "Index", null, null, "icon", PolicyNames.AdminOnly,
+            new("Sandbox", [
+                new("Fixtures", "Sandbox", "Index", null, null, "icon", PolicyNames.AdminOnly,
                      EnvironmentGate: env => !env.IsProduction())
             ])
         ];
     }
 
     [HumansFact]
-    public async Task Hides_Items_When_Authorization_Fails()
+    public async Task Invoke_AuthorizationFails_HidesItem()
     {
         var auth = Substitute.For<IAuthorizationService>();
         auth.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<object?>(), Arg.Any<string>())
@@ -76,7 +77,7 @@ public class AdminSidebarViewComponentTests
     }
 
     [HumansFact]
-    public async Task Marks_Active_Item_From_RouteData()
+    public async Task Invoke_RouteData_MarksActiveItem()
     {
         var auth = AlwaysAllow();
         var sut = MakeSut(auth, "Ticket", "Index");
@@ -91,7 +92,7 @@ public class AdminSidebarViewComponentTests
     }
 
     [HumansFact]
-    public async Task Active_Item_Match_Requires_Both_Controller_And_Action()
+    public async Task Invoke_ActiveItem_MatchesControllerAction()
     {
         // Regression: a controller-only match lit up every item under controller="Debug".
         var auth = AlwaysAllow();
@@ -105,17 +106,17 @@ public class AdminSidebarViewComponentTests
     }
 
     [HumansFact]
-    public async Task Rows_Are_Alphabetical_And_Link_To_The_First_Visible_Item()
+    public async Task Invoke_Rows_SortedLinkFirstVisible()
     {
         var sut = MakeSut(AlwaysAllow(), "Home", "Index");
         var result = await sut.InvokeAsync() as ViewViewComponentResult;
         var model = result!.ViewData!.Model as AdminSidebarViewModel;
-        model!.Groups.Select(g => g.Label).Should().Equal("Debug", "Development", "Tickets");
+        model!.Groups.Select(g => g.Label).Should().Equal("Debug", "Sandbox", "Tickets");
         model.Groups.Single(g => string.Equals(g.Label, "Debug", StringComparison.Ordinal)).First.Action.Should().Be("Logs");
     }
 
     [HumansFact]
-    public async Task Subpage_Marks_Its_Group_Row_Active()
+    public async Task Invoke_Subpage_MarksGroupActive()
     {
         // /Scanner/Barcode is no nav item; it belongs under Scanner by controller.
         var sut = MakeSut(AlwaysAllow(), "Scanner", "Barcode");
@@ -125,18 +126,18 @@ public class AdminSidebarViewComponentTests
     }
 
     [HumansFact]
-    public async Task Hides_Development_Group_In_Production()
+    public async Task Invoke_Production_HidesEnvironmentGatedGroup()
     {
         var env = Substitute.For<IWebHostEnvironment>();
         env.EnvironmentName.Returns("Production");
         var sut = MakeSut(AlwaysAllow(), "Home", "Index", env);
         var result = await sut.InvokeAsync() as ViewViewComponentResult;
         var model = result!.ViewData!.Model as AdminSidebarViewModel;
-        model!.Groups.Should().NotContain(g => g.Label == "Development");
+        model!.Groups.Should().NotContain(g => g.Label == "Sandbox");
     }
 
     [HumansFact]
-    public async Task Dashboard_Row_Shows_Only_For_Admin_Shaped_Roles()
+    public async Task Invoke_DashboardRow_AdminRolesOnly()
     {
         // A team coordinator reaches the shell on /Shifts/Dashboard but not the /Admin dashboard.
         var auth = AlwaysAllow();
@@ -150,7 +151,150 @@ public class AdminSidebarViewComponentTests
     }
 
     [HumansFact]
-    public async Task Tabs_Reuse_The_Sidebars_Item_Checks_Within_A_Request()
+    public async Task Invoke_DisabledFeature_OmitsGroupBeforeCounting()
+    {
+        var reads = 0;
+        var nav = Substitute.For<ISectionAdminNav>();
+        nav.Groups().Returns([
+            new AdminNavGroup("Example", [
+                new("Dashboard", "Example", "Index", null, null, "icon", PolicyNames.AnyAdminRole,
+                    PillCount: _ => ValueTask.FromResult<int?>(++reads)) { IsEnabled = _ => false }
+            ])
+        ]);
+        var auth = AlwaysAllow();
+        var sidebar = new AdminSidebarViewComponent(auth, MakeDevEnv(), new ServiceLocatorBuilder().Build(), [nav],
+            NullLogger<AdminSidebarViewComponent>.Instance)
+        { ViewComponentContext = MakeSut(auth, "Admin", "Index").ViewComponentContext };
+
+        var result = (ViewViewComponentResult)await sidebar.InvokeAsync();
+
+        ((AdminSidebarViewModel)result.ViewData!.Model!).Groups.Should().BeEmpty();
+        reads.Should().Be(0);
+    }
+
+    [HumansFact]
+    public async Task Invoke_OperationsDesk_ReusesAuthorizedQueues()
+    {
+        var auth = AlwaysAllow();
+        auth.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<object?>(), PolicyNames.AdminOnly)
+            .Returns(AuthorizationResult.Failed());
+        var reads = 0;
+        var nav = Substitute.For<ISectionAdminNav>();
+        nav.Groups().Returns([
+            new AdminNavGroup("Example", [
+                new("Visible", "Example", "Index", null, null, "icon", PolicyNames.AnyAdminRole,
+                    PillCount: _ => ValueTask.FromResult<int?>(++reads)),
+                new("Restricted", "Example", "Review", null, null, "icon", PolicyNames.AdminOnly,
+                    PillCount: _ => ValueTask.FromResult<int?>(++reads))
+            ])
+        ]);
+        var context = MakeSut(auth, "Admin", "Index").ViewComponentContext;
+        var services = new ServiceLocatorBuilder().Build();
+        var env = MakeDevEnv();
+        var desk = new AdminSummaryViewComponent(auth, Substitute.For<IUserActivityTracker>(), services,
+            [], [nav], env, NullLogger<AdminSummaryViewComponent>.Instance)
+        { ViewComponentContext = context };
+        var sidebar = new AdminSidebarViewComponent(auth, env, services, [nav],
+            NullLogger<AdminSidebarViewComponent>.Instance)
+        { ViewComponentContext = context };
+
+        var view = (ViewViewComponentResult)await desk.InvokeAsync();
+        await sidebar.InvokeAsync();
+
+        var model = (AdminSummaryViewModel)view.ViewData!.Model!;
+        var item = model.Groups.Single().Items.Single();
+        item.Label.Should().Be("Visible");
+        item.PillCount.Should().Be(1);
+        reads.Should().Be(1);
+    }
+
+    [HumansFact]
+    public async Task Invoke_Activity_UsesDistinctTrailingWindows()
+    {
+        var activity = Substitute.For<IUserActivityTracker>();
+        activity.CountActiveWithin(Duration.FromMinutes(5)).Returns(3);
+        activity.CountActiveWithin(Duration.FromHours(1)).Returns(8);
+        activity.CountActiveWithin(Duration.FromHours(24)).Returns(17);
+
+        var model = await OperationsAsync(AlwaysAllow(), activity);
+
+        (model.ActiveFiveMinutes, model.ActiveHour, model.ActiveDay).Should().Be(("3", "8", "17"));
+    }
+
+    [HumansFact]
+    public async Task Invoke_DeniedRow_SkipsItsRead()
+    {
+        var auth = AlwaysAllow();
+        auth.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<object?>(), PolicyNames.AdminOnly)
+            .Returns(AuthorizationResult.Failed());
+        var reads = 0;
+        var link = new AdminNavItem("Allowed", null, null, null, "/allowed", "icon", null);
+        var tile = new AdminTile("private", "Private", (_, _) =>
+        {
+            reads++;
+            return ValueTask.FromResult<AdminTileValue?>(new("1"));
+        }, PolicyNames.AdminOnly)
+        { Tools = [link] };
+
+        var model = await OperationsAsync(auth, Substitute.For<IUserActivityTracker>(), tile);
+
+        reads.Should().Be(0);
+        model.Rows.Should().BeEmpty();
+    }
+
+    [HumansFact]
+    public async Task Invoke_Tools_ApplyTheirOwnVisibilityRules()
+    {
+        var auth = AlwaysAllow();
+        auth.AuthorizeAsync(Arg.Any<ClaimsPrincipal>(), Arg.Any<object?>(), PolicyNames.AdminOnly)
+            .Returns(AuthorizationResult.Failed());
+        var link = new AdminNavItem("Allowed", null, null, null, "/allowed", "icon", null);
+        var row = new AdminTile("example", "Example", (_, _) => ValueTask.FromResult<AdminTileValue?>(new("4")))
+        {
+            Tools = [link, link with { Policy = PolicyNames.AdminOnly }, link with { RoleCheck = _ => false },
+                link with { EnvironmentGate = env => env.IsProduction() }]
+        };
+        var shortcut = row with { Key = "shortcut", Value = null };
+
+        var model = await OperationsAsync(auth, Substitute.For<IUserActivityTracker>(), row, shortcut);
+
+        model.Rows.Single().Tools.Single().RawHref.Should().Be("/allowed");
+        model.Shortcuts.Single().RawHref.Should().Be("/allowed");
+    }
+
+    [HumansFact]
+    public async Task Invoke_FailedRead_OnlyReplacesItsMetric()
+    {
+        var row = new AdminTile("last", "Last", (_, _) => ValueTask.FromResult<AdminTileValue?>(new("4")), Weight: 10)
+        {
+            Tools = [new("Investigate", null, null, null, "/inspect", "icon", null)]
+        };
+        var failed = row with { Key = "failed", Weight = 1, Value = (_, _) => throw new InvalidOperationException() };
+        var absent = row with { Key = "empty", Value = (_, _) => ValueTask.FromResult<AdminTileValue?>(null) };
+
+        var model = await OperationsAsync(AlwaysAllow(), Substitute.For<IUserActivityTracker>(), row, failed, absent);
+
+        model.Rows.Select(r => r.Value.Display).Should().Equal("—", "4");
+        model.Rows[0].Value.Detail.Should().Be("unavailable");
+        model.Rows[0].Tools.Single().RawHref.Should().Be("/inspect");
+    }
+
+    private static async Task<AdminSummaryViewModel> OperationsAsync(
+        IAuthorizationService auth, IUserActivityTracker activity, params AdminTile[] tiles)
+    {
+        var contributor = Substitute.For<ISectionAdminTiles>();
+        contributor.Tiles().Returns(tiles);
+        var desk = new AdminSummaryViewComponent(auth, activity, new ServiceLocatorBuilder().Build(),
+            [contributor], [], MakeDevEnv(), NullLogger<AdminSummaryViewComponent>.Instance)
+        {
+            ViewComponentContext = MakeSut(auth, "Admin", "Index").ViewComponentContext
+        };
+        var view = (ViewViewComponentResult)await desk.InvokeAsync();
+        return (AdminSummaryViewModel)view.ViewData!.Model!;
+    }
+
+    [HumansFact]
+    public async Task Invoke_Tabs_ReuseItemChecks()
     {
         var auth = AlwaysAllow();
         var sidebar = MakeSut(auth, "Debug", "Logs");

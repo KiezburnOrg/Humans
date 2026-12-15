@@ -20,7 +20,6 @@ internal sealed record StoreInvoicePlan(
     decimal DiscountPercent,
     decimal DepositsChargedEur,
     decimal DepositsReturnedEur,
-    decimal WriteOffEur,
     decimal SubtotalEur,
     decimal TaxEur,
     decimal TotalEur,
@@ -55,9 +54,9 @@ internal sealed record StoreInvoicePlan(
             .Where(x => x.Eur > 0m)
             .ToList();
         var returns = order.Payments
-            .Where(p => p.Method == PaymentMethod.DepositReturn && p.Status == PaymentStatus.Paid)
+            .Where(p => p.MethodName == PaymentMethod.DepositReturn && p.Status == PaymentStatus.Paid)
             .ToList();
-        // Returns recorded before they named a product returned every deposit on their order (Peter, 2026-11-19).
+        // Returns recorded before they named a product returned every deposit on their order.
         var legacyReturnsCoverAll = returns.Any(r => r.ProductId is null);
         var returnedByProduct = returns.Where(r => r.ProductId is not null)
             .GroupBy(r => r.ProductId!.Value)
@@ -70,21 +69,21 @@ internal sealed record StoreInvoicePlan(
             if (kept < 0m)
             {
                 refusal ??= $"More deposit was returned for {productNames[productId]} than was charged "
-                    + $"(EUR {charged:0.00} charged, EUR {charged - kept:0.00} returned).";
+                    + string.Create(CultureInfo.InvariantCulture, $"(EUR {charged:0.00} charged, EUR {charged - kept:0.00} returned).");
                 continue;
             }
             if (kept == 0m) continue;
             if (SolveNetPrice(kept, KeptDepositVatRate) is { } net)
                 lines.Add(new Line(productId, $"{productNames[productId]} – kept deposit", 1m, net, KeptDepositVatRate));
             else
-                refusal ??= $"The kept deposit of EUR {kept:0.00} for {productNames[productId]} can't be invoiced to the "
-                    + $"cent at {KeptDepositVatRate:0}% VAT.";
+                refusal ??= string.Create(CultureInfo.InvariantCulture, $"The kept deposit of EUR {kept:0.00} for {productNames[productId]} can't be invoiced to the ")
+                    + string.Create(CultureInfo.InvariantCulture, $"cent at {KeptDepositVatRate:0}% VAT.");
         }
 
         var depositsCharged = chargedByProduct.Sum(x => x.Eur);
         var depositsReturned = legacyReturnsCoverAll ? depositsCharged : returns.Sum(r => r.AmountEur);
         var writeOff = order.Payments
-            .Where(p => p.Method == PaymentMethod.WriteOff && p.Status == PaymentStatus.Paid)
+            .Where(p => p.MethodName == PaymentMethod.WriteOff && p.Status == PaymentStatus.Paid)
             .Sum(p => p.AmountEur);
 
         var undiscounted = Model(lines, 0m);
@@ -93,7 +92,7 @@ internal sealed record StoreInvoicePlan(
         if (writeOff != 0m)
         {
             if (SolveDiscount(lines, undiscounted.Total, target) is { } p) discount = p;
-            else refusal ??= $"A write-off of EUR {writeOff:0.00} can't be put on the invoice as a discount to the cent.";
+            else refusal ??= string.Create(CultureInfo.InvariantCulture, $"A write-off of EUR {writeOff:0.00} can't be put on the invoice as a discount to the cent.");
         }
         var model = Model(lines, discount);
 
@@ -101,7 +100,7 @@ internal sealed record StoreInvoicePlan(
 
         var returnList = returns.Select(r => new DepositReturn(
             r.AmountEur, r.ReceivedAt, r.ProductId is { } id ? productNames.GetValueOrDefault(id) : null)).ToList();
-        return new StoreInvoicePlan(lines, discount, depositsCharged, depositsReturned, writeOff,
+        return new StoreInvoicePlan(lines, discount, depositsCharged, depositsReturned,
             model.Subtotal, model.Tax, model.Total, returnList, refusal);
     }
 
@@ -109,12 +108,12 @@ internal sealed record StoreInvoicePlan(
     /// exactly zero.</summary>
     private static string? GateRefusal(Order order, BalanceCalculator.Result totals)
     {
-        if (order.Payments.Any(p => p.Method == PaymentMethod.Refund && p.Status == PaymentStatus.Pending))
+        if (order.Payments.Any(p => p.MethodName == PaymentMethod.Refund && p.Status == PaymentStatus.Pending))
             return "A refund is still pending in Stripe; wait for it to go through before invoicing.";
         if (totals.BalanceEur < 0m)
-            return $"The camp is owed a refund of EUR {-totals.BalanceEur:0.00}; refund it in Stripe and record it before invoicing.";
+            return string.Create(CultureInfo.InvariantCulture, $"The camp is owed a refund of EUR {-totals.BalanceEur:0.00}; refund it in Stripe and record it before invoicing.");
         if (totals.BalanceEur > 0m)
-            return $"The camp still owes EUR {totals.BalanceEur:0.00}; it must pay, or the shortfall be written off, before invoicing.";
+            return string.Create(CultureInfo.InvariantCulture, $"The camp still owes EUR {totals.BalanceEur:0.00}; it must pay, or the shortfall be written off, before invoicing.");
         return null;
     }
 
@@ -169,6 +168,6 @@ internal sealed record StoreInvoicePlan(
             notes.Add(string.Create(CultureInfo.InvariantCulture,
                 $"Deposit returned: EUR {r.AmountEur:0.00} on {r.ReturnedAt.InUtc().Date.ToInvariantDate()}")
                 + (r.ProductName is { } name ? $" ({name})" : string.Empty));
-        return string.Join("\n", notes);
+        return string.Join('\n', notes);
     }
 }

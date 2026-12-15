@@ -10,7 +10,6 @@ using Humans.Web.Filters;
 using Humans.Web.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Rendering;
@@ -41,7 +40,7 @@ public sealed class UsersMedicalSwitchTests(NoDatabaseFactory factory) : IClassF
     private sealed class FixedToDos(params ThingsToDoEntry[] entries) : ISectionThingsToDo
     {
         public ValueTask<IEnumerable<ThingsToDoEntry>> EntriesAsync(
-            IServiceProvider services, ClaimsPrincipal user, CancellationToken ct = default) =>
+            IServiceProvider services, CancellationToken ct = default) =>
             ValueTask.FromResult<IEnumerable<ThingsToDoEntry>>(entries);
     }
 

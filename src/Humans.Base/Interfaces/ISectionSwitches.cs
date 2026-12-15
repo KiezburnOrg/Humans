@@ -1,6 +1,5 @@
 using System.Reflection;
 using Humans.Base.Attributes;
-using Microsoft.AspNetCore.Http;
 
 namespace Humans.Base.Interfaces;
 

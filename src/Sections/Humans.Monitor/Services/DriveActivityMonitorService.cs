@@ -1,7 +1,7 @@
 using Humans.Google.Contracts;
 using NodaTime;
 using Humans.Base.Extensions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Users.Contracts;
 
@@ -75,11 +75,7 @@ internal sealed class DriveActivityMonitorService(
                     "Drive resource {GoogleId} not found when checking activity (may have been deleted)",
                     resource.GoogleId);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 hadFailures = true;
                 firstFailure ??= ex;
@@ -128,13 +124,13 @@ internal sealed class DriveActivityMonitorService(
         {
             await auditLogService.LogAsync(
                 GoogleAuditActions.AnomalousPermissionDetected,
-                TeamGoogleResource.AuditEntityType,
+                TeamGoogleResource.AuditSubjectType,
                 resourceId,
                 description,
                 JobName);
         }
 
-        // All-resources-failed = connector outage (revoked key / network). Throw so Hangfire records a failed run, not a hollow success.
+        // All-resources-failed = connector outage (revoked key / network). Throw so Cron records a failed run, not a hollow success.
         if (hadFailures && !anyResourceQueried)
         {
             throw new InvalidOperationException(
@@ -212,49 +208,18 @@ internal sealed class DriveActivityMonitorService(
         var value = await settingsStore.GetValueAsync(
             SettingKeys.DriveActivityMonitorLastRunAt,
             cancellationToken);
-        if (string.IsNullOrEmpty(value))
-        {
-            return null;
-        }
-
-        var result = DateFormattingExtensions.Iso8601InstantPattern.Parse(value);
-        if (result.Success)
-        {
-            return result.Value;
-        }
-
-        logger.LogWarning(
-            "Could not parse stored Drive activity monitor timestamp '{Value}', falling back to default lookback",
-            value);
-        return null;
+        return string.IsNullOrEmpty(value)
+            ? null
+            : DateFormattingExtensions.Iso8601InstantPattern.Parse(value).Value;
     }
 
     private static bool IsInitiatedByServiceAccount(
-        DriveActivityEvent activity, string serviceAccountEmail, string? serviceAccountClientId)
-    {
-        foreach (var actor in activity.Actors)
-        {
-            if (actor.KnownUserPersonName is null)
-            {
-                continue;
-            }
-
-            if (string.Equals(actor.KnownUserPersonName, serviceAccountEmail, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            // Drive Activity API often returns "people/{client_id}" instead of the email
-            // for service accounts.
-            if (serviceAccountClientId is not null &&
-                string.Equals(actor.KnownUserPersonName, $"people/{serviceAccountClientId}", StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+        DriveActivityEvent activity, string serviceAccountEmail, string? serviceAccountClientId) =>
+        activity.Actors.Any(actor => actor.KnownUserPersonName is { } personName &&
+            (string.Equals(personName, serviceAccountEmail, StringComparison.OrdinalIgnoreCase) ||
+             // Drive Activity API often returns "people/{client_id}" instead of the email.
+             serviceAccountClientId is not null &&
+             string.Equals(personName, $"people/{serviceAccountClientId}", StringComparison.Ordinal)));
 
     private async Task<string?> GetActorEmailAsync(
         DriveActivityEvent activity,
@@ -348,12 +313,11 @@ internal sealed class DriveActivityMonitorService(
     private static readonly IReadOnlyDictionary<string, UserInfo> NoGoogleUserInfo =
         new Dictionary<string, UserInfo>(StringComparer.Ordinal);
 
-    /// <summary>Lookup caches and failure state belong to one scan, including concurrent scans.</summary>
+    /// <summary>Lookup caches belong to one scan, including concurrent scans.</summary>
     private sealed class PersonNameResolution
     {
         public Dictionary<string, string> Resolved { get; } = new(StringComparer.Ordinal);
         public IReadOnlyDictionary<string, UserInfo>? GoogleUserInfoByProviderKey { get; set; }
-        public bool GoogleUserInfoLookupUnavailable { get; set; }
     }
 
     /// <summary>Directory first, then Users' Google provider keys, else the raw id.</summary>
@@ -403,23 +367,14 @@ internal sealed class DriveActivityMonitorService(
             return resolution.GoogleUserInfoByProviderKey;
         }
 
-        if (resolution.GoogleUserInfoLookupUnavailable)
-        {
-            return NoGoogleUserInfo;
-        }
-
         try
         {
             resolution.GoogleUserInfoByProviderKey = await LoadGoogleUserInfoAsync(cancellationToken);
             return resolution.GoogleUserInfoByProviderKey;
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            resolution.GoogleUserInfoLookupUnavailable = true;
+            resolution.GoogleUserInfoByProviderKey = NoGoogleUserInfo;
             logger.LogWarning(
                 ex,
                 "Could not load UserInfo Google login fallback for Drive Activity people ids; unresolved ids will be left raw for this run");

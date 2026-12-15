@@ -21,26 +21,16 @@ internal sealed class AdminLegalDocumentsController(
     [HttpGet("Documents")]
     public async Task<IActionResult> LegalDocuments(Guid? teamId)
     {
-        var documents = await adminLegalDocumentService.GetLegalDocumentsAsync(teamId, HttpContext.RequestAborted);
+        var documents = await adminLegalDocumentService.GetLegalDocumentsAsync(teamId);
 
         var viewModel = new LegalDocumentListViewModel
         {
             FilterTeamId = teamId,
-            Teams = await GetTeamSelectItems(HttpContext.RequestAborted),
+            Teams = await GetTeamSelectItems(),
             Documents = documents
                 .OrderBy(d => d.TeamName, StringComparer.Ordinal)
                 .ThenBy(d => d.Name, StringComparer.Ordinal)
-                .Select(d => new LegalDocumentListItemViewModel
-                {
-                    Id = d.Id,
-                    Name = d.Name,
-                    TeamName = d.TeamName,
-                    IsRequired = d.IsRequired,
-                    IsActive = d.IsActive,
-                    GracePeriodDays = d.GracePeriodDays,
-                    CurrentVersion = d.CurrentVersion,
-                    LastSyncedAt = d.LastSyncedAt?.ToDateTimeUtc()
-                }).ToList()
+                .ToList()
         };
 
         return View("~/Views/AdminLegalDocuments/LegalDocuments.cshtml", viewModel);
@@ -52,7 +42,7 @@ internal sealed class AdminLegalDocumentsController(
         var viewModel = new LegalDocumentEditViewModel
         {
             TeamId = teamId ?? Guid.Empty,
-            Teams = await GetTeamSelectItems(HttpContext.RequestAborted)
+            Teams = await GetTeamSelectItems()
         };
 
         return View("~/Views/AdminLegalDocuments/CreateLegalDocument.cshtml", viewModel);
@@ -66,20 +56,17 @@ internal sealed class AdminLegalDocumentsController(
 
         if (!ModelState.IsValid)
         {
-            model.Teams = await GetTeamSelectItems(HttpContext.RequestAborted);
+            model.Teams = await GetTeamSelectItems();
             return View("~/Views/AdminLegalDocuments/CreateLegalDocument.cshtml", model);
         }
 
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (actor is null) return Unauthorized();
-
         var result = await adminLegalDocumentService.CreateLegalDocumentWithInitialSyncAsync(
-            ToUpsertRequest(model, folderPath), actor.Id);
+            ToUpsertRequest(model, folderPath));
         if (result is null) return NotFound();
         var document = result.Document;
 
         logger.LogInformation("Admin {AdminId} created legal document {DocumentId} ({Name})",
-            actor.Id, document.Id, document.Name);
+            GetCurrentUserId(), document.Id, document.Name);
 
         if (result.InitialSyncStatus == AdminLegalDocumentInitialSyncStatus.Synced)
         {
@@ -107,7 +94,7 @@ internal sealed class AdminLegalDocumentsController(
     [HttpGet("Documents/{id}/Edit")]
     public async Task<IActionResult> EditLegalDocument(Guid id)
     {
-        var document = await adminLegalDocumentService.GetLegalDocumentWithVersionsAsync(id, HttpContext.RequestAborted);
+        var document = await adminLegalDocumentService.GetLegalDocumentWithVersionsAsync(id);
 
         if (document is null)
         {
@@ -123,21 +110,12 @@ internal sealed class AdminLegalDocumentsController(
             IsActive = document.IsActive,
             GracePeriodDays = document.GracePeriodDays,
             GitHubFolderPath = document.GitHubFolderPath,
-            Teams = await GetTeamSelectItems(HttpContext.RequestAborted),
+            Teams = await GetTeamSelectItems(),
             CurrentVersion = document.CurrentVersion,
-            LastSyncedAt = document.LastSyncedAt != default ? document.LastSyncedAt.ToDateTimeUtc() : null,
+            LastSyncedAt = document.LastSyncedAt != default ? document.LastSyncedAt : null,
             VersionCount = document.Versions.Count,
             Versions = document.Versions
                 .OrderByDescending(v => v.EffectiveFrom)
-                .Select(v => new DocumentVersionSummaryViewModel
-                {
-                    Id = v.Id,
-                    VersionNumber = v.VersionNumber,
-                    EffectiveFrom = v.EffectiveFrom.ToDateTimeUtc(),
-                    ChangesSummary = v.ChangesSummary,
-                    RequiresReConsent = v.RequiresReConsent,
-                    Languages = v.Languages.ToList()
-                })
                 .ToList()
         };
 
@@ -157,23 +135,20 @@ internal sealed class AdminLegalDocumentsController(
 
         if (!ModelState.IsValid)
         {
-            model.Teams = await GetTeamSelectItems(HttpContext.RequestAborted);
+            model.Teams = await GetTeamSelectItems();
             return View("~/Views/AdminLegalDocuments/EditLegalDocument.cshtml", model);
         }
 
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (actor is null) return Unauthorized();
-
         var document = await adminLegalDocumentService.UpdateLegalDocumentAsync(
             id,
-            ToUpsertRequest(model, folderPath), actor.Id);
+            ToUpsertRequest(model, folderPath));
 
         if (document is null)
         {
             return NotFound();
         }
 
-        logger.LogInformation("Admin {AdminId} updated legal document {DocumentId}", actor.Id, id);
+        logger.LogInformation("Admin {AdminId} updated legal document {DocumentId}", GetCurrentUserId(), id);
 
         SetSuccess($"Legal document '{document.Name}' updated successfully.");
         return RedirectToAction(nameof(LegalDocuments));
@@ -183,16 +158,13 @@ internal sealed class AdminLegalDocumentsController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> ArchiveLegalDocument(Guid id)
     {
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (actor is null) return Unauthorized();
-
-        var document = await adminLegalDocumentService.ArchiveLegalDocumentAsync(id, actor.Id);
+        var document = await adminLegalDocumentService.ArchiveLegalDocumentAsync(id);
         if (document is null)
         {
             return NotFound();
         }
 
-        logger.LogInformation("Admin {AdminId} archived legal document {DocumentId}", actor.Id, id);
+        logger.LogInformation("Admin {AdminId} archived legal document {DocumentId}", GetCurrentUserId(), id);
 
         SetSuccess($"Legal document '{document.Name}' archived.");
         return RedirectToAction(nameof(LegalDocuments));
@@ -202,17 +174,14 @@ internal sealed class AdminLegalDocumentsController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> SyncLegalDocument(Guid id)
     {
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (actor is null) return Unauthorized();
-
         try
         {
-            var result = await adminLegalDocumentService.SyncLegalDocumentAsync(id, actor.Id);
-            logger.LogInformation("Admin {AdminId} triggered sync for legal document {DocumentId}", actor.Id, id);
+            var result = await adminLegalDocumentService.SyncLegalDocumentAsync(id);
+            logger.LogInformation("Admin {AdminId} triggered sync for legal document {DocumentId}", GetCurrentUserId(), id);
 
             SetSuccess(result ?? "Document is already up to date.");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not AccessDeniedException)
         {
             logger.LogError(ex, "Error syncing legal document {DocumentId}", id);
             SetError($"Sync failed: {ex.Message}");
@@ -225,10 +194,7 @@ internal sealed class AdminLegalDocumentsController(
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> UpdateVersionSummary(Guid id, Guid versionId, [FromForm] string? changesSummary)
     {
-        var actor = await GetCurrentUserInfoAsync(HttpContext.RequestAborted);
-        if (actor is null) return Unauthorized();
-
-        var updated = await adminLegalDocumentService.UpdateVersionSummaryAsync(id, versionId, changesSummary, actor.Id);
+        var updated = await adminLegalDocumentService.UpdateVersionSummaryAsync(id, versionId, changesSummary);
         if (updated == VersionSummaryUpdateResult.NotFound)
         {
             return NotFound();
@@ -241,12 +207,12 @@ internal sealed class AdminLegalDocumentsController(
         return RedirectToAction(nameof(EditLegalDocument), new { id });
     }
 
-    private async Task<List<TeamSelectItem>> GetTeamSelectItems(CancellationToken cancellationToken = default)
+    private async Task<List<TeamInfo>> GetTeamSelectItems()
     {
-        var teams = (await teamService.GetTeamsAsync(cancellationToken)).Values
+        var teams = (await teamService.GetTeamsAsync()).Values
             .Where(t => t.IsActive)
             .OrderBy(t => t.Name, StringComparer.Ordinal);
-        return teams.Select(t => new TeamSelectItem { Id = t.Id, Name = t.Name }).ToList();
+        return teams.ToList();
     }
 
     private string? NormalizeGitHubFolderPath(string? input)

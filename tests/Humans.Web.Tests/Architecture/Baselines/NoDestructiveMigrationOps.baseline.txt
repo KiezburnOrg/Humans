@@ -2,7 +2,7 @@
 # One locator per line: relative/path.cs:stable-key
 # Stable keys only — line numbers and other line-volatile diagnostics
 # are deliberately omitted so unrelated edits don't churn this file in git.
-# Hand-maintained — deliberately excluded from BaselineSeeder.Seed_all_baselines, which would
+# Hand-maintained — deliberately excluded from BaselineSeeder.Baselines_SeedEnabled_SeedsAll, which would
 # overwrite the approval comment blocks below with bare locators.
 # When violations are FIXED, remove the corresponding line from this file.
 #
@@ -202,6 +202,48 @@ src/Sections/Humans.Store/Data/Migrations/20261021133426_DropStoreTreasurySyncSt
 # Step 4 deviation: ships inside peterdrier/Humans#2201 with the event-id change, which needs it.
 src/Sections/Humans.Camps/Data/Migrations/20261029213715_AddCampEventIds.cs:DropIndex(name=IX_camp_seasons_CampId_Year,table=camp_seasons)#1
 
+# shift_event_settings (Shifts) EventName, Year, TimeZoneId, GateOpeningDate, BuildStartOffset, EventEndOffset,
+# StrikeEndOffset, FirstCrewStartOffset, SetupWeekStartOffset, PreEventWeekStartOffset,
+# FinishingWeekendStartOffset, EarlyEntryCapacity, BarriosEarlyEntryAllocation, EarlyEntryClose, IsActive
+# and IX_shift_event_settings_IsActive: the calendar copies Settings' settings_event replaced
+# (peterdrier/Humans#1761). The four int sub-period offsets are dead copies of the nullable SubPeriod*Start
+# columns, which stay.
+# Evidence: pickaxe (log -p -G over each property name) over full history of the Shifts paths: the last
+# writers (including the single-active `active.IsActive = false`) went in ec0a27adf (#1756); later hits
+# are EF configuration (153216e4c's HasDefaultValue on the four offsets) and reads of the Settings DTO, not
+# the entity. Removing the properties broke only test fixtures that used the row to stand in for
+# Settings' calendar; they now fake ISettingsService directly.
+# Approval: Peter, 2026-11-04, project thread ("fix A-E", covering peterdrier/Humans#1761).
+# Down() caveat: EF re-adds EarlyEntryCapacity as jsonb NOT NULL DEFAULT '', which PostgreSQL rejects as
+# invalid JSON, so Down() fails as generated; every other column re-adds with a constant default, not
+# its old value.
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropIndex(name=IX_shift_event_settings_IsActive,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=BarriosEarlyEntryAllocation,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=BuildStartOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=EarlyEntryCapacity,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=EarlyEntryClose,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=EventEndOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=EventName,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=FinishingWeekendStartOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=FirstCrewStartOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=GateOpeningDate,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=IsActive,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=PreEventWeekStartOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=SetupWeekStartOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=StrikeEndOffset,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=TimeZoneId,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261127153919_DropShiftsEventSettingsCalendarColumns.cs:DropColumn(name=Year,table=shift_event_settings)#1
+
+# camp_settings (Camps) PublicYear and EeStartDate: replaced by the active Settings event's Year and
+# settings_event's EarlyEntryStartOffset (peterdrier/Humans#1761). PublicYear's HasData seed value goes too.
+# Evidence: pickaxe (log -p -G 'PublicYear|EeStartDate') over full history of the Camps paths: the
+# last writers, SetPublicYearAsync and SetEeStartDateAsync, and the last entity read went in ec0a27adf
+# (#1756). Every later PublicYear read is CampSettingsInfo.PublicYear, the active event year. The
+# integration tests that read the column now read ICampService.GetSettingsAsync.
+# Approval: Peter, 2026-11-04, project thread ("fix A-E", covering peterdrier/Humans#1761).
+# Down() caveat: PublicYear re-adds as NOT NULL DEFAULT 0 (the seed row gets 2026 back).
+src/Sections/Humans.Camps/Data/Migrations/20261122013949_DropCampSettingsDeadColumns.cs:DropColumn(name=EeStartDate,table=camp_settings)#1
+src/Sections/Humans.Camps/Data/Migrations/20261122013949_DropCampSettingsDeadColumns.cs:DropColumn(name=PublicYear,table=camp_settings)#1
 # city_planning_settings.PlacementOpensAt / PlacementClosesAt — admin-entered, display-only barrio
 # placement dates (CITYPLANNING-8 in peterdrier/Humans#2156). They never gated placement.
 # Evidence: pickaxe (log -S 'PlacementOpensAt =' / 'PlacementClosesAt =') over full history. Written
@@ -372,7 +414,7 @@ src/Sections/Humans.Camps/Data/Migrations/20261107081446_DropCampSettingsOpenSea
 # Approval: Peter, 2026-11-12, in the project thread: "approve the 76 key re-creations in #2391".
 # Keys (name on table):
 #   PK_audit_log on audit_log
-src/Sections/Humans.AuditLog/Data/Migrations/20261112195835_RenameTablesToSectionPrefix.cs:DropPrimaryKey(name=PK_audit_log,table=audit_log)#1
+src/Sections/Humans.Audit/Data/Migrations/20261112195835_RenameTablesToSectionPrefix.cs:DropPrimaryKey(name=PK_audit_log,table=audit_log)#1
 
 # Budget: table renames to the section prefix (peterdrier/Humans#2391). EF re-creates each
 # primary and foreign key under the renamed table's name: DropPrimaryKey/DropForeignKey then
@@ -815,3 +857,131 @@ src/Sections/Humans.Shifts/Data/Migrations/20261126232724_DropVolunteerProfileDi
 src/Sections/Humans.Shifts/Data/Migrations/20261126232724_DropVolunteerProfileDietaryMedicalColumns.cs:DropColumn(name=IntoleranceOtherText,table=shift_volunteer_event_profiles)#1
 src/Sections/Humans.Shifts/Data/Migrations/20261126232724_DropVolunteerProfileDietaryMedicalColumns.cs:DropColumn(name=Intolerances,table=shift_volunteer_event_profiles)#1
 src/Sections/Humans.Shifts/Data/Migrations/20261126232724_DropVolunteerProfileDietaryMedicalColumns.cs:DropColumn(name=MedicalConditions,table=shift_volunteer_event_profiles)#1
+
+# Gate simplify: drops gate_staff_pins (per-staffer gate PINs) and gate_settings.MinorAgeThresholdYears.
+# Evidence: the staff PIN table served only the per-person claim flow, unreachable since the shared
+# gate account shipped (health runs 2026-08-31 and 2026-10-27); MinorAgeThresholdYears was stored and
+# edited but read by nothing (health run 2026-10-27). This PR deletes the last readers and writers of
+# both: claim screen, Staff PINs page, PIN service methods, the settings field.
+# Approval: Peter, 2026-11-27, in the Gate simplify thread: "You can get rid of leaderboard, staff,
+# login, minor age, and sending the check-ins back to Tickettailor, though. Those are all things that
+# should go."
+src/Sections/Humans.Gate/Data/Migrations/20261127002352_GateSimplify.cs:DropTable(name=gate_staff_pins)#1
+src/Sections/Humans.Gate/Data/Migrations/20261127002352_GateSimplify.cs:DropColumn(name=MinorAgeThresholdYears,table=gate_settings)#1
+
+# Tickets: ticket_sales_events.ChildPriceMinor and ChildMaxAge (the single child price and age limit
+# of a sales event, both nullable). Replaced by per-event child ticket types (ChildTypes) in
+# peterdrier/Humans#2549, which has merged and carries every child price.
+# Evidence: pickaxe git log -S 'ChildPriceMinor =' over origin/main shows only the 2027 checkout
+# work (cbc8d82c4 through #2549). Since #2549 they are unread shadow properties nothing writes.
+# There is no ticketing data in production yet; QA holds test rows only.
+# Approval: Peter, 2026-11-22, in the project chat, asked whether to drop "the two old child price
+# columns on sales events": "oh.. how much they cost.. yea.." (TICKETS-13).
+src/Sections/Humans.Tickets/Data/Migrations/20261122020028_DropRetiredChildPriceColumns.cs:DropColumn(name=ChildMaxAge,table=ticket_sales_events)#1
+src/Sections/Humans.Tickets/Data/Migrations/20261122020028_DropRetiredChildPriceColumns.cs:DropColumn(name=ChildPriceMinor,table=ticket_sales_events)#1
+
+# governance_applications.ReviewNotes (varchar 4000, nullable) — the old copy of a tier decision's
+# note; DecisionNote holds the same text.
+# Evidence: pickaxe over full history (git log -S 'ReviewNotes ='): Approve/Reject wrote it until
+# peterdrier/Humans#2640 (2026-11-27); DecisionNote got the same text from c7265328a (2026-02-21).
+# Rows decided 2026-02-04..02-21 may hold text only here. No readers since #2640.
+# Approval: Peter, 2026-11-28, issue drain project thread: "yes drop the reviewNotes column"
+# (peterdrier/Humans#2417); then, told Feb 4-21 notes may exist only here and no production count
+# was run, chose "Drop anyway, losing is fine" on a decision card.
+src/Sections/Humans.Governance/Data/Migrations/20261128190711_DropApplicationReviewNotes.cs:DropColumn(name=ReviewNotes,table=governance_applications)#1
+
+# Audit: audit_log_entries.ResourceId, Success, ErrorMessage, Role, SyncSource and UserEmail (all
+# nullable; the old Google-sync wing of the audit log) and the index IX_audit_log_entries_ResourceId.
+# Replaced by Google's google_sync_log_entries in nobodies-collective/Humans#1083 (#1431, 2026-08-21),
+# which has carried all sync traffic since; the one-time /Google/Admin/SyncHistoryMigration screen
+# (#1440) copied the old rows across. Old audit rows stay; only these columns go.
+# Evidence: pickaxe over full history (git log -S 'LogGoogleSyncAsync', -S 'SyncSource = ') shows the
+# last writes removed by #1431 (2026-08-21). The only reader since was ILegacyGoogleSyncAuditReader
+# feeding the copy screen; this PR deletes both.
+# Approval: Peter, 2026-11-29, in the data-migrations thread: "I think we can actually get rid of the
+# 6 old audit columns for Google Sync already", then, after running the copy on production, "ok they
+# were copied".
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropColumn(name=ErrorMessage,table=audit_log_entries)#1
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropColumn(name=ResourceId,table=audit_log_entries)#1
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropColumn(name=Role,table=audit_log_entries)#1
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropColumn(name=Success,table=audit_log_entries)#1
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropColumn(name=SyncSource,table=audit_log_entries)#1
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropColumn(name=UserEmail,table=audit_log_entries)#1
+src/Sections/Humans.Audit/Data/Migrations/20261129140658_DropLegacyGoogleSyncColumns.cs:DropIndex(name=IX_audit_log_entries_ResourceId,table=audit_log_entries)#1
+
+# Governance: governance_application_state_history (Id, ApplicationId, Status, ChangedAt,
+# ChangedByUserId, Notes varchar 4000) — one row per tier-application state change. The history
+# line now renders from the application row itself (submitted, then resolved).
+# Evidence: pickaxe over full history (git log -S 'StateHistory.Add'): the only writer,
+# Application.cs's state-machine hook, was removed by peterdrier/Humans#2668 (2026-11-28). Since
+# then the GDPR export and erasure were its only readers; this PR deletes both. Old rows are lost.
+# Approval: Peter, 2026-12-02, catch-up project thread: "Yes, you can delete this alt table from
+# membership application history. And yes, we keep the deletes, get my approval verbally each time."
+src/Sections/Humans.Governance/Data/Migrations/20261202183658_DropApplicationStateHistory.cs:DropTable(name=governance_application_state_history)#1
+
+# City Planning: the unique index IX_city_settings_Year on city_settings (Year), which enforced one
+# settings row per year. Settings are now keyed by event, so a year can hold several events, each
+# with its own row; the unique key moves to IX_city_settings_EventSettingsId.
+# Evidence: an index holds no data of its own, and nothing is lost. The same migration recreates
+# IX_city_settings_Year on the same column as a plain (non-unique) index, so the legacy year
+# fallback keeps it; only the uniqueness moves to EventSettingsId. No code relies on the database
+# rejecting a second row per year: the repository finds and creates rows by event id.
+# Down() drops the new index and recreates IX_city_settings_Year as unique, so the rollback runs
+# while no year has two rows.
+# Approval: Peter, 2026-10-31 00:18Z, decision card in the event-settings project thread: swap
+# one-per-year uniqueness to one-per-event for CityPlanning settings, Tickets participation and
+# Containers. Re-confirm on the PR before merge (every migration needs his OK).
+# Step 4 deviation: ships with the event-id change that needs it, as the Camps swap did.
+src/Sections/Humans.CityPlanning/Data/Migrations/20261205141916_CityPlanningSettingsEventId.cs:DropIndex(name=IX_city_settings_Year,table=city_settings)#1
+
+# Tickets: the unique index IX_ticket_event_participations_UserId_Year on ticket_event_participations
+# (UserId, Year), which enforced one participation record per member per year. Participation is now
+# keyed by event, so a year can hold several events, each with its own record; the unique key moves
+# to IX_ticket_event_participations_UserId_EventSettingsId.
+# Evidence: an index holds no data of its own, and nothing is lost. The same migration recreates
+# IX_ticket_event_participations_UserId_Year on the same columns as a plain (non-unique) index, so
+# the legacy year fallback keeps it; only the uniqueness moves to EventSettingsId. The repository
+# finds and creates records by event id. Down() drops the new index and recreates the old one as
+# unique, so the rollback runs while no member has two records in one year.
+# Approval: Peter, 2026-10-31 00:18Z, decision card in the event-settings project thread: swap
+# one-per-year uniqueness to one-per-event for CityPlanning settings, Tickets participation and
+# Containers. Re-confirm on the PR before merge (every migration needs his OK).
+# Step 4 deviation: ships with the event-id change that needs it, as the Camps swap did.
+src/Sections/Humans.Tickets/Data/Migrations/20261205212818_TicketParticipationEventId.cs:DropIndex(name=IX_ticket_event_participations_UserId_Year,table=ticket_event_participations)#1
+
+# Users: the ProfilePictureUrl column on users, the old stored Google profile picture link.
+# Evidence: nothing reads it since peterdrier/Humans#2924 (2026-12-06), which stopped showing it;
+# pictures come only from uploads (UserInfo.ProfilePictureUrl builds the /Profile/Picture route).
+# Erasure and account merge only blanked it. The link points at Google, so no member data held
+# only here is lost. Down() re-adds the column empty.
+# Approval: Peter, 2026-12-06, decision card in the "Questions for Peter 2026-12-06" project
+# thread: drop User.ProfilePictureUrl (peterdrier/Humans#2802).
+src/Sections/Humans.Users/Data/Migrations/20261206153347_DropUserProfilePictureUrl.cs:DropColumn(name=ProfilePictureUrl,table=users)#1
+
+# Agent: the Model column on agent_settings, the Agent's own model choice (seed "claude-sonnet-4-6").
+# Evidence: nothing reads or writes it since the 2026-12-06 debt sweep (peterdrier/Humans#2931),
+# which moved Agent turns to the LLMs default model (set on /LLMs) and removed the settings form's
+# model picker. The repo history starts at a squashed root (b1a815b91), so the pickaxe reaches back
+# only that far; every hit after it is #2901 and #2931, both readers since removed. The value is a
+# model id with no member data. Down() re-adds the column with the old seed value.
+# Approval: Peter, 2026-12-08, "Yes, drop all three" on the Questions for Peter 2026-12-08 project thread card (peterdrier/Humans#2957).
+src/Sections/Humans.Agent/Data/Migrations/20261208031915_DropAgentSettingsModel.cs:DropColumn(name=Model,table=agent_settings)#1
+
+# Shifts: the GlobalVolunteerCap and ReminderLeadTimeHours columns on shift_event_settings.
+# Evidence: the Shifts dead-weight removal (peterdrier/Humans#2387) took both off the event settings
+# form, DTO and save path; since then no code reads or writes either (pickaxe for
+# 'GlobalVolunteerCap =' and 'ReminderLeadTimeHours =' finds only the squashed root b1a815b91).
+# Reminders stay off by decision (nobodies-collective/Humans#852), so nothing will read the lead
+# time. Down() re-adds both (lead time defaults to 0, cap empty).
+# Approval: Peter, 2026-12-08, "Yes, drop all three" on the Questions for Peter 2026-12-08 project thread card (peterdrier/Humans#2957).
+src/Sections/Humans.Shifts/Data/Migrations/20261208031918_DropEventSettingsDeadColumns.cs:DropColumn(name=GlobalVolunteerCap,table=shift_event_settings)#1
+src/Sections/Humans.Shifts/Data/Migrations/20261208031918_DropEventSettingsDeadColumns.cs:DropColumn(name=ReminderLeadTimeHours,table=shift_event_settings)#1
+
+# Store: the int Method column on store_payments, the payment method (Stripe, bank transfer, refund...)
+# as a number. Evidence: its text twin MethodName has been written beside it on every insert since
+# #1864 (6d6a72ea5, 2026-09-30; pickaxe for 'Method = ' finds no insert without it), and since
+# peterdrier/Humans#3022 every reader uses MethodName. The only reader left was the repair page
+# /Store/Admin/PaymentMethods, which copied Method into MethodName; on 2026-12-08 production showed
+# zero payments missing MethodName. Down() re-adds the column with every value 0, not the old ones.
+# Approval: Peter, 2026-12-11, per-drop yes to "drop the number Method column from store_payments" (peterdrier/Humans#1925).
+src/Sections/Humans.Store/Data/Migrations/20261211151321_DropStorePaymentMethod.cs:DropColumn(name=Method,table=store_payments)#1

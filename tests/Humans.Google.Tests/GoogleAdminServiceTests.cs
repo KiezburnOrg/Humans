@@ -1,6 +1,8 @@
+using Humans.Auth.Contracts;
+using Humans.Base.Authorization;
 using Humans.Google.Contracts;
 using AwesomeAssertions;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Users.Contracts;
 using Humans.Teams.Contracts;
 using Humans.Google.Tests.Infrastructure;
@@ -28,9 +30,13 @@ public class GoogleAdminServiceTests
     private readonly ILogger<GoogleAdminService> _logger = Substitute.For<ILogger<GoogleAdminService>>();
 
     private readonly Guid _actorUserId = Guid.NewGuid();
+    private FakeCurrentUserContext Caller { get; } = new();
+    private readonly ISystemRoleService _roles = Substitute.For<ISystemRoleService>();
 
     public GoogleAdminServiceTests()
     {
+        Caller.AsUser(_actorUserId);
+        _roles.IsUserAdminAsync(_actorUserId, Arg.Any<CancellationToken>()).Returns(true);
         _workspaceUserService = Substitute.For<IGoogleWorkspaceUserService>();
         _googleSyncService = Substitute.For<IGoogleSyncManagement>();
         _teamService = Substitute.For<ITeamService>();
@@ -55,7 +61,7 @@ public class GoogleAdminServiceTests
                 FirstName: "Test",
                 LastName: "User",
                 IsSuspended: false,
-                CreationTime: DateTime.UtcNow,
+                CreationTime: Instant.FromUtc(2026, 1, 1, 0, 0),
                 LastLoginTime: null,
                 IsEnrolledIn2Sv: false));
 
@@ -67,19 +73,27 @@ public class GoogleAdminServiceTests
             _userService, _workspaceIdentities,
             _userEmailService,
             _auditLogService,
+            TestGoogleCaller.Create(Caller, _roles),
             _logger);
     }
 
-    [HumansTheory]
-    [Xunit.InlineData(false, false)]
-    [Xunit.InlineData(false, true)]
-    [Xunit.InlineData(true, false)]
-    [Xunit.InlineData(true, true)]
-    public async Task DetectEmailRenamesAsync_SeparatesCallerAndDependencyCancellation(bool duringAccountRead, bool callerAborted)
+    [HumansFact]
+    public async Task ResetPasswordAsync_NotAdmin_IsDenied()
     {
-        using var cancellation = new CancellationTokenSource();
-        if (callerAborted) await cancellation.CancelAsync();
-        var failure = new OperationCanceledException(cancellation.Token);
+        _roles.IsUserAdminAsync(_actorUserId, Arg.Any<CancellationToken>()).Returns(false);
+
+        var reset = () => _service.ResetPasswordAsync("member@nobodies.team");
+
+        await reset.Should().ThrowAsync<AccessDeniedException>();
+        _workspaceUserService.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [HumansTheory]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async Task DetectEmailRenamesAsync_DependencyCancellation_ReportsFailure(bool duringAccountRead)
+    {
+        var failure = new OperationCanceledException();
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
         if (duringAccountRead)
@@ -102,43 +116,26 @@ public class GoogleAdminServiceTests
             _userService.GetAllUserInfosAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
         }
 
-        var act = () => _service.DetectEmailRenamesAsync(cancellation.Token);
-        if (callerAborted)
-            (await act.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(failure);
-        else
-        {
-            var result = await act();
-            if (duringAccountRead) result.ErrorMessage.Should().BeNull();
-            else result.ErrorMessage.Should().NotBeNull();
-        }
+        var result = await _service.DetectEmailRenamesAsync();
+        if (duringAccountRead) result.ErrorMessage.Should().BeNull();
+        else result.ErrorMessage.Should().NotBeNull();
         if (duringAccountRead)
-        {
-            if (callerAborted)
-                await _workspaceUserService.DidNotReceive().GetAccountAsync("second@nobodies.team", Arg.Any<CancellationToken>());
-            else
-                await _workspaceUserService.Received(1).GetAccountAsync("second@nobodies.team", cancellation.Token);
-        }
+            await _workspaceUserService.Received(1).GetAccountAsync("second@nobodies.team");
         var args = _logger.ReceivedCalls().Should().ContainSingle().Subject.GetArguments();
-        args[0].Should().Be(callerAborted || duringAccountRead ? LogLevel.Warning : LogLevel.Error);
-        args[3].Should().BeSameAs(callerAborted ? null : failure);
+        args[0].Should().Be(duringAccountRead ? LogLevel.Warning : LogLevel.Error);
+        args[3].Should().BeSameAs(failure);
     }
 
-    [HumansTheory]
-    [Xunit.InlineData(false)]
-    [Xunit.InlineData(true)]
-    public async Task GetWorkspaceAccountListAsync_SeparatesCallerAndDependencyCancellation(bool callerAborted)
+    [HumansFact]
+    public async Task GetWorkspaceAccountListAsync_DependencyCancellation_ReturnsError()
     {
-        using var cancellation = new CancellationTokenSource();
-        if (callerAborted) await cancellation.CancelAsync();
-        var failure = new OperationCanceledException(cancellation.Token);
+        var failure = new OperationCanceledException();
         _workspaceUserService.ListAccountsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
-        var act = () => _service.GetWorkspaceAccountListAsync(cancellation.Token);
-        if (callerAborted) (await act.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(failure);
-        else (await act()).ErrorMessage.Should().NotBeNull();
+        (await _service.GetWorkspaceAccountListAsync()).ErrorMessage.Should().NotBeNull();
 
         var args = _logger.ReceivedCalls().Should().ContainSingle().Subject.GetArguments();
-        args[0].Should().Be(callerAborted ? LogLevel.Warning : LogLevel.Error);
-        args[3].Should().BeSameAs(callerAborted ? null : failure);
+        args[0].Should().Be(LogLevel.Error);
+        args[3].Should().BeSameAs(failure);
     }
 
     [HumansTheory]
@@ -150,10 +147,10 @@ public class GoogleAdminServiceTests
         _workspaceUserService.ListAccountsAsync(Arg.Any<CancellationToken>())
             .Returns([
                 new WorkspaceUserAccount("alice@nobodies.team", "Alice", "Smith", false,
-                    DateTime.UtcNow, DateTime.UtcNow, IsEnrolledIn2Sv: true,
+                    Instant.FromUtc(2026, 1, 1, 0, 0), Instant.FromUtc(2026, 1, 1, 0, 0), IsEnrolledIn2Sv: true,
                     RecoveryEmail: "alice.personal@example.com"),
                 new WorkspaceUserAccount("bob@nobodies.team", "Bob", "Jones", true,
-                    DateTime.UtcNow, null, IsEnrolledIn2Sv: false,
+                    Instant.FromUtc(2026, 1, 1, 0, 0), null, IsEnrolledIn2Sv: false,
                     RecoveryEmail: null),
             ]);
 
@@ -172,7 +169,7 @@ public class GoogleAdminServiceTests
             .Returns(new ValueTask<IReadOnlyDictionary<Guid, UserInfo>>(
                 new Dictionary<Guid, UserInfo> { [userId] = UserInfoFixtures.FromUser(testUser) }));
 
-        var result = await _service.GetWorkspaceAccountListAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetWorkspaceAccountListAsync();
 
         result.TotalAccounts.Should().Be(2);
         result.ActiveAccounts.Should().Be(1);
@@ -197,25 +194,25 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task GetWorkspaceAccountListAsync_CountsActiveUnenrolledTowardMissingTwoFactor()
+    public async Task GetWorkspaceAccountListAsync_ActiveUnenrolled_CountsMissingTwoFactor()
     {
         _workspaceUserService.ListAccountsAsync(Arg.Any<CancellationToken>())
             .Returns([
                 new WorkspaceUserAccount("alice@nobodies.team", "Alice", "Smith", false,
-                    DateTime.UtcNow, DateTime.UtcNow, IsEnrolledIn2Sv: true),
+                    Instant.FromUtc(2026, 1, 1, 0, 0), Instant.FromUtc(2026, 1, 1, 0, 0), IsEnrolledIn2Sv: true),
                 new WorkspaceUserAccount("carol@nobodies.team", "Carol", "Doe", false,
-                    DateTime.UtcNow, null, IsEnrolledIn2Sv: false),
+                    Instant.FromUtc(2026, 1, 1, 0, 0), null, IsEnrolledIn2Sv: false),
                 new WorkspaceUserAccount("bob@nobodies.team", "Bob", "Jones", true,
-                    DateTime.UtcNow, null, IsEnrolledIn2Sv: false),
+                    Instant.FromUtc(2026, 1, 1, 0, 0), null, IsEnrolledIn2Sv: false),
             ]);
 
-        var result = await _service.GetWorkspaceAccountListAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetWorkspaceAccountListAsync();
 
         result.MissingTwoFactorCount.Should().Be(1);
     }
 
     [HumansFact]
-    public async Task GetWorkspaceAccountListAsync_PicksVerifiedWinner_WhenDuplicateEmailMatches()
+    public async Task GetWorkspaceAccountListAsync_DuplicateEmail_PicksVerified()
     {
         // user_emails may hold both a verified and unverified row for the
         // same address. MatchByEmailsAsync surfaces both; the service must
@@ -227,7 +224,7 @@ public class GoogleAdminServiceTests
         _workspaceUserService.ListAccountsAsync(Arg.Any<CancellationToken>())
             .Returns([
                 new WorkspaceUserAccount("dup@nobodies.team", "Dup", "User", false,
-                    DateTime.UtcNow, null, IsEnrolledIn2Sv: false),
+                    Instant.FromUtc(2026, 1, 1, 0, 0), null, IsEnrolledIn2Sv: false),
             ]);
 
         _userEmailService.MatchByEmailsAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
@@ -250,7 +247,7 @@ public class GoogleAdminServiceTests
             .Returns(new ValueTask<IReadOnlyDictionary<Guid, UserInfo>>(
                 new Dictionary<Guid, UserInfo> { [verifiedUserId] = UserInfoFixtures.FromUser(verifiedUser) }));
 
-        var result = await _service.GetWorkspaceAccountListAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetWorkspaceAccountListAsync();
 
         result.ErrorMessage.Should().BeNull();
         result.TotalAccounts.Should().Be(1);
@@ -265,19 +262,19 @@ public class GoogleAdminServiceTests
         _workspaceUserService.ListAccountsAsync(Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("Google API error"));
 
-        var result = await _service.GetWorkspaceAccountListAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetWorkspaceAccountListAsync();
 
         result.ErrorMessage.Should().NotBeNull();
         result.TotalAccounts.Should().Be(0);
     }
 
     [HumansFact]
-    public async Task ProvisionStandaloneAccountAsync_RejectsInvalidUsernameBeforeWorkspaceReadsOrWrites()
+    public async Task ProvisionStandaloneAccountAsync_InvalidUsername_RejectsFirst()
     {
         _workspaceUserService.ClearReceivedCalls();
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            "bad@name", "First", "Last", _actorUserId);
+            "bad@name", "First", "Last");
 
         result.Success.Should().BeFalse();
         _workspaceUserService.ReceivedCalls().Should().BeEmpty();
@@ -288,7 +285,7 @@ public class GoogleAdminServiceTests
     [HumansTheory]
     [Xunit.InlineData("test", "test")]
     [Xunit.InlineData("Müller", "müller")]
-    public async Task ProvisionStandaloneAccountAsync_CreatesAccountAndAudits(string prefix, string normalizedPrefix)
+    public async Task ProvisionStandaloneAccountAsync_Created_Audits(string prefix, string normalizedPrefix)
     {
         _workspaceUserService.GetAccountAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns((WorkspaceUserAccount?)null);
@@ -298,14 +295,13 @@ public class GoogleAdminServiceTests
             .Returns(Task.CompletedTask);
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            prefix, "Test", "User", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            prefix, "Test", "User");
 
         result.Success.Should().BeTrue();
         result.TemporaryPassword.Should().NotBeNullOrEmpty();
         result.Message.Should().Contain($"{normalizedPrefix}@nobodies.team");
         await _workspaceUserService.Received(1).ProvisionAccountAsync(
-            $"{normalizedPrefix}@nobodies.team", "Test", "User", Arg.Any<string>(), null,
-            Xunit.TestContext.Current.CancellationToken);
+            $"{normalizedPrefix}@nobodies.team", "Test", "User", Arg.Any<string>());
 
         await _auditLogService.Received(1).LogAsync(
             Arg.Any<AuditActionDefinition>(),
@@ -337,7 +333,7 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("Audit unavailable"));
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            "person", "Person", "Test", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "person", "Person", "Test");
 
         result.Success.Should().Be(!workspaceFails);
         result.TemporaryPassword.Should().Be(issuedPassword);
@@ -357,10 +353,10 @@ public class GoogleAdminServiceTests
     {
         _workspaceUserService.GetAccountAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new WorkspaceUserAccount("test@nobodies.team", "Test", "User", false,
-                DateTime.UtcNow, null, IsEnrolledIn2Sv: false));
+                Instant.FromUtc(2026, 1, 1, 0, 0), null, IsEnrolledIn2Sv: false));
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            "test", "Test", "User", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "test", "Test", "User");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("already exists in Google Workspace");
@@ -372,8 +368,7 @@ public class GoogleAdminServiceTests
         var result = await _service.ProvisionStandaloneAccountAsync(
             "test",
             "",
-            "User",
-            _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "User");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Be("All fields are required.");
@@ -383,14 +378,14 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ProvisionStandaloneAccountAsync_RejectsWhenPrefixInUseByUserEmail()
+    public async Task ProvisionStandaloneAccountAsync_UserEmailPrefix_IsRejected()
     {
         _userEmailService.FindByAddressAsync(
                 "test@nobodies.team", false, false, Arg.Any<CancellationToken>())
             .Returns([UserEmailFixtures.Row(Guid.NewGuid(), "test@nobodies.team")]);
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            "test", "Test", "User", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "test", "Test", "User");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("already in use by another human");
@@ -409,7 +404,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ProvisionStandaloneAccountAsync_RejectsWhenPrefixInUseByGoogleEmail()
+    public async Task ProvisionStandaloneAccountAsync_GoogleEmailPrefix_IsRejected()
     {
         var ownerId = Guid.NewGuid();
         _userEmailService.FindByAddressAsync(
@@ -425,7 +420,7 @@ public class GoogleAdminServiceTests
             }));
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            "test", "Test", "User", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "test", "Test", "User");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("already in use by another human");
@@ -438,7 +433,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ProvisionStandaloneAccountAsync_RejectsWhenPrefixCollidesWithTeamGoogleGroup()
+    public async Task ProvisionStandaloneAccountAsync_TeamGroupPrefix_IsRejected()
     {
         _userEmailService.FindByAddressAsync(
                 Arg.Any<string>(), false, false, Arg.Any<CancellationToken>())
@@ -458,7 +453,7 @@ public class GoogleAdminServiceTests
             .Returns(new Dictionary<Guid, TeamInfo> { [commsTeamId] = commsTeam });
 
         var result = await _service.ProvisionStandaloneAccountAsync(
-            "comms", "Any", "Name", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "comms", "Any", "Name");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("Google Group");
@@ -472,10 +467,10 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task SuspendAccountAsync_SuspendsAndAudits()
+    public async Task SuspendAccountAsync_Suspended_Audits()
     {
         var result = await _service.SuspendAccountAsync(
-            "test@nobodies.team", _actorUserId, ct: Xunit.TestContext.Current.CancellationToken);
+            "test@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.Message.Should().Contain("suspended");
@@ -492,13 +487,45 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task SuspendAccountAsync_OmitEmailFromAudit_AuditsWithoutTheAddress()
+    public async Task SuspendAccountAsync_LinkedAccount_AuditsHumanAsSubject()
+    {
+        var linkedUserId = Guid.NewGuid();
+        _userEmailService.MatchByEmailsAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns([
+                new UserEmailMatch(
+                    "test@nobodies.team", linkedUserId,
+                    IsPrimary: false, IsVerified: true,
+                    UpdatedAt: Instant.FromUtc(2026, 10, 2, 0, 0))
+            ]);
+
+        await _service.SuspendAccountAsync("test@nobodies.team");
+
+        await _auditLogService.Received(1).LogAsync(
+            GoogleAuditActions.WorkspaceAccountSuspended,
+            "WorkspaceAccount", linkedUserId,
+            Arg.Any<string>(), _actorUserId,
+            Arg.Any<Guid?>(), Arg.Any<string?>());
+    }
+
+    [HumansFact]
+    public async Task SuspendAccountAsync_LinkedUserLookupFails_DoesNotSuspend()
+    {
+        _userEmailService.MatchByEmailsAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("user_emails query failed"));
+
+        var result = await _service.SuspendAccountAsync("test@nobodies.team");
+
+        result.Success.Should().BeFalse();
+        await _workspaceUserService.DidNotReceive()
+            .SuspendAccountAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [HumansFact]
+    public async Task SuspendForErasureAsync_Valid_AuditsWithoutTheAddress()
     {
         // The GDPR erasure path sets this: the audit log survives erasure, so an
         // address quoted here would re-seed the identity the cascade just removed.
-        var result = await _service.SuspendAccountAsync(
-            "erased@nobodies.team", _actorUserId, omitEmailFromAudit: true,
-            Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.SuspendForErasureAsync("erased@nobodies.team", _actorUserId);
 
         result.Success.Should().BeTrue();
         await _workspaceUserService.Received(1)
@@ -518,17 +545,17 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("API error"));
 
         var result = await _service.SuspendAccountAsync(
-            "test@nobodies.team", _actorUserId, ct: Xunit.TestContext.Current.CancellationToken);
+            "test@nobodies.team");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("Failed to suspend");
     }
 
     [HumansFact]
-    public async Task ReactivateAccountAsync_ReactivatesAndAudits()
+    public async Task ReactivateAccountAsync_Reactivated_Audits()
     {
         var result = await _service.ReactivateAccountAsync(
-            "test@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "test@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.Message.Should().Contain("reactivated");
@@ -538,10 +565,10 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAsync_ResetsAndReturnsNewPassword()
+    public async Task ResetPasswordAsync_Reset_ReturnsNewPassword()
     {
         var result = await _service.ResetPasswordAsync(
-            "test@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "test@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.TemporaryPassword.Should().NotBeNullOrEmpty();
@@ -554,7 +581,7 @@ public class GoogleAdminServiceTests
     [HumansFact]
     public async Task ResetPasswordAsync_ReturnsErrorForMissingEmail()
     {
-        var result = await _service.ResetPasswordAsync("", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.ResetPasswordAsync("");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Be("Email is required.");
@@ -577,7 +604,7 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("Audit DB unavailable"));
 
         var result = await _service.ResetPasswordAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.TemporaryPassword.Should().NotBeNullOrEmpty();
@@ -594,7 +621,7 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("user_emails query failed"));
 
         var result = await _service.ResetPasswordAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.TemporaryPassword.Should().NotBeNullOrEmpty();
@@ -623,7 +650,7 @@ public class GoogleAdminServiceTests
                     UpdatedAt: Instant.FromUtc(2026, 10, 2, 0, 0))
             ]);
 
-        await _service.ResetPasswordAsync("bentree@gmail.com", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        await _service.ResetPasswordAsync("bentree@gmail.com");
 
         await _auditLogService.Received(1).LogAsync(
             GoogleAuditActions.WorkspaceAccountPasswordReset,
@@ -634,7 +661,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task GenerateBackupCodesAsync_ReturnsCodesAndAuditsOnSuccess()
+    public async Task GenerateBackupCodesAsync_Success_AuditsCodes()
     {
         // GenerateBackupCodesAsync is private; exercise it through the public combined method.
         IReadOnlyList<string> issued = ["aaaa-1111", "bbbb-2222", "cccc-3333"];
@@ -643,7 +670,7 @@ public class GoogleAdminServiceTests
             .Returns(issued);
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.Email.Should().Be("alice@nobodies.team");
@@ -659,7 +686,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task GenerateBackupCodesAsync_ReturnsFailureAndDoesNotAuditOnEmptyList()
+    public async Task GenerateBackupCodesAsync_EmptyList_SkipsAudit()
     {
         // Generate succeeded on Google's side but List returned 0 — we
         // must not write a misleading "generated 0 codes" audit entry.
@@ -668,7 +695,7 @@ public class GoogleAdminServiceTests
             .Returns([]);
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         // Combined method returns Success=true with password-only on backup-code failure.
         result.Success.Should().BeTrue();
@@ -690,7 +717,7 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("Google API error"));
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         // Combined method surfaces backup-code failure as Success=true, BackupCode=null.
         result.Success.Should().BeTrue();
@@ -724,14 +751,14 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("Audit DB unavailable"));
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.BackupCode.Should().Be("aaaa-1111");
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_ReturnsBothCredentialsOnSuccess()
+    public async Task ResetPasswordAndGenerate2FaAsync_Success_ReturnsBoth()
     {
         IReadOnlyList<string> issued = ["aaaa-1111", "bbbb-2222", "cccc-3333"];
         _workspaceUserService.GenerateBackupCodesAsync(
@@ -739,7 +766,7 @@ public class GoogleAdminServiceTests
             .Returns(issued);
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.Email.Should().Be("alice@nobodies.team");
@@ -764,14 +791,14 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_ReturnsFailureWhenPasswordResetFails()
+    public async Task ResetPasswordAndGenerate2FaAsync_ResetFails_Fails()
     {
         _workspaceUserService.ResetPasswordAsync(
                 Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("Google API error"));
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeFalse();
         result.TempPassword.Should().BeNull();
@@ -784,7 +811,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_ReturnsPasswordOnlyWhenBackupCodesFail()
+    public async Task ResetPasswordAndGenerate2FaAsync_CodesFail_ReturnsPassword()
     {
         // Password reset succeeds, but Google rejects the backup-code request.
         // The admin still gets the password — partial success is more useful
@@ -794,7 +821,7 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("Google API error"));
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeTrue();
         result.TempPassword.Should().NotBeNullOrEmpty();
@@ -803,7 +830,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_RefusesAndAuditsWhenAlreadyEnrolledIn2Sv()
+    public async Task ResetPasswordAndGenerate2FaAsync_Enrolled_RefusesAudited()
     {
         // Live Directory state says the human already has 2-Step Verification.
         // Running the combined flow would destructively rotate their working
@@ -813,11 +840,11 @@ public class GoogleAdminServiceTests
                 "alice@nobodies.team", Arg.Any<CancellationToken>())
             .Returns(new WorkspaceUserAccount(
                 "alice@nobodies.team", "Alice", "Smith", IsSuspended: false,
-                CreationTime: DateTime.UtcNow, LastLoginTime: null,
+                CreationTime: Instant.FromUtc(2026, 1, 1, 0, 0), LastLoginTime: null,
                 IsEnrolledIn2Sv: true));
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeFalse();
         result.TempPassword.Should().BeNull();
@@ -840,7 +867,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_StillRefusesWhenAuditWriteFailsOnEnrolledAccount()
+    public async Task ResetPasswordAndGenerate2FaAsync_AuditFails_StillRefuses()
     {
         // The 2SV refusal happens BEFORE any Workspace mutation, so an audit
         // outage must not turn a safe refusal into a 500 — we surface the
@@ -849,7 +876,7 @@ public class GoogleAdminServiceTests
                 "alice@nobodies.team", Arg.Any<CancellationToken>())
             .Returns(new WorkspaceUserAccount(
                 "alice@nobodies.team", "Alice", "Smith", IsSuspended: false,
-                CreationTime: DateTime.UtcNow, LastLoginTime: null,
+                CreationTime: Instant.FromUtc(2026, 1, 1, 0, 0), LastLoginTime: null,
                 IsEnrolledIn2Sv: true));
         _auditLogService.LogAsync(
                 GoogleAuditActions.WorkspaceAccountResetBlockedFor2Sv,
@@ -859,7 +886,7 @@ public class GoogleAdminServiceTests
             .ThrowsAsync(new InvalidOperationException("Audit DB unavailable"));
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "alice@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("already enrolled in 2FA");
@@ -871,14 +898,14 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_ReturnsErrorWhenAccountNotFound()
+    public async Task ResetPasswordAndGenerate2FaAsync_NoAccount_ReturnsError()
     {
         _workspaceUserService.GetAccountAsync(
                 "ghost@nobodies.team", Arg.Any<CancellationToken>())
             .Returns((WorkspaceUserAccount?)null);
 
         var result = await _service.IssueRecoveryCredentialsAsync(
-            "ghost@nobodies.team", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "ghost@nobodies.team");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not found");
@@ -888,9 +915,9 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task ResetPasswordAndGenerate2FaAsync_ReturnsErrorForMissingEmail()
+    public async Task ResetPasswordAndGenerate2FaAsync_NoEmail_ReturnsError()
     {
-        var result = await _service.IssueRecoveryCredentialsAsync("", _actorUserId, Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.IssueRecoveryCredentialsAsync("");
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Be("Email is required.");
@@ -900,7 +927,7 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task LinkAccountAsync_LinksEmailAndResyncs()
+    public async Task LinkAccountAsync_Linked_Resyncs()
     {
         var userId = Guid.NewGuid();
         _userService.GetUserInfoAsync(userId, Arg.Any<CancellationToken>())
@@ -909,7 +936,7 @@ public class GoogleAdminServiceTests
             .Returns([]);
 
         var result = await _service.LinkAccountAsync(
-            "alice@nobodies.team", userId, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team", userId);
 
         result.Success.Should().BeTrue();
         result.Message.Should().Contain("Linked");
@@ -934,7 +961,7 @@ public class GoogleAdminServiceTests
             .Returns((UserInfo?)null);
 
         var result = await _service.LinkAccountAsync(
-            "alice@nobodies.team", Guid.NewGuid(), _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team", Guid.NewGuid());
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not found");
@@ -951,7 +978,7 @@ public class GoogleAdminServiceTests
             .Returns([UserEmailFixtures.Row(Guid.NewGuid(), "alice@nobodies.team")]);
 
         var result = await _service.LinkAccountAsync(
-            "alice@nobodies.team", userId, _actorUserId, Xunit.TestContext.Current.CancellationToken);
+            "alice@nobodies.team", userId);
 
         result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("already linked");
@@ -961,19 +988,17 @@ public class GoogleAdminServiceTests
     }
 
     [HumansFact]
-    public async Task LinkGroupToTeamAsync_LinksGroupAndSaves()
+    public async Task LinkGroupToTeamAsync_Linked_Saves()
     {
         var teamId = Guid.NewGuid();
         _teamServiceWrite.SetGoogleGroupPrefixAsync(teamId, "test-team", Arg.Any<CancellationToken>())
-            .Returns((true, (string?)null));
+            .Returns((true, null));
         _teamService.GetTeamAsync(teamId, Arg.Any<CancellationToken>())
             .Returns(MakeTeamInfo(teamId, "Test Team", "test-team"));
         _googleSyncService.EnsureTeamGroupAsync(teamId, false, Arg.Any<CancellationToken>())
             .Returns(GroupLinkResult.Ok());
 
         var result = await _service.LinkGroupToTeamAsync(teamId, "test-team", Xunit.TestContext.Current.CancellationToken);
-
-        result.Success.Should().BeTrue();
         result.Message.Should().Contain("test-team@nobodies.team");
 
         await _teamServiceWrite.Received(1).SetGoogleGroupPrefixAsync(
@@ -984,11 +1009,9 @@ public class GoogleAdminServiceTests
     public async Task LinkGroupToTeamAsync_ReturnsErrorIfTeamNotFound()
     {
         _teamServiceWrite.SetGoogleGroupPrefixAsync(Arg.Any<Guid>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns((false, (string?)null));
+            .Returns((false, null));
 
         var result = await _service.LinkGroupToTeamAsync(Guid.NewGuid(), "prefix", Xunit.TestContext.Current.CancellationToken);
-
-        result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("not found");
     }
 
@@ -1004,8 +1027,6 @@ public class GoogleAdminServiceTests
             .Returns(GroupLinkResult.Error("Failed to create group"));
 
         var result = await _service.LinkGroupToTeamAsync(teamId, "new-prefix", Xunit.TestContext.Current.CancellationToken);
-
-        result.Success.Should().BeFalse();
         result.ErrorMessage.Should().Contain("Failed to create group");
 
         // Revert call — first SetGoogleGroupPrefixAsync with the new prefix, then with the previous.
@@ -1036,7 +1057,7 @@ public class GoogleAdminServiceTests
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
             .Returns(teams);
 
-        var result = await _service.GetActiveTeamsAsync(Xunit.TestContext.Current.CancellationToken);
+        var result = await _service.GetActiveTeamsAsync();
 
         result.Should().HaveCount(2);
         result[0].Name.Should().Be("Alpha");

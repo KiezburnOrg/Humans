@@ -75,12 +75,20 @@ function renderSection(sectionEl, items, isPlaced) {
 function groupByCamp(items) {
     const groups = new Map();
     for (const c of items) {
-        const key = c.campId ?? '';
+        const key = c.campId ?? c.departmentId ?? '';
         if (!groups.has(key)) groups.set(key, { campName: c.campName ?? '', items: [] });
         groups.get(key).items.push(c);
     }
     return new Map([...groups.entries()].sort(([, a], [, b]) =>
         a.campName.localeCompare(b.campName)));
+}
+
+function containerLabel(c) {
+    const number = c.registrationNumber ? '<code>' + Humans.escapeHtml(c.registrationNumber) + '</code> ' : '';
+    const photo = c.photoUrl
+        ? '<img class="rounded object-fit-cover me-2" width="60" height="40" alt="" loading="lazy" src="' + Humans.escapeHtml(c.photoUrl) + '">'
+        : '';
+    return photo + number + Humans.escapeHtml(c.name);
 }
 
 function makeUnplacedCard(c) {
@@ -93,7 +101,7 @@ function makeUnplacedCard(c) {
         + (canClick ? ' list-group-item-action' : '');
     card.dataset.id = c.id;
     card.innerHTML = `
-        <div class="fw-semibold small">${Humans.escapeHtml(c.name)}</div>
+        <div class="fw-semibold small">${containerLabel(c)}</div>
         ${c.description ? `<div class="small text-truncate ${isActive ? 'opacity-75' : 'text-muted'}">${Humans.escapeHtml(c.description)}</div>` : ''}
     `;
     if (canClick) card.addEventListener('click', () => _onActivate?.(c));
@@ -106,18 +114,18 @@ function makePlacedCard(c) {
         + (c.canEdit ? ' list-group-item-action' : '');
     card.dataset.id = c.id;
     card.innerHTML = `
-        <div class="fw-semibold small">✓ ${Humans.escapeHtml(c.name)}</div>
+        <div class="fw-semibold small">✓ ${containerLabel(c)}</div>
         ${c.description ? `<div class="small text-truncate opacity-75">${Humans.escapeHtml(c.description)}</div>` : ''}
         <div class="mt-1 d-flex gap-1">
-            <button class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size:11px;"
+            <button class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size:0.6875rem;"
                 data-locate-id="${c.id}" title="${Humans.escapeHtml(CONFIG.I18N.CENTER_ON_CONTAINER)}" aria-label="${Humans.escapeHtml(CONFIG.I18N.CENTER_ON_CONTAINER)}">
                 <i class="fa-solid fa-location-dot"></i>
             </button>
-            <button class="btn btn-outline-info btn-sm py-0 px-2" style="font-size:11px;"
+            <button class="btn btn-outline-info btn-sm py-0 px-2" style="font-size:0.6875rem;"
                 data-info-id="${c.id}" title="${Humans.escapeHtml(CONFIG.I18N.PLACEMENT_NOTES)}" aria-label="${Humans.escapeHtml(CONFIG.I18N.PLACEMENT_NOTES)}">
                 <i class="fa-solid fa-circle-info"></i>
             </button>
-            ${c.canEdit ? `<button class="btn btn-outline-danger btn-sm py-0 px-2" style="font-size:11px;"
+            ${c.canEdit ? `<button class="btn btn-outline-danger btn-sm py-0 px-2" style="font-size:0.6875rem;"
                 data-clear-id="${c.id}">${CONFIG.I18N.CLEAR_PLACEMENT}</button>` : ''}
         </div>
     `;

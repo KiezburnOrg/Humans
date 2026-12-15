@@ -17,15 +17,15 @@ public sealed class GoogleSyncLogActivityLogTests
 {
     private static readonly Instant T0 = Instant.FromUtc(2026, 10, 1, 12, 0);
     private readonly DbContextOptions<GoogleIntegrationDbContext> _options =
-        new DbContextOptionsBuilder<GoogleIntegrationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        TestDbOptions.InMemory<GoogleIntegrationDbContext>();
 
     private GoogleSyncLogRepository Repo() => new(new SingleContextFactory(_options));
 
     private async Task SeedAsync(params GoogleSyncLogEntry[] entries)
     {
         await using var ctx = new GoogleIntegrationDbContext(_options);
-        await ctx.GoogleSyncLog.AddRangeAsync(entries, Xunit.TestContext.Current.CancellationToken);
-        await ctx.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await ctx.GoogleSyncLog.AddRangeAsync(entries);
+        await ctx.SaveChangesAsync();
     }
 
     private static GoogleSyncLogEntry Entry(
@@ -51,7 +51,7 @@ public sealed class GoogleSyncLogActivityLogTests
     {
         await SeedAsync(Entry(T0), Entry(T0.Plus(Duration.FromHours(2))), Entry(T0.Plus(Duration.FromHours(1))));
 
-        var rows = await Repo().GetRecentAsync(null, null, null, null, null, null, 10, Xunit.TestContext.Current.CancellationToken);
+        var rows = await Repo().GetRecentAsync(null, null, null, null, null, null, 10);
 
         rows.Select(r => r.OccurredAt).Should().BeInDescendingOrder().And.HaveCount(3);
     }
@@ -61,7 +61,7 @@ public sealed class GoogleSyncLogActivityLogTests
     {
         await SeedAsync(Enumerable.Range(0, 5).Select(i => Entry(T0.Plus(Duration.FromHours(i)))).ToArray());
 
-        var rows = await Repo().GetRecentAsync(null, null, null, null, null, null, 2, Xunit.TestContext.Current.CancellationToken);
+        var rows = await Repo().GetRecentAsync(null, null, null, null, null, null, 2);
 
         rows.Select(r => r.OccurredAt).Should().Equal(T0.Plus(Duration.FromHours(4)), T0.Plus(Duration.FromHours(3)));
     }
@@ -72,13 +72,13 @@ public sealed class GoogleSyncLogActivityLogTests
         await SeedAsync(Entry(T0.Minus(Duration.FromSeconds(1))), Entry(T0), Entry(T0.Plus(Duration.FromHours(1))));
 
         var rows = await Repo().GetRecentAsync(
-            T0, T0.Plus(Duration.FromHours(1)), null, null, null, null, 10, Xunit.TestContext.Current.CancellationToken);
+            T0, T0.Plus(Duration.FromHours(1)), null, null, null, null, 10);
 
         rows.Should().ContainSingle().Which.OccurredAt.Should().Be(T0);
     }
 
     [HumansFact]
-    public async Task GetRecentAsync_ActionSourceAndSuccessFilters_NarrowTogether()
+    public async Task GetRecentAsync_CombinedFilters_NarrowTogether()
     {
         var match = Entry(T0, GoogleSyncLogAction.AccessRevoked, GoogleSyncSource.ManualSync, success: false);
         await SeedAsync(
@@ -88,8 +88,7 @@ public sealed class GoogleSyncLogActivityLogTests
             Entry(T0, GoogleSyncLogAction.AccessRevoked, GoogleSyncSource.ManualSync, success: true));
 
         var rows = await Repo().GetRecentAsync(
-            null, null, GoogleSyncLogAction.AccessRevoked, GoogleSyncSource.ManualSync, false, null, 10,
-            Xunit.TestContext.Current.CancellationToken);
+            null, null, GoogleSyncLogAction.AccessRevoked, GoogleSyncSource.ManualSync, false, null, 10);
 
         rows.Should().ContainSingle().Which.Id.Should().Be(match.Id);
     }
@@ -99,16 +98,15 @@ public sealed class GoogleSyncLogActivityLogTests
     {
         var keep = Guid.NewGuid();
         await SeedAsync(Entry(T0, resourceId: keep), Entry(T0), Entry(T0.Plus(Duration.FromHours(1)), resourceId: keep));
-        var ct = Xunit.TestContext.Current.CancellationToken;
 
-        var rows = await Repo().GetRecentAsync(null, null, null, null, null, [keep], 10, ct);
+        var rows = await Repo().GetRecentAsync(null, null, null, null, null, [keep], 10);
 
         rows.Should().HaveCount(2).And.OnlyContain(r => r.ResourceId == keep);
-        (await Repo().GetResourceIdsAsync(ct)).Should().HaveCount(2).And.Contain(keep);
+        (await Repo().GetResourceIdsAsync()).Should().HaveCount(2).And.Contain(keep);
     }
 
     [HumansFact]
-    public async Task Viewer_GetRecentAsync_ResolvesNamesAndFiltersByResourceNameInTheRepository()
+    public async Task GetRecentAsync_NameFilter_ResolvesInRepository()
     {
         var docs = Guid.NewGuid();
         var other = Guid.NewGuid();
@@ -122,22 +120,21 @@ public sealed class GoogleSyncLogActivityLogTests
         var sut = new GoogleSyncLogService(repo, resources, Substitute.For<IUserService>(),
             Substitute.For<IServiceProvider>(),
             new FakeClock(T0), NullLogger<GoogleSyncLogService>.Instance);
-        var ct = Xunit.TestContext.Current.CancellationToken;
 
-        var all = await sut.GetRecentAsync(null, null, null, null, null, null, ct);
-        await sut.GetRecentAsync(null, null, null, null, null, " board ", ct);
-        await sut.GetRecentAsync(null, null, null, null, null, "nothing", ct);
+        var all = await sut.GetRecentAsync(null, null, null, null, null, null);
+        await sut.GetRecentAsync(null, null, null, null, null, " board ");
+        await sut.GetRecentAsync(null, null, null, null, null, "nothing");
 
         all.Select(v => v.ResourceName).Should().Equal("Board Docs", "Camp Group", null);
         all.Should().OnlyContain(v => v.UserId != null);
-        await repo.Received(1).GetRecentAsync(null, null, null, null, null, null, 500, ct);
+        await repo.Received(1).GetRecentAsync(null, null, null, null, null, null, 500);
         await repo.Received(1).GetRecentAsync(null, null, null, null, null,
-            Arg.Is<IReadOnlyCollection<Guid>>(ids => ids.SequenceEqual(new[] { docs })), 500, ct, "board");
+            Arg.Is<IReadOnlyCollection<Guid>>(ids => ids.SequenceEqual(new[] { docs })), 500, unlinkedDescriptionContains: "board");
         await repo.ReceivedWithAnyArgs(3).GetRecentAsync(default, default, default, default, default, default, default);
     }
 
     [HumansFact]
-    public async Task GetRecentAsync_UnlinkedDescriptionFilter_MatchesOnlyGuidEmptyRowsCaseInsensitively()
+    public async Task GetRecentAsync_UnlinkedFilter_MatchesEmptyGuidRows()
     {
         var linked = Guid.NewGuid();
         var unlinkedMatch = Entry(T0, resourceId: Guid.Empty,
@@ -148,28 +145,26 @@ public sealed class GoogleSyncLogActivityLogTests
         var linkedById = Entry(T0, resourceId: Guid.NewGuid());
         await SeedAsync(unlinkedMatch, unlinkedOther, linkedByDescription, linkedById);
 
-        var rows = await Repo().GetRecentAsync(null, null, null, null, null, [linkedById.ResourceId], 10,
-            Xunit.TestContext.Current.CancellationToken, "workgroups/TICKETS");
+        var rows = await Repo().GetRecentAsync(null, null, null, null, null, [linkedById.ResourceId], 10, unlinkedDescriptionContains: "workgroups/TICKETS");
 
         rows.Select(r => r.Id).Should().BeEquivalentTo([unlinkedMatch.Id, linkedById.Id]);
     }
 
     [HumansFact]
-    public async Task GetRecentAsync_LiteralDescriptionMatchIsCultureIndependent_AndPrecedesLimit()
+    public async Task GetRecentAsync_DescriptionMatch_IgnoresCulture()
     {
         using var culture = new CultureScope("tr");
         var match = Entry(T0, resourceId: Guid.Empty, description: "Synced ITEM.[+]_50%");
         var newerOther = Entry(T0 + Duration.FromHours(1), resourceId: Guid.Empty, description: "Other");
         await SeedAsync(match, newerOther);
 
-        var rows = await Repo().GetRecentAsync(null, null, null, null, null, [], 1,
-            Xunit.TestContext.Current.CancellationToken, "item.[+]_50%");
+        var rows = await Repo().GetRecentAsync(null, null, null, null, null, [], 1, unlinkedDescriptionContains: "item.[+]_50%");
 
         rows.Should().ContainSingle().Which.Id.Should().Be(match.Id);
     }
 
     [HumansFact]
-    public async Task Viewer_GetRecentAsync_NameFilterWithNoMatchingResource_StillQueriesUnlinkedDescriptions()
+    public async Task GetRecentAsync_UnmatchedName_QueriesUnlinkedRows()
     {
         var repo = Substitute.For<IGoogleSyncLogRepository>();
         repo.GetResourceIdsAsync().ReturnsForAnyArgs([Guid.NewGuid()]);
@@ -178,12 +173,11 @@ public sealed class GoogleSyncLogActivityLogTests
         var sut = new GoogleSyncLogService(repo, resources, Substitute.For<IUserService>(),
             Substitute.For<IServiceProvider>(),
             new FakeClock(T0), NullLogger<GoogleSyncLogService>.Instance);
-        var ct = Xunit.TestContext.Current.CancellationToken;
 
-        await sut.GetRecentAsync(null, null, null, null, null, " Workgroups ", ct);
+        await sut.GetRecentAsync(null, null, null, null, null, " Workgroups ");
 
         await repo.Received(1).GetRecentAsync(null, null, null, null, null,
-            Arg.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 0), 500, ct, "Workgroups");
+            Arg.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 0), 500, unlinkedDescriptionContains: "Workgroups");
     }
 
     private sealed class SingleContextFactory(DbContextOptions<GoogleIntegrationDbContext> options)
@@ -193,5 +187,19 @@ public sealed class GoogleSyncLogActivityLogTests
 
         public Task<GoogleIntegrationDbContext> CreateDbContextAsync(CancellationToken ct = default) =>
             Task.FromResult(new GoogleIntegrationDbContext(options));
+    }
+
+    [HumansFact]
+    public async Task DeleteBeforeAsync_KeepsRowsAtOrAfterCutoff()
+    {
+        var kept = Entry(T0);
+        await SeedAsync(Entry(T0.Minus(Duration.FromDays(1))), kept);
+
+        var removed = await Repo().DeleteBeforeAsync(T0);
+
+        removed.Should().Be(1);
+        await using var ctx = new GoogleIntegrationDbContext(_options);
+        (await ctx.GoogleSyncLog.Select(e => e.Id).ToListAsync())
+            .Should().Equal(kept.Id);
     }
 }

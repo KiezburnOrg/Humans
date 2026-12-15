@@ -3,10 +3,9 @@
     ViewData["Title"] = Localizer["Consent_Queue_Title"].Value;
 }
 
-@section Crumbs {
-    <span><vc:human user-id="@Model.UserId" /></span>
-}
-
+<page-header>
+    <page-header-title><vc:human user-id="@Model.UserId" layout="Text" /></page-header-title>
+</page-header>
 
 <div class="row">
     <div class="col-md-8">
@@ -15,14 +14,11 @@
             <div class="card-body">
                 <dl class="row mb-0">
                     <dt class="col-sm-4">@Localizer["Consent_Queue_LegalName"]</dt>
-                    <dd class="col-sm-8">@Model.FirstName @Model.LastName</dd>
+                    <dd class="col-sm-8">@Model.FirstName @Model.LastName <vc:user-parts slot="@Humans.Base.Interfaces.UserPartSlots.NameBadge" user-id="@Model.UserId" view-mode="@ProfileCardViewMode.Admin" /></dd>
 
                     @* Admin_* keys are SharedResource's — the section set does not carry them. *@
                     <dt class="col-sm-4">@SharedLocalizer["Admin_Joined"]</dt>
                     <dd class="col-sm-8">@Model.ProfileCreatedAt.ToDate()</dd>
-
-                    <dt class="col-sm-4">@SharedLocalizer["AdminHuman_MembershipTier"]</dt>
-                    <dd class="col-sm-8">@SharedLocalizer.EnumDisplay(Model.MembershipTier)</dd>
                 </dl>
             </div>
         </div>
@@ -55,7 +51,7 @@
                             @(allSigned ? Localizer["Consent_Queue_DocsComplete"] : Localizer["Consent_Queue_DocsPending"])
                         </span>
                     </div>
-                    <div class="progress" style="height: 8px;">
+                    <div class="progress">
                         <div class="progress-bar @(allSigned ? "bg-success" : "bg-warning")"
                              role="progressbar"
                              style="width: @(Model.RequiredConsentCount > 0 ? (int)(100.0 * Model.ConsentCount / Model.RequiredConsentCount) : 0)%"

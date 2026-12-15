@@ -1,5 +1,6 @@
 using Humans.Base.Attributes;
 using Humans.Base.Enums;
+using JetBrains.Annotations;
 
 namespace Humans.Base.Interfaces;
 
@@ -16,8 +17,10 @@ public static class UserPartSlots
     /// (Users <c>Profile/Index</c>).</summary>
     public const string ProfileSidebar = "user-profile-sidebar";
 
-    /// <summary>Beside the signed-in member's name in the member-dashboard heading (Shell <c>Home/Dashboard</c>).</summary>
-    public const string DashboardHeading = "dashboard-heading";
+    /// <summary>Beside a member's name wherever a page shows their standing in the association
+    /// (the member dashboard heading, profile popover and card, admin and review pages, rosters).
+    /// Contributors render nothing for a plain Volunteer.</summary>
+    public const string NameBadge = "name-badge";
 
     /// <summary>The admin human-detail page (Users <c>UsersAdmin/AdminDetail</c>).</summary>
     public const string AdminDetail = "user-admin-detail";
@@ -37,6 +40,7 @@ public static class UserPartSlots
 }
 
 /// <summary>The arguments an <see cref="IUserPart"/> component's Invoke/InvokeAsync accepts.</summary>
+[UsedImplicitly(ImplicitUseKindFlags.Access, ImplicitUseTargetFlags.WithMembers)]
 public sealed record UserPartArgs(Guid UserId, ProfileCardViewMode ViewMode);
 
 /// <summary>A section-owned view component rendered into a named user-part slot.</summary>

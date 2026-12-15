@@ -10,17 +10,18 @@ using Humans.Settings.ViewComponents;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
+using Humans.Settings.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Settings;
 
-public sealed class Section : ISection, ISectionAdminNav, ISectionChrome, ISectionSettings, ISectionJobs
+public sealed class Section : SectionBase, ISectionAdminNav, ISectionChrome, ISectionSettings, ISectionJobs
 {
-    public bool CanBeSwitchedOff => false;
+    public override bool CanBeSwitchedOff => false;
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         KiezBurnServices.Register(services);
         services.AddSingleton<IAuditActionContributor, SettingsAuditActions>();
@@ -44,13 +45,14 @@ public sealed class Section : ISection, ISectionAdminNav, ISectionChrome, ISecti
 
     IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
     {
-        yield return new RecurringJobDescriptor("settings-retention-period", typeof(RetentionPeriodJob), "40 3 * * *");
+        yield return new RecurringJobDescriptor("settings-retention-period", typeof(RetentionPeriodJob), "45 3 * * *",
+            "Deletes rows older than the retention period on `/Settings` (365 days by default) from five logs: temporary audit entries, camp map history, gate scans, the Google sync log and the Holded call log. Audits each count.");
     }
 
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
-        new("Settings", [
-            new("Event settings", "Settings", "Index", null, null, "fa-solid fa-calendar-days", PolicyNames.AdminOnly, Weight: 0)
+        AdminGroup([
+            AdminLink<SettingsController>("Event settings", nameof(SettingsController.Index), "fa-solid fa-calendar-days", PolicyNames.AdminOnly, weight: 0)
         ])
     ];
 

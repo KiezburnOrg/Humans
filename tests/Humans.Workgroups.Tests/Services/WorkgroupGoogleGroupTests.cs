@@ -18,7 +18,7 @@ public sealed class WorkgroupGoogleGroupTests : WorkgroupsTestHarness
     private WorkgroupGoogleGroupSource NewSource() => new(NewService());
 
     [HumansFact]
-    public async Task Source_ClaimsCurrentMembersOfActiveAndDormantGroupsOnly()
+    public async Task Source_ActiveOrDormantGroups_ClaimCurrentMembers()
     {
         var active = await SeedWorkgroupAsync(name: "Active", googleGroupPrefix: "wg-active");
         var coordinator = active.Members.Single().UserId;
@@ -29,7 +29,7 @@ public sealed class WorkgroupGoogleGroupTests : WorkgroupsTestHarness
         await SeedWorkgroupAsync(WorkgroupStatus.Applied, name: "Applied", googleGroupPrefix: "wg-applied");
         await SeedWorkgroupAsync(name: "No group");
 
-        var claims = await NewSource().GetExpectedAsync(ct: Ct);
+        var claims = await NewSource().GetExpectedAsync();
 
         claims.Keys.Should().BeEquivalentTo("wg-active@nobodies.team", "wg-dormant@nobodies.team");
         claims["wg-active@nobodies.team"].Should().Equal(coordinator);
@@ -37,15 +37,15 @@ public sealed class WorkgroupGoogleGroupTests : WorkgroupsTestHarness
     }
 
     [HumansFact]
-    public async Task SetGoogleGroup_AcceptsAPastedAddress_AuditsAndRequestsSync()
+    public async Task SetGoogleGroup_PastedAddress_IsAccepted()
     {
         var group = await SeedWorkgroupAsync();
 
-        var result = await NewService().SetGoogleGroupAsync(group.Id, SeedUser(), " WG-Finance@nobodies.team ", Ct);
+        var result = await NewService().As(Caller, SeedUser()).SetGoogleGroupAsync(group.Id, " WG-Finance@nobodies.team ");
 
         result.Refusal.Should().BeNull();
         await using var db = OpenContext();
-        (await db.Workgroups.SingleAsync(Ct)).GoogleGroupPrefix.Should().Be("wg-finance");
+        (await db.Workgroups.SingleAsync()).GoogleGroupPrefix.Should().Be("wg-finance");
         await AuditLog.Received(1).LogAsync(WorkgroupsAuditActions.WorkgroupGoogleGroupSet, Arg.Any<string>(),
             group.Id, Arg.Any<string>(), Arg.Any<Guid>(), Arg.Any<Guid?>(), Arg.Any<string?>());
         await GoogleGroupSync.Received(1).RequestSyncAsync("wg-finance@nobodies.team", Arg.Any<CancellationToken>(),
@@ -56,16 +56,16 @@ public sealed class WorkgroupGoogleGroupTests : WorkgroupsTestHarness
     [InlineData("wg@gmail.com")]
     [InlineData("not valid")]
     [InlineData("taken")]
-    public async Task SetGoogleGroup_RefusesForeignDomainsBadNamesAndAGroupAlreadyInUse(string prefix)
+    public async Task SetGoogleGroup_InvalidOrTakenAddress_IsRefused(string prefix)
     {
         await SeedWorkgroupAsync(name: "Other", googleGroupPrefix: "taken");
         var group = await SeedWorkgroupAsync();
 
-        var result = await NewService().SetGoogleGroupAsync(group.Id, SeedUser(), prefix, Ct);
+        var result = await NewService().As(Caller, SeedUser()).SetGoogleGroupAsync(group.Id, prefix);
 
         result.Refusal.Should().NotBeNull();
         await using var db = OpenContext();
-        (await db.Workgroups.SingleAsync(w => w.Id == group.Id, Ct)).GoogleGroupPrefix.Should().BeNull();
+        (await db.Workgroups.SingleAsync(w => w.Id == group.Id)).GoogleGroupPrefix.Should().BeNull();
         GoogleGroupSync.ReceivedCalls().Should().BeEmpty();
     }
 
@@ -75,7 +75,7 @@ public sealed class WorkgroupGoogleGroupTests : WorkgroupsTestHarness
         var group = await SeedWorkgroupAsync(googleGroupPrefix: "wg-finance");
         var coordinator = group.Members.Single().UserId;
 
-        await NewService().AddMemberAsync(group.Id, coordinator, SeedUser("New member"), ct: Ct);
+        await NewService().As(Caller, coordinator).AddMemberAsync(group.Id, SeedUser("New member"));
 
         await GoogleGroupSync.Received(1).RequestSyncAsync("wg-finance@nobodies.team", Arg.Any<CancellationToken>(),
             Arg.Any<GoogleSyncSource>());

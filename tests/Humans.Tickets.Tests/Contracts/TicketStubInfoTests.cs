@@ -12,13 +12,12 @@ namespace Humans.Tickets.Tests.Contracts;
 public class TicketStubInfoTests
 {
     private static UserTicketHoldingRow Row() => new(
-        AttendeeId: Guid.NewGuid(),
         AttendeeName: "Ada Lovelace",
         AttendeeEmail: "ada@example.com",
         Status: TicketAttendeeStatus.Valid);
 
     [HumansFact]
-    public void From_StampsHolderEarlyEntry_AndMapsCoreFields()
+    public void From_Holder_StampsEarlyEntry()
     {
         var ee = new LocalDate(2026, 8, 24);
         var row = Row();

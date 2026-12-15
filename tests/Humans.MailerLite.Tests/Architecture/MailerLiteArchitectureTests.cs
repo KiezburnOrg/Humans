@@ -1,126 +1,50 @@
-using System.Reflection;
 using AwesomeAssertions;
-using Humans.Base.Authorization;
+using Humans.Email.Contracts;
 using Humans.MailerLite.Domain;
 using Humans.MailerLite.Services;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
+using Humans.MailingList.Contracts;
+using Humans.Shifts.Contracts;
+using Humans.Tickets.Contracts;
+using Humans.Users.Contracts;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Humans.MailerLite.Tests.Architecture;
 
 public class MailerLiteArchitectureTests
 {
-    private static Assembly SectionAssembly => typeof(MailerLiteImportService).Assembly;
-
     [HumansFact]
-    public void IMailerLiteService_OnlyAllowsAudienceWrites()
+    public void Groups_AllNames_UseHumansPrefix()
     {
-        var allowedWrites = new HashSet<string>(StringComparer.Ordinal)
-        {
-            nameof(IMailerLiteService.CreateGroupAsync),
-            nameof(IMailerLiteService.AssignSubscriberToGroupAsync),
-            nameof(IMailerLiteService.UnassignSubscriberFromGroupAsync),
-            nameof(IMailerLiteService.BulkImportSubscribersToGroupAsync),
-            nameof(IMailerLiteService.DeleteSubscriberAsync),
-        };
-
-        var writePrefixes = new[]
-        {
-            "Create", "Update", "Delete", "Upsert", "Add", "Remove",
-            "Set", "Post", "Put", "Patch", "Assign", "Unassign", "Bulk",
-        };
-
-        var unexpectedWrites = typeof(IMailerLiteService).GetMethods()
-            .Where(m => writePrefixes.Any(p => m.Name.StartsWith(p, StringComparison.Ordinal)))
-            .Where(m => !allowedWrites.Contains(m.Name))
-            .Select(m => m.Name)
-            .ToList();
-
-        unexpectedWrites.Should().BeEmpty(
-            "IMailerLiteService writes are restricted to the four audience-management methods plus " +
-            "GDPR erasure's DeleteSubscriberAsync. New writes need their own architecture review.");
+        MailerLiteGroupAudience.Groups.Should().AllSatisfy(g => g.GroupName.Should().StartWith("Humans - "));
     }
 
     [HumansFact]
-    public void IMailerLiteService_LivesInMailerLiteNamespace()
+    public void Groups_Mapping_HasNoCollisions()
     {
-        typeof(IMailerLiteService).Namespace
-            .Should().Be("Humans.MailerLite.Services");
-    }
+        var groups = MailerLiteGroupAudience.Groups;
 
-    [HumansFact]
-    public void AllAudiences_UseHumansPrefix()
-    {
-        var impls = AudienceInstances();
-
-        impls.Should().NotBeEmpty("at least one IMailerLiteAudience implementation is expected.");
-
-        foreach (var instance in impls)
-        {
-            instance.MailerLiteGroupName.Should().StartWith("Humans - ",
-                $"every IMailerLiteAudience must target a Humans-prefixed group; {instance.GetType().Name} does not.");
-        }
-    }
-
-    [HumansFact]
-    public void AllAudiences_HaveUniqueGroupNamesAndKeys()
-    {
-        var impls = AudienceInstances();
-
-        impls.Select(a => a.Key).Distinct(StringComparer.Ordinal).Count().Should().Be(impls.Count,
-            "audience keys collide");
-        impls.Select(a => a.MailerLiteGroupName).Distinct(StringComparer.Ordinal).Count().Should().Be(impls.Count,
-            "audience group names collide");
-        impls.Select(a => a.Key).Should().NotContain(MailerLiteSyncKeys.Reconciliation,
+        groups.Select(g => g.AudienceKey).Should().OnlyHaveUniqueItems("audience keys collide");
+        groups.Select(g => g.GroupName).Should().OnlyHaveUniqueItems("audience group names collide");
+        groups.Select(g => g.AudienceKey).Should().NotContain(MailerLiteSyncKeys.Reconciliation,
             "the import's sync-state row owns that key");
     }
 
-    /// <summary>
-    /// The section's Negative Access Rule: non-admins cannot reach any /MailerLite/Admin/* route.
-    /// The page-render test lives in the opt-in integration suite, so this reflection check is the CI guard.
-    /// </summary>
+    // An audience MailingList adds but MailerLite doesn't map would silently never be pushed.
     [HumansFact]
-    public void EveryController_IsAdminOnly()
+    public void Groups_Keys_MatchEveryMailingListAudience()
     {
-        var controllers = SectionAssembly
-            .GetTypes()
-            .Where(t => typeof(Controller).IsAssignableFrom(t) && t is { IsAbstract: false })
-            .ToList();
+        var services = new ServiceCollection();
+        new MailingList.Section().Register(services, new ConfigurationBuilder().Build());
+        services.AddSingleton(Substitute.For<IUserService>());
+        services.AddSingleton(Substitute.For<ITicketService>());
+        services.AddSingleton(Substitute.For<IShiftView>());
+        services.AddSingleton(Substitute.For<ICommunicationPreferenceService>());
+        using var scope = services.BuildServiceProvider().CreateScope();
 
-        controllers.Should().NotBeEmpty("the section has admin controllers to pin");
+        var audienceKeys = scope.ServiceProvider.GetRequiredService<IMailingListService>().GetAudiences().Select(a => a.Key);
 
-        foreach (var controller in controllers)
-        {
-            var authorize = controller.GetCustomAttributes<AuthorizeAttribute>(inherit: false).ToList();
-            authorize.Should().ContainSingle(
-                $"{controller.Name} must carry exactly one [Authorize]");
-            authorize[0].Policy.Should().Be(PolicyNames.AdminOnly,
-                $"{controller.Name} gates /MailerLite/Admin/*, which is admin-only");
-        }
-    }
-
-    [HumansFact]
-    public void MailerLiteAudienceSyncService_LivesInSectionServicesNamespace()
-    {
-        typeof(MailerLiteAudienceSyncService).Namespace.Should().Be("Humans.MailerLite.Services");
-    }
-
-    private static IReadOnlyList<IMailerLiteAudience> AudienceInstances()
-    {
-        var audienceType = typeof(IMailerLiteAudience);
-        return SectionAssembly
-            .GetTypes()
-            .Where(t => audienceType.IsAssignableFrom(t) && t is { IsInterface: false, IsAbstract: false })
-            .Select(t => (IMailerLiteAudience)Activator.CreateInstance(t, NonPublicConstructorBypass(t))!)
-            .ToList();
-    }
-
-    // Reflection helper — passes null/default args to allow constructing audiences
-    // that take service dependencies. The arch test only inspects metadata properties.
-    private static object?[] NonPublicConstructorBypass(Type t)
-    {
-        var ctor = t.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
-        return ctor.GetParameters().Select(p =>
-            p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray();
+        MailerLiteGroupAudience.Groups.Select(g => g.AudienceKey).Should().BeEquivalentTo(audienceKeys);
     }
 }

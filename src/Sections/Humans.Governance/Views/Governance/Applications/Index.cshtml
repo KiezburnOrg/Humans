@@ -47,7 +47,7 @@
                             <a asp-action="Details" asp-route-id="@app.Id" class="text-decoration-none">@Localizer["Governance_YourApplication"]</a>
                             <span class="badge bg-primary ms-2">@tierLabel</span>
                         </div>
-                        <span class="badge @app.StatusBadgeClass">@SharedLocalizer["ApplicationStatus_" + app.Status.ToString()]</span>
+                        <span class="badge @EnumBadgeMap.For(app.Status)">@SharedLocalizer["ApplicationStatus_" + app.Status.ToString()]</span>
                     </div>
                     <div class="card-body">
                         <dl class="row mb-0">

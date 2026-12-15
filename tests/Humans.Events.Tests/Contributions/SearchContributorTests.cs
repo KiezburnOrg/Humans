@@ -15,7 +15,7 @@ public sealed class SearchContributorTests
     private readonly IEventService _events = Substitute.For<IEventService>();
 
     [HumansFact]
-    public async Task Category_SearchesWithAnUnboundedCap_AndPassesKeySortKeyAndScoreThrough()
+    public async Task Category_Search_UsesUnboundedCap()
     {
         var id = Guid.NewGuid();
         _events.SearchAsync("Kitchen", int.MaxValue, Arg.Any<CancellationToken>())
@@ -23,7 +23,7 @@ public sealed class SearchContributorTests
         var services = Services(eventsEnabled: true);
 
         var category = Category();
-        var hits = await category.SearchAsync(services, "Kitchen", TestContext.Current.CancellationToken);
+        var hits = await category.SearchAsync(services, "Kitchen", CancellationToken.None);
 
         category.Label(services).Should().Be("Events");
         category.ResultComponent.Should().Be<EventsSearchResultViewComponent>();
@@ -35,6 +35,19 @@ public sealed class SearchContributorTests
     [InlineData(false)]
     public void Category_IsEnabledOnlyWithTheEventsFeatureFlag(bool eventsEnabled) =>
         Category().IsEnabled!(Services(eventsEnabled)).Should().Be(eventsEnabled);
+
+    [HumansTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AdminLinks_FeatureSwitch_MatchSearchVisibility(bool eventsEnabled)
+    {
+        using var services = Services(eventsEnabled);
+        var links = ((ISectionAdminNav)new Section()).Groups().SelectMany(group => group.Items).ToList();
+
+        links.Should().NotBeEmpty();
+        foreach (var link in links)
+            (link.IsEnabled?.Invoke(services) ?? true).Should().Be(eventsEnabled, link.Label);
+    }
 
     private static SearchCategory Category() =>
         ((ISearchContributor)new Section()).Categories().Should().ContainSingle().Subject;

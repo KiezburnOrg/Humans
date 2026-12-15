@@ -1,11 +1,12 @@
+using System.Globalization;
 using Humans.Base.Controllers;
 using Humans.Base.Extensions;
 using Humans.Camps.Contracts;
 using Humans.Events.Contracts;
 using Humans.Events.Filters;
-using Humans.Events.Models;
 using Humans.Events.Services;
 using Humans.Events.Services.Dtos;
+using Humans.Settings.Contracts;
 using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -25,24 +26,25 @@ namespace Humans.Events.Controllers;
 internal sealed class EventsImportController(
     IEventManagement guide,
     ICampService camps,
+    ISettingsService settingsService,
     IClock clock,
     IUserService userService,
     IStringLocalizer<EventsResource> localizer,
     ILogger<EventsImportController> logger) : HumansControllerBase(userService)
 {
     [HttpGet("")]
-    public IActionResult Index() => View(new List<BulkRowError>());
+    public IActionResult Index() => View(new List<BulkImportRowError>());
 
     [HttpGet("Example")]
-    public async Task<IActionResult> Example(CancellationToken ct)
+    public async Task<IActionResult> Example()
     {
-        var burn = await LoadBurnSettingsAsync(guide, await guide.GetGuideSettingsAsync(ct), ct);
-        var campNames = (await LoadCampsByIdAsync(camps, burn?.Id, ct)).Values
+        var burn = await LoadBurnSettingsAsync(settingsService, await guide.GetGuideSettingsAsync());
+        var campNames = (await LoadCampsByIdAsync(camps, burn?.Id)).Values
             .Select(camp => ResolveCampName(camp, burn!.Id))
             .OfType<string>()
             .Order(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var categories = await guide.GetActiveCategoriesAsync(ct);
+        var categories = await guide.GetActiveCategoriesAsync();
 
         var bytes = EventBulkUploadTemplateBuilder.BuildAdminImportExample(
             campNames, categories, burn?.TimeZone, burn?.GateOpeningDate, clock, HttpContext.Terms);
@@ -52,12 +54,9 @@ internal sealed class EventsImportController(
     [HttpPost("")]
     [ValidateAntiForgeryToken]
     [RequestSizeLimit(1 * 1024 * 1024)]
-    public async Task<IActionResult> Import(IFormFile? file, CancellationToken ct)
+    public async Task<IActionResult> Import(IFormFile? file)
     {
-        var actor = await GetCurrentUserInfoAsync(ct);
-        if (actor is null) return Unauthorized();
-
-        var burn = await LoadBurnSettingsAsync(guide, await guide.GetGuideSettingsAsync(ct), ct);
+        var burn = await LoadBurnSettingsAsync(settingsService, await guide.GetGuideSettingsAsync());
         if (burn is null)
         {
             SetError("Set up the guide settings before importing.");
@@ -74,18 +73,18 @@ internal sealed class EventsImportController(
         try
         {
             using var reader = new StreamReader(file.OpenReadStream(), System.Text.Encoding.UTF8);
-            parsed = BulkEventCsvParser.Parse(await reader.ReadToEndAsync(ct));
+            parsed = BulkEventCsvParser.Parse(await reader.ReadToEndAsync());
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            logger.LogWarning(ex, "Admin event import CSV parse failed for user {UserId}", actor.Id);
+            logger.LogWarning(ex, "Admin event import CSV parse failed");
             SetError(localizer["Events_Upload_ParseFailed"].Value);
             return RedirectToAction(nameof(Index));
         }
 
         if (parsed.Errors.Count > 0)
         {
-            var detail = string.Join(" ", parsed.Errors.Select(parseError => localizer[parseError.Key, parseError.Args].Value));
+            var detail = string.Join(' ', parsed.Errors.Select(parseError => localizer[parseError.Key, parseError.Args].Value));
             SetError(localizer["Events_Upload_ParseErrorDetail", detail].Value);
             return RedirectToAction(nameof(Index));
         }
@@ -96,16 +95,13 @@ internal sealed class EventsImportController(
             return RedirectToAction(nameof(Index));
         }
 
-        var result = await guide.AdminImportAsync(actor.Id, parsed.Rows, burn, ct);
+        var result = await guide.AdminImportAsync(parsed.Rows, burn);
         if (result.HasErrors)
-        {
-            return View(nameof(Index), result.Errors
-                .Select(e => new BulkRowError { RowNumber = e.RowNumber, Title = e.Title, Errors = e.Errors.ToList() })
-                .ToList());
-        }
+            return View(nameof(Index), result.Errors.ToList());
 
-        logger.LogInformation("Admin import by user {UserId}: {Created} events created approved", actor.Id, result.CreatedCount);
-        SetSuccess(HttpContext.Terms("{Term:guide-entry|other} imported and approved: ") + result.CreatedCount);
+        logger.LogInformation("Admin import: {Created} events created approved", result.CreatedCount);
+        SetSuccess(HttpContext.Terms("{Term:guide-entry|other} imported and approved: ")
+            + result.CreatedCount.ToString(CultureInfo.InvariantCulture));
         return RedirectToAction(nameof(EventsDashboardController.Index), "EventsDashboard");
     }
 }

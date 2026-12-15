@@ -28,6 +28,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     private readonly IUserManagement _userService;
     private readonly IUserInfoSliceRefresher _userInfoRefresher = Substitute.For<IUserInfoSliceRefresher>();
     private readonly ContactFieldService _service;
+    private FakeCurrentUserContext Caller { get; } = new();
 
     public ContactFieldServiceTests()
         : base(Instant.FromUtc(2024, 1, 15, 12, 0, 0))
@@ -40,7 +41,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
 
         _service = new ContactFieldService(
             repository, _userService, _teamService, _systemRoleService,
-            _userInfoRefresher,
+            TestUsersCaller.Create(Caller, _systemRoleService), _userInfoRefresher,
             Clock, NullLogger<ContactFieldService>.Instance,
             new StringLocalizer<UsersResource>(new ResourceManagerStringLocalizerFactory(
                 Options.Create(new LocalizationOptions()), NullLoggerFactory.Instance)));
@@ -51,7 +52,6 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     [InlineData(ContactFieldType.WhatsApp)]
     public async Task SaveContactFields_InvalidPhone_RefusesWithoutReplacingExistingFields(ContactFieldType type)
     {
-        var ct = TestContext.Current.CancellationToken;
         var profile = await CreateProfileAsync(Guid.NewGuid());
         var existing = new ContactField
         {
@@ -64,14 +64,14 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = Clock.GetCurrentInstant()
         };
         Db.ContactFields.Add(existing);
-        await Db.SaveChangesAsync(ct);
+        await Db.SaveChangesAsync();
 
         var result = await _service.SaveContactFieldsAsync(profile.UserId,
-            [new(existing.Id, type, null, "612345678", ContactFieldVisibility.AllActiveProfiles, 0)], ct);
+            [new(existing.Id, type, null, "612345678", ContactFieldVisibility.AllActiveProfiles, 0)]);
 
         result.Succeeded.Should().BeFalse();
         result.ErrorKey.Should().Be("Validation_PhoneE164");
-        (await Db.ContactFields.AsNoTracking().SingleAsync(ct)).Value.Should().Be("+34 612345678");
+        (await Db.ContactFields.AsNoTracking().SingleAsync()).Value.Should().Be("+34 612345678");
     }
 
     [HumansTheory]
@@ -79,7 +79,6 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     [InlineData(true)]
     public async Task SaveContactFields_PostCommitFailure_RefreshesCachedVisibility(bool lostAcknowledgement)
     {
-        var ct = TestContext.Current.CancellationToken;
         var userId = Guid.NewGuid();
         var profile = await CreateProfileAsync(userId);
         var field = new ContactField
@@ -93,7 +92,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = Clock.GetCurrentInstant()
         };
         Db.ContactFields.Add(field);
-        await Db.SaveChangesAsync(ct);
+        await Db.SaveChangesAsync();
 
         async Task<UserInfo?> ReadInfoAsync(CancellationToken token)
         {
@@ -111,7 +110,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         var cache = new CachingUserService(
             services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
             NullLogger<CachingUserService>.Instance);
-        (await cache.GetUserInfoAsync(userId, ct))!.Profile!.ContactFields.Single().Visibility
+        (await cache.GetUserInfoAsync(userId))!.Profile!.ContactFields.Single().Visibility
             .Should().Be(ContactFieldVisibility.AllActiveProfiles);
 
         using var cancellation = new CancellationTokenSource();
@@ -119,7 +118,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         var options = new DbContextOptionsBuilder<UsersDbContext>(DbOptions)
             .AddInterceptors(new ContactSaveCompletion(cancellation, lostAcknowledgement ? failure : null)).Options;
         var service = new ContactFieldService(new UserRepository(new TestDbContextFactory(options), Clock),
-            cache, _teamService, _systemRoleService, cache, Clock, NullLogger<ContactFieldService>.Instance,
+            cache, _teamService, _systemRoleService, TestUsersCaller.Create(Caller, _systemRoleService), cache, Clock, NullLogger<ContactFieldService>.Instance,
             new StringLocalizer<UsersResource>(new ResourceManagerStringLocalizerFactory(
                 Options.Create(new LocalizationOptions()), NullLoggerFactory.Instance)));
         var save = () => service.SaveContactFieldsAsync(profile.UserId,
@@ -131,8 +130,8 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             await save();
 
         cancellation.IsCancellationRequested.Should().BeTrue();
-        (await Db.ContactFields.AsNoTracking().SingleAsync(ct)).Visibility.Should().Be(ContactFieldVisibility.BoardOnly);
-        var cached = (await cache.GetUserInfoAsync(userId, ct))!.Profile!.ContactFields.Single();
+        (await Db.ContactFields.AsNoTracking().SingleAsync()).Visibility.Should().Be(ContactFieldVisibility.BoardOnly);
+        var cached = (await cache.GetUserInfoAsync(userId))!.Profile!.ContactFields.Single();
         cached.Value.Should().Be("+34 622222222");
         cached.Visibility.Should().Be(ContactFieldVisibility.BoardOnly);
     }
@@ -157,7 +156,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         foreach (var group in grouped)
         {
             var members = group
-                .Select(s => new TeamMemberInfo(Guid.NewGuid(), s.UserId, "T", null, null, s.Role, Clock.GetCurrentInstant()))
+                .Select(s => new TeamMemberInfo(Guid.NewGuid(), s.UserId, "T", null, s.Role, Clock.GetCurrentInstant()))
                 .ToList();
             var teamId = group.Key;
             var systemTeamType = group.First().SystemTeamType;
@@ -186,7 +185,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     {
         var userId = Guid.NewGuid();
 
-        var result = await _service.GetViewerAccessLevelAsync(userId, userId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, userId).GetViewerAccessLevelAsync(userId);
 
         result.Should().Be(ContactFieldVisibility.BoardOnly);
     }
@@ -199,13 +198,13 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         _systemRoleService.IsUserBoardMemberAsync(viewerId, Arg.Any<CancellationToken>())
             .Returns(true);
 
-        var result = await _service.GetViewerAccessLevelAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetViewerAccessLevelAsync(ownerId);
 
         result.Should().Be(ContactFieldVisibility.BoardOnly);
     }
 
     [HumansFact]
-    public async Task GetViewerAccessLevel_WhenCoordinator_ReturnsCoordinatorsAndBoard()
+    public async Task GetViewerAccessLevel_Coordinator_ReturnsCoordinatorLevel()
     {
         var ownerId = Guid.NewGuid();
         var viewerId = Guid.NewGuid();
@@ -213,7 +212,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             .Returns(false);
         SetupTeams((viewerId, TeamMemberRole.Coordinator, Guid.NewGuid(), SystemTeamType.None));
 
-        var result = await _service.GetViewerAccessLevelAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetViewerAccessLevelAsync(ownerId);
 
         result.Should().Be(ContactFieldVisibility.CoordinatorsAndBoard);
     }
@@ -231,13 +230,13 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             (viewerId, TeamMemberRole.Member, sharedTeamId, SystemTeamType.None),
             (ownerId, TeamMemberRole.Member, sharedTeamId, SystemTeamType.None));
 
-        var result = await _service.GetViewerAccessLevelAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetViewerAccessLevelAsync(ownerId);
 
         result.Should().Be(ContactFieldVisibility.MyTeams);
     }
 
     [HumansFact]
-    public async Task GetViewerAccessLevel_WhenNoSharedTeams_ReturnsAllActiveProfiles()
+    public async Task GetViewerAccessLevel_NoSharedTeams_ReturnsAllActive()
     {
         var ownerId = Guid.NewGuid();
         var viewerId = Guid.NewGuid();
@@ -248,13 +247,13 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             (viewerId, TeamMemberRole.Member, Guid.NewGuid(), SystemTeamType.None),
             (ownerId, TeamMemberRole.Member, Guid.NewGuid(), SystemTeamType.None));
 
-        var result = await _service.GetViewerAccessLevelAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetViewerAccessLevelAsync(ownerId);
 
         result.Should().Be(ContactFieldVisibility.AllActiveProfiles);
     }
 
     [HumansFact]
-    public async Task GetViewerAccessLevel_WhenOnlySharesVolunteersTeam_ReturnsAllActiveProfiles()
+    public async Task GetViewerAccessLevel_OnlyVolunteersShared_ReturnsAllActive()
     {
         // Volunteers team is excluded from "shared team" visibility
         var ownerId = Guid.NewGuid();
@@ -267,14 +266,14 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             (viewerId, TeamMemberRole.Member, volunteersTeamId, SystemTeamType.Volunteers),
             (ownerId, TeamMemberRole.Member, volunteersTeamId, SystemTeamType.Volunteers));
 
-        var result = await _service.GetViewerAccessLevelAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetViewerAccessLevelAsync(ownerId);
 
         // Should NOT return MyTeams since Volunteers doesn't count
         result.Should().Be(ContactFieldVisibility.AllActiveProfiles);
     }
 
     [HumansFact]
-    public async Task GetViewerAccessLevel_WhenSharesNonVolunteersTeam_ReturnsMyTeams()
+    public async Task GetViewerAccessLevel_OtherTeamShared_ReturnsMyTeams()
     {
         // Sharing a non-Volunteers team should grant MyTeams visibility
         var ownerId = Guid.NewGuid();
@@ -290,7 +289,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             (ownerId, TeamMemberRole.Member, volunteersTeamId, SystemTeamType.Volunteers),
             (ownerId, TeamMemberRole.Member, sharedTeamId, SystemTeamType.None));
 
-        var result = await _service.GetViewerAccessLevelAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetViewerAccessLevelAsync(ownerId);
 
         result.Should().Be(ContactFieldVisibility.MyTeams);
     }
@@ -300,9 +299,9 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     #region GetVisibleContactFieldsAsync Tests
 
     [HumansFact]
-    public async Task GetVisibleContactFields_WhenProfileNotFound_ReturnsEmptyList()
+    public async Task GetVisibleContactFields_ProfileNotFound_ReturnsEmpty()
     {
-        var result = await _service.GetVisibleContactFieldsAsync(Guid.NewGuid(), Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, Guid.NewGuid()).GetVisibleContactFieldsAsync(Guid.NewGuid());
 
         result.Should().BeEmpty();
     }
@@ -314,7 +313,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     [InlineData(ContactFieldVisibility.CoordinatorsAndBoard, false, 3)]
     [InlineData(ContactFieldVisibility.MyTeams, true, 2)]
     [InlineData(ContactFieldVisibility.MyTeams, false, 2)]
-    public async Task GetVisibleContactFields_UsesEachViewersPermissionsOnTheSameService(
+    public async Task GetVisibleContactFields_TwoViewers_UsesEachViewersAccess(
         ContactFieldVisibility privilege, bool privilegedFirst, int privilegedFieldCount)
     {
         var ownerId = Guid.NewGuid();
@@ -341,10 +340,10 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
 
         var firstViewerId = privilegedFirst ? privilegedViewerId : ordinaryViewerId;
         var secondViewerId = privilegedFirst ? ordinaryViewerId : privilegedViewerId;
-        var firstFields = await _service.GetVisibleContactFieldsAsync(
-            ownerId, firstViewerId, TestContext.Current.CancellationToken);
-        var secondFields = await _service.GetVisibleContactFieldsAsync(
-            ownerId, secondViewerId, TestContext.Current.CancellationToken);
+        var firstFields = await _service.As(Caller, firstViewerId).GetVisibleContactFieldsAsync(
+            ownerId);
+        var secondFields = await _service.As(Caller, secondViewerId).GetVisibleContactFieldsAsync(
+            ownerId);
 
         var privilegedFields = privilegedFirst ? firstFields : secondFields;
         var ordinaryFields = privilegedFirst ? secondFields : firstFields;
@@ -365,14 +364,14 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             .Returns(false);
         SetupEmptyTeams();
 
-        var result = await _service.GetVisibleContactFieldsAsync(ownerId, viewerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, viewerId).GetVisibleContactFieldsAsync(ownerId);
 
         result.Should().HaveCount(1);
         result[0].Label.Should().Be("Phone");
     }
 
     [HumansFact]
-    public async Task GetVisibleContactFields_LocalizesDefaultLabelsAndPreservesCustomLabels()
+    public async Task GetVisibleContactFields_DefaultLabels_AreLocalized()
     {
         using var cultureScope = new CultureScope("en");
         var localizer = new StringLocalizer<UsersResource>(new ResourceManagerStringLocalizerFactory(
@@ -403,9 +402,9 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             CreatedAt = Clock.GetCurrentInstant(),
             UpdatedAt = Clock.GetCurrentInstant(),
         });
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
         StubUserInfo(ownerId, profile);
-        var labels = await _service.GetVisibleContactFieldsAsync(ownerId, ownerId, TestContext.Current.CancellationToken);
+        var labels = await _service.As(Caller, ownerId).GetVisibleContactFieldsAsync(ownerId);
         labels.Single(f => f.FieldType == ContactFieldType.Phone).Label.Should().Be(localizer.EnumDisplay(ContactFieldType.Phone));
         foreach (var field in labels.Where(f => !string.Equals(f.Value, "Custom value", StringComparison.Ordinal)))
         {
@@ -423,7 +422,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         var profile = await CreateProfileWithFieldsAsync(ownerId);
         StubUserInfo(ownerId, profile);
 
-        var result = await _service.GetVisibleContactFieldsAsync(ownerId, ownerId, TestContext.Current.CancellationToken);
+        var result = await _service.As(Caller, ownerId).GetVisibleContactFieldsAsync(ownerId);
 
         result.Should().HaveCount(4);
         result.ToDictionary(f => f.Id, f => f.DisplayOrder).Should().BeEquivalentTo(
@@ -444,11 +443,11 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             new(null, ContactFieldType.Signal, null, "+1234567890", ContactFieldVisibility.MyTeams, 1)
         };
 
-        await _service.SaveContactFieldsAsync(profile.UserId, fields, TestContext.Current.CancellationToken);
+        await _service.SaveContactFieldsAsync(profile.UserId, fields);
 
         var savedFields = await Db.ContactFields
             .Where(cf => cf.UserId == profile.UserId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         savedFields.Should().HaveCount(2);
     }
 
@@ -457,12 +456,11 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     {
         // contact_fields sit outside the SaveChanges interceptor's reach, so the service
         // refreshes the owner's UserInfo itself; callers (dev seeding) rely on it.
-        var ct = TestContext.Current.CancellationToken;
         var userId = Guid.NewGuid();
         var profile = await CreateProfileAsync(userId);
 
         await _service.SaveContactFieldsAsync(profile.UserId,
-            [new(null, ContactFieldType.Signal, null, "+1234567890", ContactFieldVisibility.MyTeams, 0)], ct);
+            [new(null, ContactFieldType.Signal, null, "+1234567890", ContactFieldVisibility.MyTeams, 0)]);
 
         await _userInfoRefresher.Received(1).RefreshAsync(
             userId, Arg.Any<CancellationToken>(), Arg.Any<string>(), Arg.Any<string>());
@@ -484,17 +482,17 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = Clock.GetCurrentInstant()
         };
         Db.ContactFields.Add(existingField);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
 
         var fields = new List<ContactFieldEditDto>
         {
             new(existingField.Id, ContactFieldType.Phone, null, "+34 698765432", ContactFieldVisibility.BoardOnly, 0)
         };
 
-        await _service.SaveContactFieldsAsync(profile.UserId, fields, TestContext.Current.CancellationToken);
+        await _service.SaveContactFieldsAsync(profile.UserId, fields);
 
         var savedField = await Db.ContactFields.AsNoTracking()
-            .FirstOrDefaultAsync(cf => cf.Id == existingField.Id, TestContext.Current.CancellationToken);
+            .FirstOrDefaultAsync(cf => cf.Id == existingField.Id);
         savedField!.Value.Should().Be("+34 698765432");
         savedField.Visibility.Should().Be(ContactFieldVisibility.BoardOnly);
     }
@@ -515,21 +513,20 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = Clock.GetCurrentInstant()
         };
         Db.ContactFields.Add(existingField);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
 
         // Save empty list (delete all)
-        await _service.SaveContactFieldsAsync(profile.UserId, new List<ContactFieldEditDto>(), TestContext.Current.CancellationToken);
+        await _service.SaveContactFieldsAsync(profile.UserId, new List<ContactFieldEditDto>());
 
         var remainingFields = await Db.ContactFields
             .Where(cf => cf.UserId == profile.UserId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         remainingFields.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task SaveContactFields_Omitted_legacy_email_is_preserved()
+    public async Task SaveContactFields_LegacyEmailOmitted_IsKept()
     {
-        var ct = TestContext.Current.CancellationToken;
         var profile = await CreateProfileAsync(Guid.NewGuid());
         var legacy = new ContactField
         {
@@ -542,11 +539,11 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = Clock.GetCurrentInstant()
         };
         Db.ContactFields.Add(legacy);
-        await Db.SaveChangesAsync(ct);
+        await Db.SaveChangesAsync();
 
-        await _service.SaveContactFieldsAsync(profile.UserId, [], ct);
+        await _service.SaveContactFieldsAsync(profile.UserId, []);
 
-        var saved = await Db.ContactFields.AsNoTracking().SingleAsync(ct);
+        var saved = await Db.ContactFields.AsNoTracking().SingleAsync();
         saved.Id.Should().Be(legacy.Id);
         saved.FieldType.Should().Be(default);
         saved.Value.Should().Be("legacy@example.org");
@@ -554,7 +551,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     }
 
     [HumansFact]
-    public async Task Profile_editor_keeps_legacy_email_out_of_editable_type_selector()
+    public async Task ProfileEditor_LegacyEmailType_IsNotSelectable()
     {
         var userId = Guid.NewGuid();
         var profile = await CreateProfileAsync(userId);
@@ -581,7 +578,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
                 CreatedAt = Clock.GetCurrentInstant(),
                 UpdatedAt = Clock.GetCurrentInstant()
             });
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
         StubUserInfo(userId, profile);
         var info = await _userService.GetUserInfoAsync(userId);
 
@@ -598,9 +595,8 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Legacy_contact_removal_is_explicit_and_profile_scoped(bool removeOwn, bool staleEditor)
+    public async Task RemoveLegacyContact_OtherProfile_IsIgnored(bool removeOwn, bool staleEditor)
     {
-        var ct = TestContext.Current.CancellationToken;
         var profile = await CreateProfileAsync(Guid.NewGuid());
         var otherProfile = await CreateProfileAsync(Guid.NewGuid());
         var now = Clock.GetCurrentInstant();
@@ -635,7 +631,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = now
         };
         await Db.ContactFields.AddRangeAsync(legacy, phone, foreign);
-        await Db.SaveChangesAsync(ct);
+        await Db.SaveChangesAsync();
         var fields = new List<ContactFieldEditDto>
         {
             new(phone.Id, ContactFieldType.Phone, null, "+34 698765432", ContactFieldVisibility.MyTeams, 0)
@@ -643,10 +639,10 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         if (staleEditor)
             fields.Add(new(legacy.Id, ContactFieldType.Phone, null, "+34 612345678", ContactFieldVisibility.AllActiveProfiles, 1));
 
-        await _service.SaveContactFieldsAsync(profile.UserId, fields, ct,
-            [removeOwn ? legacy.Id : foreign.Id, phone.Id]);
+        await _service.SaveContactFieldsAsync(profile.UserId, fields,
+            removedLegacyContactFieldIds: [removeOwn ? legacy.Id : foreign.Id, phone.Id]);
 
-        var rows = await Db.ContactFields.AsNoTracking().ToListAsync(ct);
+        var rows = await Db.ContactFields.AsNoTracking().ToListAsync();
         rows.Single(cf => cf.Id == foreign.Id).Value.Should().Be("other@example.org");
         rows.Single(cf => cf.Id == phone.Id).Value.Should().Be("+34 698765432");
         if (removeOwn) rows.Should().NotContain(cf => cf.Id == legacy.Id);
@@ -660,7 +656,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
     }
 
     [HumansFact]
-    public async Task SaveContactFields_WithInvalidValueOnNonEmailField_Succeeds()
+    public async Task SaveContactFields_InvalidNonEmailValue_Succeeds()
     {
         // Non-email fields should not be validated as email
         var profile = await CreateProfileAsync(Guid.NewGuid());
@@ -669,11 +665,11 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             new(null, ContactFieldType.Telegram, null, "@my_telegram_handle", ContactFieldVisibility.AllActiveProfiles, 0)
         };
 
-        await _service.SaveContactFieldsAsync(profile.UserId, fields, TestContext.Current.CancellationToken);
+        await _service.SaveContactFieldsAsync(profile.UserId, fields);
 
         var savedFields = await Db.ContactFields
             .Where(cf => cf.UserId == profile.UserId)
-            .ToListAsync(TestContext.Current.CancellationToken);
+            .ToListAsync();
         savedFields.Should().HaveCount(1);
     }
 
@@ -715,7 +711,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
             UpdatedAt = Clock.GetCurrentInstant()
         };
         Db.Profiles.Add(profile);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
 
         return profile;
     }
@@ -774,7 +770,7 @@ public sealed class ContactFieldServiceTests : ServiceTestHarness
         };
 
         Db.ContactFields.AddRange(fields);
-        await Db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        await Db.SaveChangesAsync();
 
         return profile;
     }

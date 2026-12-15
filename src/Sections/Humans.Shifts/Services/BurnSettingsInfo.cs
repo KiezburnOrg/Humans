@@ -28,8 +28,7 @@ internal sealed record BurnSettingsInfo(
     LocalTime? StrikeStartTime = null) : IBurnSettingsInfo, IEventSettingsInfo
 {
     /// <summary>
-    /// Capacity at the largest key at or below <paramref name="dayOffset"/>, else 0. Mirrors
-    /// <see cref="EventSettingsInfo.GetEarlyEntryCapacityForDay"/>.
+    /// Capacity at the largest key at or below <paramref name="dayOffset"/>, else 0.
     /// </summary>
     public int GetEarlyEntryCapacityForDay(int dayOffset)
     {

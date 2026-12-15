@@ -60,7 +60,7 @@ internal static class EventRecurrenceDays
             if (int.TryParse(part.Trim(), CultureInfo.InvariantCulture, out var offset))
                 names.Add(DayNames[((int)gateOpeningDate.PlusDays(offset).DayOfWeek - 1 + 7) % 7]);
         }
-        return string.Join(" ", names);
+        return string.Join(' ', names);
     }
 
     /// <summary>Every matching offset within <c>0..eventEndOffset</c>; null when nothing matches.</summary>
@@ -77,7 +77,7 @@ internal static class EventRecurrenceDays
             if (requested.Contains(name))
                 offsets.Add(offset);
         }
-        return offsets.Count > 0 ? string.Join(",", offsets) : null;
+        return offsets.Count > 0 ? string.Join(',', offsets) : null;
     }
 
     public static bool HasOnlyDisplayDays(string displayDays) =>
@@ -88,10 +88,7 @@ internal static class EventRecurrenceDays
     /// <summary>
     /// Case-insensitive set comparison, so a lossless offsets→names→offsets round-trip is not mistaken for an edit.
     /// </summary>
-    public static bool SameDays(string a, string b)
-    {
-        var setA = a.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var setB = b.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return setA.SetEquals(setB);
-    }
+    public static bool SameDays(string a, string b) =>
+        a.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            .SetEquals(b.Split(' ', StringSplitOptions.RemoveEmptyEntries));
 }

@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Resources;
-using Hangfire;
 using NodaTime;
 using Humans.Base.Extensions;
 using Humans.Base.Interfaces;
@@ -12,14 +11,12 @@ using Humans.Users.Contracts;
 namespace Humans.Governance.Jobs;
 
 /// <summary>Reminds members whose term expires within 90 days to apply for renewal.</summary>
-[DisableConcurrentExecution(timeoutInSeconds: 300)]
 internal sealed class TermRenewalReminderJob(
     IGovernanceManagement applicationDecisionService,
     IUserService userService,
     IEmailService emailService,
     GovernanceEmails emailMessages,
     INotificationEmitter notificationService,
-    IHumansMetrics metrics,
     ILogger<TermRenewalReminderJob> logger,
     IClock clock) : IRecurringJob
 {
@@ -122,6 +119,7 @@ internal sealed class TermRenewalReminderJob(
                             [applicant.Id],
                             body: NoticeResources.GetString("Governance_Notification_TermRenewalReminderBody", culture),
                             actionUrl: "/Governance/Applications",
+                            sourceKey: GovernanceNotificationSources.Key(application.Id),
                             actionLabel: NoticeResources.GetString("Governance_Notification_Renew", culture),
                             cancellationToken: CancellationToken.None);
                     }
@@ -144,7 +142,6 @@ internal sealed class TermRenewalReminderJob(
             if (failures.Count > 0)
                 throw new AggregateException("Failed to complete one or more term renewal reminders.", failures);
 
-            metrics.RecordJobRun("term_renewal_reminder", "success");
             logger.LogInformation(
                 "Completed term renewal reminder job, sent {Count} reminders",
                 sentCount);
@@ -156,7 +153,6 @@ internal sealed class TermRenewalReminderJob(
         }
         catch (Exception ex)
         {
-            metrics.RecordJobRun("term_renewal_reminder", "failure");
             logger.LogError(ex, "Error during term renewal reminder job");
             throw;
         }

@@ -4,14 +4,6 @@
     ViewData["Title"] = isNew ? "New grant program" : "Edit program";
 }
 
-@section Crumbs {
-    @if (!isNew)
-    {
-        <a asp-action="Program" asp-route-programId="@Model.Id">@Model.Name</a>
-    }
-    <span>@ViewData["Title"]</span>
-}
-
 <page-header title="@(ViewData["Title"]?.ToString())" />
 
 <div class="card mw-760">
@@ -81,7 +73,7 @@
             </div>
 
             <div class="mb-3">
-                <label class="form-label">Managers</label>
+                <label for="human-search-manager" class="form-label">Managers</label>
                 <div class="d-flex gap-2 mb-2">
                     <vc:human-search field-name="managerPick" scope="Name" placeholder="Search for a person" instance-key="manager" />
                     <button type="button" class="btn btn-outline-primary" id="grants-add-manager">Add</button>

@@ -18,13 +18,13 @@
     static string CellClass(VolunteerCellState s) => s switch
     {
         VolunteerCellState.Confirmed => "bg-success",
-        VolunteerCellState.Pending => "bg-success-subtle",
+        VolunteerCellState.Pending => "heat-ok-soft",
         VolunteerCellState.Gap => "bg-danger",
         VolunteerCellState.CampSetup => "bg-primary",
-        VolunteerCellState.DayOff => "vt-dayoff",
-        VolunteerCellState.Outside => "bg-secondary-subtle",
-        VolunteerCellState.Expected => "bg-secondary-subtle",
-        _ => "bg-light",
+        VolunteerCellState.DayOff => "heat-dayoff",
+        VolunteerCellState.Outside => "heat-quiet",
+        VolunteerCellState.Expected => "heat-quiet",
+        _ => "heat-quiet",
     };
 
     string CellAria(VolunteerCellState s) => s switch
@@ -43,17 +43,6 @@
 @* The CSS and script live in the partial so it renders right wherever it is hosted (dashboard and profile build
    strip). Repeated style tags on one page are harmless. *@
 <style>
-    /* Day-off cell: striped grey, signals "we know about this, intentionally
-       not-here" without competing with the green/red/blue signals. */
-    .vt-dayoff {
-        background: #f8f9fa;
-        background-image: repeating-linear-gradient(
-            45deg,
-            rgba(0, 0, 0, 0.18) 0,
-            rgba(0, 0, 0, 0.18) 2px,
-            transparent 2px,
-            transparent 6px);
-    }
     .vt-heatmap-table {
         table-layout: fixed;
         width: max-content;
@@ -255,7 +244,7 @@
                                                 }
                                                 else
                                                 {
-                                                    <em class="opacity-75">— @Localizer["Shifts_VolTrack_State_DayOff"]</em>
+                                                    <em>— @Localizer["Shifts_VolTrack_State_DayOff"]</em>
                                                 }
                                             </div>
                                             <form method="post" asp-controller="VolunteerTracking" asp-action="ClearDayOff">

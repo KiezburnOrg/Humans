@@ -1,75 +1,87 @@
+using System.Globalization;
 using Humans.Tickets.Contracts;
-using Humans.Base.Authorization;
 using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
 using Humans.Gate.Contracts;
 using Humans.Gate.Data;
 using Humans.Gate.Domain;
-using Humans.Gate.Jobs;
 using Humans.Gate.Services;
 using Humans.Gate.Services.Stores;
 using Humans.Gate.ViewComponents;
 using Humans.Gdpr.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Users.Contracts;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Models.Tables;
+using Humans.Gate.Controllers;
 
 [assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
 
 namespace Humans.Gate;
 
 /// <summary>No caching decorator: a stale gate read admits or blocks the wrong person.</summary>
-public sealed class Section : ISection, ISectionAdminNav, ISectionJobs, ISectionSettings
+public sealed class Section : SectionBase, ISectionAdminNav, ISectionAdminTiles, ISectionSettings
 {
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, GateAuditActions>();
         services.AddSectionDbContext<GateDbContext>(sentinelTable: "gate_settings");
 
         services.AddSingleton<IGateRepository, GateRepository>();
 
-        // Identity registers only IPasswordHasher<User>, so register the GateStaffPin one.
-        services.AddSingleton<IPasswordHasher<GateStaffPin>, PasswordHasher<GateStaffPin>>();
-
         services.AddSingleton<GatePinThrottle>();
-        services.AddSingleton<GateVendorMirrorLedger>();
 
+        services.AddScoped<GateCaller>();
         services.AddScoped<GateService>();
         services.AddScoped<IGateService>(sp => sp.GetRequiredService<GateService>());
         services.AddScoped<IUserDataContributor>(sp => sp.GetRequiredService<GateService>());
         services.AddScoped<IUserMerge>(sp => sp.GetRequiredService<GateService>());
+        services.AddScoped<IRetentionPeriodContributor>(sp => sp.GetRequiredService<GateService>());
         services.AddScoped<IGateAdmissions, GateAdmissionReads>();
 
-        // Only admit verdicts reach the arrivals report's badge column.
+        // Only admit verdicts reach the arrivals report's badge column today; the map must still cover every verdict.
         EnumBadgeMap.Register(new Dictionary<Enum, string>
         {
             [GateVerdict.Admitted] = "bg-success",
             [GateVerdict.AdmittedEarly] = "bg-success",
             [GateVerdict.AdmittedEarlyOverride] = "bg-warning text-dark",
             [GateVerdict.AdmittedChildWithAdult] = "bg-warning text-dark",
+            [GateVerdict.RejectedInvalid] = "bg-danger",
+            [GateVerdict.RejectedDuplicate] = "bg-danger",
+            [GateVerdict.RejectedTooEarly] = "bg-danger",
+            [GateVerdict.RejectedNameMismatch] = "bg-danger",
+            [GateVerdict.Unresolved] = "bg-secondary",
         });
 
-        services.AddScoped<GateRetentionJob>();
-        services.AddScoped<GateVendorCheckInJob>();
     }
 
-    IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
+    private static readonly AdminNavItem TerminalLink =
+        new("Terminal", "TicketsGateAdmin", "Index", null, null, "fa-solid fa-key", TicketsPolicies.Read);
+
+    private static readonly AdminNavItem ArrivalsLink =
+        AdminLink<GateReportController>("Arrivals", nameof(GateReportController.Index), "fa-solid fa-person-walking-arrow-right", TicketsPolicies.Read);
+
+    IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() => [AdminGroup([TerminalLink, ArrivalsLink])];
+
+    IEnumerable<AdminTile> ISectionAdminTiles.Tiles() =>
     [
-        new("Gate", [
-            new("Terminal",   "TicketsGateAdmin", "Index", null, null, "fa-solid fa-key",     TicketsPolicies.Read),
-            new("Arrivals",   "GateReport",       "Index", null, null, "fa-solid fa-person-walking-arrow-right", TicketsPolicies.Read),
-            new("Vendor check-in backfill", "GateVendorBackfillAdmin", "Index", null, null, "fa-solid fa-cloud-arrow-up", PolicyNames.AdminOnly)
-        ])
+        new("gate.report", "Arrivals", null, TicketsPolicies.Read, Weight: 20)
+        {
+            Tools = [ArrivalsLink]
+        },
+        new("gate.arrivals", "Gate", ArrivalsAsync, TicketsPolicies.Read, Weight: 25)
+        {
+            Tools = [TerminalLink with { Label = "Gate terminal" }]
+        }
     ];
 
-    IEnumerable<RecurringJobDescriptor> ISectionJobs.Jobs(IServiceProvider services)
+    private static async ValueTask<AdminTileValue?> ArrivalsAsync(IServiceProvider sp, CancellationToken ct)
     {
-        yield return new RecurringJobDescriptor(
-            "gate-retention", typeof(GateRetentionJob), "45 3 * * *");
+        var report = await sp.GetRequiredService<IGateService>().GetArrivalsReportAsync(ct);
+        return report is null ? null
+            : new AdminTileValue(report.Arrived.ToString("N0", CultureInfo.CurrentCulture), Detail: "arrived");
     }
 
     IEnumerable<SettingsTab> ISectionSettings.Tabs() =>

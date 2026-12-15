@@ -26,7 +26,6 @@ If a rule is inherent to an entity state transition, it belongs on the entity or
 This is already the right pattern for:
 
 - `Application`
-- `TeamJoinRequest`
 - `ShiftSignup`
 
 Continue that approach.
@@ -57,7 +56,7 @@ Not every multi-step cross-repository orchestration needs one, though. `AccountM
 ## Cross-Section FK Columns
 
 <!-- wheat: docs/plans/2026-06-13-q3-transition-plan.md §FK-cut carve-out -->
-A bare `Guid` cross-section FK column gets no index for free. EF auto-created `IX_<table>_<column>` for each cross-section relationship and removed it along with the constraint in nobodies-collective/Humans#992, so any cross-section FK column a query filters or sorts on needs an explicit `HasIndex(...)` in its configuration — `CampMemberConfiguration`, `CampaignGrantConfiguration` and `BudgetAuditLogConfiguration` are the pattern. A missing index here is a production regression that no test surfaces.
+A bare `Guid` cross-section FK column gets no index for free. EF auto-created `IX_<table>_<column>` for each cross-section relationship and removed it along with the constraint in nobodies-collective/Humans#992, so any cross-section FK column a query filters or sorts on needs an explicit `HasIndex(...)` in its configuration — `CampMemberConfiguration`, `CampaignGrantConfiguration` and `BudgetChangeConfiguration` are the pattern. A missing index here is a production regression that no test surfaces.
 
 ## Caching
 
@@ -106,11 +105,11 @@ Non-production stub implementations are preferred over scattered environment che
 ## Versioning
 
 
-The build stamps no version number: assemblies carry the SDK default `1.0.0` and there is no `Version` / `FileVersion` / `AssemblyVersion` in `Directory.Build.props`. The only build identity the app carries is the commit hash, the `+<hash>` suffix on `InformationalVersion`, which the `SourceRevisionId` MSBuild target sets for `Humans.Web` alone (Coolify and `deploy-qa.sh` pass it in as `-p:SourceRevisionId`).
+The build stamps no version number: assemblies carry the SDK default `1.0.0` and there is no `Version` / `FileVersion` / `AssemblyVersion` in `Directory.Build.props`. The only build identity the app carries is the commit hash, the `+<hash>` suffix on `InformationalVersion`, which the `SourceRevisionId` MSBuild target sets for `Humans.Web` alone (the CI build that publishes the image passes it in as `-p:SourceRevisionId`, as does a Coolify source build).
 
 No tag-derived version tool (e.g. MinVer): nothing reads a version number, and a build-time version stamp forces full recompiles and breaks hot reload (`CS7038`).
 
-`_VersionInfo.cshtml` still exists but is **rendered nowhere** — `_Layout.cshtml`'s footer was removed ("About and Privacy are in the avatar dropdown menu"), and no view includes the partial. The only version string the app surfaces today is the 8-char commit hash, as a tooltip on the navbar brand, and only for full Admins. Production releases are still cut as GitHub Releases — `gh release create vX.Y.Z -R nobodies-collective/Humans --generate-notes` after merging to upstream — for the generated changelog, **not** for an in-app link: there is no longer a footer pointing at the release page. A bare `git tag` still isn't enough, because it produces no release notes.
+`_VersionInfo.cshtml` still exists but is **rendered nowhere** — `_Layout.cshtml`'s footer was removed ("About and Privacy are in the avatar dropdown menu"), and no view includes the partial. The only version string the UI surfaces today is the 8-char commit hash, as a tooltip on the navbar brand, and only for full Admins. Production releases are still cut as GitHub Releases — `gh release create vX.Y.Z -R nobodies-collective/Humans --generate-notes` after merging to upstream — for the generated changelog, **not** for an in-app link: there is no longer a footer pointing at the release page. A bare `git tag` still isn't enough, because it produces no release notes.
 
 ## Time and Configuration
 
@@ -130,7 +129,7 @@ For configuration:
 
 Date/time format strings live in **one home**: `Humans.Base.Extensions.DateFormattingExtensions`. Render dates by calling a named method on the home — `ToDate` / `ToDateTime` / `ToWeekdayDayMonth` for culture display, `ToInvariantDate` / `ToInvariantTimestamp` / `ToIso8601` for machine output. For an `Instant` in a request/view, the ambient overloads in `Humans.Base.Extensions.DateTimeDisplayExtensions` resolve the user's timezone from session.
 
-Never inline a custom format string at the call site (`ToString("d MMM yyyy")`, interpolation `{x:MMM d}`, NodaTime `*Pattern.Create("…")`). If no method fits, add one to the home rather than hand-rolling a literal. Enforced by analyzer **HUM0030** (build error in production assemblies). See [`memory/architecture/datetime-format-single-home.md`](../../memory/architecture/datetime-format-single-home.md) and [`memory/architecture/datetime-format-single-home.md`](../../memory/architecture/datetime-format-single-home.md).
+Never inline a custom format string at the call site (`ToString("d MMM yyyy")`, interpolation `{x:MMM d}`, NodaTime `*Pattern.Create("…")`). If no method fits, add one to the home rather than hand-rolling a literal. Enforced by analyzer **HUM0030** (build error in production assemblies). See [`memory/architecture/datetime-format-single-home.md`](../../memory/architecture/datetime-format-single-home.md).
 
 ## Rendering
 
@@ -166,7 +165,7 @@ Promote a partial to a view component when any of these apply:
 
 Keep as a partial when the rendering is genuinely pure (badges, alerts, validation script tags, language chooser, role/dietary badges driven from a model already loaded by the page).
 
-**Caching at this scale:** view components must **not** inject or use `IMemoryCache` — a documented project rule ([`../../memory/code/viewcomponent-no-cache.md`](../../memory/code/viewcomponent-no-cache.md)), upheld by review rather than tooling: a dedicated analyzer is described in [`roslyn-analysis.md`](roslyn-analysis.md) §"View components may not inject `IMemoryCache`" but is **not yet built** (`Current coverage: none`). When a view component renders an aggregate count that warrants a short cache, the cache lives inline in the owning service (1–2 minute TTL) and that service owns invalidation on writes that affect the aggregate; the view component is a thin pass-through. (The admin-nav pill counts work this way — each is a `PillCount` delegate on the owning section's `ISectionAdminNav` contribution, resolved by `AdminNavItems` for `AdminSidebarViewComponent` and `AdminTabsViewComponent`, and the delegate only calls that section's service interface. The short cache lives in the owning service, e.g. the voting count inside `ApplicationDecisionService`.)
+**Caching at this scale:** view components must **not** inject or use `IMemoryCache` — a documented project rule ([`../../memory/code/viewcomponent-no-cache.md`](../../memory/code/viewcomponent-no-cache.md)), upheld by review rather than tooling: a dedicated analyzer is described in [`roslyn-analysis.md`](roslyn-analysis.md) §"View components may not inject `IMemoryCache`" but is **not yet built** (`Current coverage: none`). When a view component renders an aggregate count that warrants caching, the owning section's caching decorator holds it and refreshes it on the writes that affect it; the view component is a thin pass-through. An inline short-TTL cache is a rare, allowlisted exception being retired, never the pattern to copy. (The admin-nav pill counts work this way — each is a `PillCount` delegate on the owning section's `ISectionAdminNav` contribution, resolved by `AdminNavItems` for `AdminSidebarViewComponent` and `AdminTabsViewComponent`, and the delegate only calls that section's service interface. The cache lives in the owning section, e.g. the voting count behind the `CachingGovernanceManagement` decorator.)
 
 **Conventions:**
 
@@ -213,6 +212,7 @@ All pages are server-rendered with Razor. The following use `fetch()` for the sp
 | `Humans.Email/Views/CommunicationPreferences/Index.cshtml` | Per-preference toggle POST without reload | Progressive enhancement |
 | `Humans.Email/Views/GuestAccount/CommunicationPreferences.cshtml` | Same toggles on the tokenless guest page | Progressive enhancement |
 | `Humans.Agent/Views/Shared/Components/HelpWidget/Default.cshtml` (`<vc:help-widget>`) | In-place issue submit without leaving the page | Progressive enhancement |
+| `Humans.Calendar/Views/Calendar/_CalendarTimeZonePicker.cshtml` | Saves the picked display time zone (POST `/api/timezone`), then reloads | Utility behavior |
 | `Humans.Agent/wwwroot/js/agent/widget.js` | Streamed answer from `/Agent/Ask` (SSE) | Progressive enhancement |
 | `Humans.CityPlanning/wwwroot/js/city-planning/**` | Barrio, container and overview maps read and write `/api/city-planning/*` | Interactive map |
 | `Humans.Rideshare/wwwroot/js/rideshare/board.js` (`Views/Rideshare/Index.cshtml`) | Rideshare board map reads its GeoJSON feed from `RideshareApi` | Interactive map |
@@ -232,11 +232,13 @@ Editing the picker's visible text immediately clears its hidden selected user id
 <!-- wheat: docs/superpowers/specs/2026-06-10-table-component-design.md -->
 Every list table renders through `TableModel.For(rows).Column(...).Build()` (`Humans.Base.Models.Tables`) + `<partial name="_Table" model="table" />` (`Humans.Base/Views/Shared/_Table.cshtml`) — never a hand-authored `<table>`. One column model drives sorting, filtering, and formatting instead of each view re-inventing them.
 
-- **Formats** (`CellFormat`): `Text` (default, null → em-dash), `Date`/`DateTime` (via the date-formatting home above; `Date` also takes a NodaTime `LocalDate`), `Currency`/`Number` (`N2`/`#,##0.##`, no currency symbol — Peter's call), `EnumBadge` (via `EnumBadgeMap`, unmapped values fall back to `bg-secondary`), `BoolIcon`, `Template` (escape hatch for `<vc:>`/`asp-*` cells).
+- **Formats** (`CellFormat`): `Text` (default, null → em-dash), `Date`/`DateTime` (via the date-formatting home above; `Date` also takes a NodaTime `LocalDate`), `Currency`/`Number` (`N2`/`#,##0.##`, no currency symbol — Peter's call), `EnumBadge` (via `EnumBadgeMap`, unmapped values fall back to `bg-secondary`), `BoolIcon`, `Human` (a `<vc:human>` cell, via `.Human(...)`), `Template` (escape hatch for `<vc:>`/`asp-*` cells).
 - **`EnumBadgeMap`** is the single enum→badge-color registry — views never inline a `switch` for badge color. A section in its own project pushes its enum rows in via `Section.Register` (`Humans.Base` cannot name a moved section's enum — see `memory/architecture/base-ui-registries-are-section-populated.md`); un-moved sections' enums are hardcoded in the map's literal. Outside tables, render an enum status with `<status-badge value="@x.Status" />` (Widget Gallery) — it reads `EnumBadgeMap` and the enum's localized display, so no view or helper owns a badge colour.
 - Clickable rows navigate only on an unmodified primary click on ordinary row content. Nested links and controls keep their own actions; modified or already-handled clicks never navigate the row.
 - **Client mode** (default) sorts/filters in-browser via the `site.js` `data-sortable-table` engine. Sorting moves only the table body’s own rows, preserving nested tables. Auto sorting treats a column as numeric only when every nonblank normalized value is a complete finite number; mixed columns and labels beginning with digits use text ordering. Auto-populated dropdowns retain every distinct nonblank label except the empty-value em dash, including labels such as `constructor`; **server mode** (`.ServerMode(...)`) emits sort-link/filter-form query params for controller-driven paging — same column declarations either way.
 - Reach for `.Link(header, text, href)`, `.Human(header, userId, link, layout)` and the `Code()` option before a `Template`; a template is for genuinely custom cells (action buttons, several badges), named for its column. A `Template` column sorts by its rendered text unless it passes `sortBy:`. The sort value is written into the page, so never sort a `<vc:human>` cell by a stored name. `.RowData(name, value)` adds a `data-{name}` attribute to each row for page scripts that filter rows.
+- `.GroupBy(key, heading?)` puts a full-width heading row before each run of rows sharing a key, so pass rows ordered by group; a grouped table doesn't client-sort, and filtering hides a heading whose rows are all hidden. `.Detail(template)` adds a trailing toggle column and a collapsed full-width row under each row whose template isn't null or blank; client sort moves it with its row and filtering hides it with its row. `.NoHeader()` keeps the header for screen readers only, so it drops column sorting and the client filter row; the search box still works. With `.ActInPlace()`, a detail row whose form acted stays open after the swap.
+- `.Phone(PhonePriority.Primary | Key | Detail | Action)` on any column makes the table one card per row under 768px (CSS on `.table-cards`, no new JS): Primary titles the card, Key and undeclared columns show labelled, Detail cells collapse with the `.Detail()` row behind one Details toggle, Action cells become full-width buttons; sortable headers become sort buttons and the filter row stacks. A card table states ARIA table roles on every element so the display change keeps it a table to screen readers, and its labels are CSS content hidden from them. With `.ActInPlace()`, swapped rows stay cards, and a form acting from a detail cell reopens the whole card detail. A table with no priorities renders exactly as before — admin tables never declare one.
 - Table filter buttons, the All option, text placeholders and column labels use `SharedResource` in all supported cultures. Column headers and caller-supplied filter content stay owned by their sections. The shared pager also localizes its Previous/Next links and navigation label.
 - Column declaration lives in the view (a code block), not the controller: custom cells need Razor (`<vc:human>`, `Url.Action`); splitting a column list from its templates across two files was rejected as the alternative.
 
@@ -304,7 +306,7 @@ Stop and reconsider when a change introduces any of these:
 - a `.Include()` that navigates across a domain boundary (Profile → User, Team → Profile, Camp → Profile, etc.)
 - a repository method that takes or returns another domain's type
 - a repository method that returns `IQueryable<T>`
-- inline `IMemoryCache.GetOrCreateAsync` caching canonical domain data inside a service method instead of the caching decorator (`design-rules.md`, *Section caching pattern*) (short-TTL request-acceleration counts are the sanctioned exception)
+- inline `IMemoryCache.GetOrCreateAsync` caching canonical domain data inside a service method instead of the caching decorator (`design-rules.md`, *Section caching pattern*) (the few allowlisted short-TTL caches are debt being retired, not an exception to copy)
 - a cache is added without a clear invalidation owner
 - a cross-domain nav property being added to an entity (e.g., `TeamMember.User`)
 

@@ -25,17 +25,19 @@
     <ProjectReference Include="..\Humans.Auth\Humans.Auth.csproj" />
     <ProjectReference Include="..\..\Humans.Base\Humans.Base.csproj" />
     <!-- AgentToolDispatcher injects IAuditViewerService. -->
-    <ProjectReference Include="..\Humans.AuditLog\Humans.AuditLog.csproj" />
+    <ProjectReference Include="..\Humans.Audit\Humans.Audit.csproj" />
     <ProjectReference Include="..\Humans.Consent\Humans.Consent.csproj" />
     <ProjectReference Include="..\Humans.Tickets.Contracts\Humans.Tickets.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Teams.Contracts\Humans.Teams.Contracts.csproj" />
     <ProjectReference Include="..\Humans.Shifts\Humans.Shifts.csproj" />
     <ProjectReference Include="..\Humans.Settings\Humans.Settings.csproj" />
-    <ProjectReference Include="..\Humans.Governance.Contracts\Humans.Governance.Contracts.csproj" />
+    <ProjectReference Include="..\Humans.Governance\Humans.Governance.csproj" />
     <!-- handoff's proposal carries the section the user should file under, typed as
          Issues' own IssueCategory. That enum sits in Issues' Contracts/ folder precisely
          because another section names it. -->
     <ProjectReference Include="..\Humans.Issues\Humans.Issues.csproj" />
+    <!-- The model calls go through ILLMsService. -->
+    <ProjectReference Include="..\Humans.LLMs\Humans.LLMs.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -43,12 +45,10 @@
       No AspNetCore package here: those ship with no PackageVersion on purpose and would fail
       the build with NU1010 under Central Package Management. They arrive through the framework
       reference Sdk.Razor already adds.
-      Octokit is here for NotFoundException, which the docs readers branch on; Anthropic is
-      the LLM connector, which moved in with the section because IAnthropicClient streams the
-      section's own AgentTurnToken and could not stay in Base without dragging that type down.
+      Octokit is here for NotFoundException, which the docs readers branch on.
     -->
-    <PackageReference Include="Anthropic" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="NodaTime" />
     <PackageReference Include="NodaTime.Serialization.SystemTextJson" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />

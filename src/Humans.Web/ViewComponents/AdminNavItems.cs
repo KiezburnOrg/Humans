@@ -40,7 +40,7 @@ internal static class AdminNavItems
         var rows = new List<AdminSidebarGroupViewModel>(groups.Count);
         foreach (var group in groups)
         {
-            var visible = await VisibleAsync(group, location?.Item, component.HttpContext,
+            var visible = await VisibleAsync(group.Items, location?.Item, component.HttpContext,
                 authorization, environment, serviceProvider, logger);
             if (visible.Count > 0)
             {
@@ -55,8 +55,8 @@ internal static class AdminNavItems
         return rows;
     }
 
-    private static async Task<List<AdminSidebarItemViewModel>> VisibleAsync(
-        AdminNavGroup group,
+    internal static async Task<List<AdminSidebarItemViewModel>> VisibleAsync(
+        IReadOnlyList<AdminNavItem> items,
         AdminNavItem? activeItem,
         HttpContext context,
         IAuthorizationService authorization,
@@ -67,10 +67,13 @@ internal static class AdminNavItems
         var user = context.User;
         var switchedOff = context.SwitchedOffSections();
         var routes = switchedOff.Count == 0 ? null : serviceProvider.GetService<SectionRoutes>();
-        var visible = new List<AdminSidebarItemViewModel>(group.Items.Count);
-        foreach (var item in group.Items)
+        var visible = new List<AdminSidebarItemViewModel>(items.Count);
+        foreach (var item in items)
         {
             if (item.EnvironmentGate is not null && !item.EnvironmentGate(environment))
+                continue;
+
+            if (item.IsEnabled is not null && !item.IsEnabled(serviceProvider))
                 continue;
 
             // A switched-on section's group can hold a page of a switched-off one (Gate's first tab is a Tickets page),

@@ -1,28 +1,32 @@
-using Humans.Base.Extensions;
-using System.Security.Claims;
 using Humans.Base.Interfaces;
 using Humans.Notifications.Contracts;
+using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace Humans.Notifications.Services;
 
 /// <summary>
-/// Collects every section's meters for the viewer. Each count and its caching stay with the owning section. A
-/// section switched off for the event contributes none: its work queue lives on pages that answer 404.
+/// Collects every section's meters for the signed-in caller. Each count and its caching stay with the owning section.
+/// A section switched off for the event contributes none: its work queue lives on pages that answer 404.
 /// </summary>
 internal sealed class NotificationMeterProvider(
     IEnumerable<INotificationMeterContributor> contributors,
+    NotificationsCaller caller,
     ILogger<NotificationMeterProvider> logger,
     ISectionSwitches? switches = null) : IOrchestrator
 {
-    public async Task<IReadOnlyList<NotificationMeter>> GetMetersForUserAsync(
-        ClaimsPrincipal user, CancellationToken cancellationToken = default, Guid? resolvedUserId = null)
+    private Guid? _viewer;
+    private IReadOnlyList<NotificationMeter>? _meters;
+
+    public bool Incomplete { get; private set; }
+
+    public async Task<IReadOnlyList<NotificationMeter>> GetMetersAsync(CancellationToken cancellationToken = default)
     {
-        var viewerId = resolvedUserId;
-        if (viewerId is null && user.GetUserId() is { } claimedUserId)
-            viewerId = claimedUserId;
-        if (viewerId is not { } id)
+        if (await caller.GetUserIdAsync(cancellationToken) is not { } id)
             return [];
 
+        if (_viewer == id && _meters is not null) return _meters;
+
+        Incomplete = false;
         var switchedOff = switches is null
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             : await switches.GetSwitchedOffAsync(cancellationToken);
@@ -32,20 +36,28 @@ internal sealed class NotificationMeterProvider(
         {
             try
             {
-                var contributed = await contributor.GetMetersAsync(user, id, cancellationToken);
-                meters.AddRange(contributed.ToList());
+                var contributed = await contributor.GetMetersAsync(id, cancellationToken);
+                var rows = contributed.Where(m => m.Count > 0).ToList();
+                if (rows.Any(m => !IsLocal(m.ActionUrl)))
+                {
+                    Incomplete = true;
+                    logger.LogWarning("Invalid work link from {Contributor}", contributor.GetType().Name);
+                }
+                meters.AddRange(rows.Where(m => IsLocal(m.ActionUrl)));
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                throw;
-            }
-            catch (Exception ex)
-            {
+                Incomplete = true;
                 logger.LogError(ex, "Notification meter contributor {Contributor} failed for user {UserId}; its meters are skipped",
                     contributor.GetType().Name, id);
             }
         }
 
+        _viewer = id;
+        _meters = meters;
         return meters;
     }
+
+    internal static bool IsLocal(string? url) =>
+        url is not null && url.StartsWith('/') && RedirectHttpResult.IsLocalUrl(url);
 }

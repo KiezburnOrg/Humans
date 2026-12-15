@@ -34,13 +34,13 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
     {
         var serviceProvider = new ServiceLocatorBuilder()
             .With(_teamService)
-            .With<IPermissionService>()
             .Build();
 
         var repo = new ShiftRepository(ShiftsDbFactory, ShiftsDb, Clock);
         var shiftMgmt = new ShiftManagementService(
             repo,
             AuditLog,
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
             serviceProvider,
             NewCalendarResolver(),
             Clock,
@@ -49,7 +49,6 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
         _service = new ShiftSignupService(
             repo,
             Substitute.For<IVolunteerTrackingRepository>(),
-            shiftMgmt,
             NewCalendarResolver(),
             AuditLog,
             Substitute.For<INotificationEmitter>(),
@@ -57,25 +56,31 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
             Clock,
             NullLogger<ShiftSignupService>.Instance,
             Substitute.For<IUserService>(),
+            TestShiftsCaller.Create(Caller, Substitute.For<IPermissionLookup>(), () => CallerHoldsAll),
+            Substitute.For<IPermissionLookup>(),
             new StringLocalizer<ShiftsResource>(new ResourceManagerStringLocalizerFactory(
                 Options.Create(new LocalizationOptions()), NullLoggerFactory.Instance)));
     }
 
-    private (EventSettings es, Rota rota, Shift shift) SeedShiftScenario()
+    private (Rota rota, Shift shift) SeedShiftScenario()
     {
         var es = new EventSettings
         {
             Id = Guid.NewGuid(),
+            IsShiftBrowsingOpen = true,
+            CreatedAt = TestNow,
+            UpdatedAt = TestNow,
+        };
+        Calendars[es.Id] = new TestEventCalendar
+        {
+            Id = es.Id,
             EventName = "Test Event 2026",
             TimeZoneId = "Europe/Madrid",
             GateOpeningDate = new LocalDate(2026, 7, 1),
             BuildStartOffset = -14,
             EventEndOffset = 6,
             StrikeEndOffset = 9,
-            IsShiftBrowsingOpen = true,
             IsActive = true,
-            CreatedAt = TestNow,
-            UpdatedAt = TestNow
         };
         ShiftsDb.EventSettings.Add(es);
 
@@ -121,7 +126,7 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
         };
         shift.Rota = rota;
         ShiftsDb.Shifts.Add(shift);
-        return (es, rota, shift);
+        return (rota, shift);
     }
 
     private ShiftSignup SeedSignup(Shift shift, Guid userId, SignupStatus status)
@@ -141,9 +146,9 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
     }
 
     [HumansFact]
-    public async Task GetCalendarItems_ConfirmedSignup_ResolvesAbsoluteTimesAndTeamName()
+    public async Task GetCalendarItems_ConfirmedSignup_ResolvesTimesWithTeam()
     {
-        var (_, rota, shift) = SeedShiftScenario();
+        var (rota, shift) = SeedShiftScenario();
         var userId = Guid.NewGuid();
         var signup = SeedSignup(shift, userId, SignupStatus.Confirmed);
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
@@ -164,9 +169,9 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
                     CreatedAt: TestNow,
                     Members: [])
             });
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         var item = items[0];
@@ -184,14 +189,14 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
     public async Task GetCalendarItems_PendingSignup_MarkedPendingInSummary()
     {
         using var culture = new CultureScope(CultureCatalog.DefaultCultureCode);
-        var (_, _, shift) = SeedShiftScenario();
+        var (_, shift) = SeedShiftScenario();
         var userId = Guid.NewGuid();
         SeedSignup(shift, userId, SignupStatus.Pending);
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, TeamInfo>());
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         var pending = new ResourceManager(typeof(ShiftsResource)).GetString("Shifts_Pending", CultureInfo.CurrentUICulture);
@@ -206,12 +211,12 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
     [InlineData(SignupStatus.Refused)]
     public async Task GetCalendarItems_InactiveStatuses_Excluded(SignupStatus status)
     {
-        var (_, _, shift) = SeedShiftScenario();
+        var (_, shift) = SeedShiftScenario();
         var userId = Guid.NewGuid();
         SeedSignup(shift, userId, status);
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().BeEmpty();
     }
@@ -219,24 +224,24 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
     [HumansFact]
     public async Task GetCalendarItems_NoSignups_ReturnsEmpty()
     {
-        var items = await _service.GetCalendarItemsForUserAsync(Guid.NewGuid(), TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(Guid.NewGuid(), CancellationToken.None);
 
         items.Should().BeEmpty();
     }
 
     [HumansFact]
-    public async Task GetCalendarItems_NoDescriptionOrPracticalInfo_DescriptionIsNull()
+    public async Task GetCalendarItems_NoDescriptionOrInfo_DescriptionIsNull()
     {
-        var (_, rota, shift) = SeedShiftScenario();
+        var (rota, shift) = SeedShiftScenario();
         rota.PracticalInfo = null;
         shift.Description = null;
         var userId = Guid.NewGuid();
         SeedSignup(shift, userId, SignupStatus.Confirmed);
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, TeamInfo>());
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         items[0].Description.Should().BeNull();
@@ -245,15 +250,15 @@ public sealed class ShiftSignupServiceCalendarFeedTests : ShiftsTestHarness
     [HumansFact]
     public async Task GetCalendarItems_AllDayShift_UsesAllDayWindow()
     {
-        var (_, _, shift) = SeedShiftScenario();
+        var (_, shift) = SeedShiftScenario();
         shift.IsAllDay = true;
         var userId = Guid.NewGuid();
         SeedSignup(shift, userId, SignupStatus.Confirmed);
         _teamService.GetTeamsAsync(Arg.Any<CancellationToken>())
             .Returns(new Dictionary<Guid, TeamInfo>());
-        await SaveAllAsync(TestContext.Current.CancellationToken);
+        await SaveAllAsync();
 
-        var items = await _service.GetCalendarItemsForUserAsync(userId, TestContext.Current.CancellationToken);
+        var items = await _service.GetCalendarItemsForUserAsync(userId, CancellationToken.None);
 
         items.Should().HaveCount(1);
         // All-day window is 08:00–18:00 Europe/Madrid (Shift.AllDayWindowStart/End);

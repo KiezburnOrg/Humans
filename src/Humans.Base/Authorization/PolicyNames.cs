@@ -21,8 +21,8 @@ public static class PolicyNames
     public const string ScannerAccess = nameof(ScannerAccess);
 
     /// <summary>
-    /// Gate <em>write</em> actions (/Gate/Decision, /Gate/Claim POST): records a
-    /// durable admission or claims the scanning session. TicketsAdmin, Admin, or the
+    /// Gate <em>write</em> actions (/Gate/Decision, /Gate/Undo): records or undoes a
+    /// durable admission. TicketsAdmin, Admin, or the
     /// shared gate-terminal account; Board reads the gate through
     /// <see cref="ScannerAccess"/> and admits no one. Composite assertion policy.
     /// </summary>
@@ -62,11 +62,4 @@ public static class PolicyNames
     /// the gate without naming the requirement type, which lives inside the section.
     /// </summary>
     public const string SystemRoleManage = nameof(SystemRoleManage);
-
-    /// <summary>
-    /// May view an expense report (the resource): submitter, its budget category's coordinator, or FinanceAdmin/Admin.
-    /// Registered by Expenses' <c>Section</c> so an external caller (Backdoor's finance read API) reaches the
-    /// same check as <c>ExpensesController</c> without the requirement type leaving the section.
-    /// </summary>
-    public const string ExpenseReportView = nameof(ExpenseReportView);
 }

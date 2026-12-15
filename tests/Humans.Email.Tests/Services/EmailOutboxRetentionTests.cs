@@ -1,4 +1,4 @@
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -25,9 +25,7 @@ public class EmailOutboxRetentionTests : IDisposable
 
     public EmailOutboxRetentionTests()
     {
-        var options = new DbContextOptionsBuilder<EmailDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
+        var options = TestDbOptions.InMemory<EmailDbContext>();
 
         _dbContext = new EmailDbContext(options);
         var settings = Options.Create(new EmailSettings { OutboxRetentionDays = 150 });
@@ -35,7 +33,7 @@ public class EmailOutboxRetentionTests : IDisposable
 
         _retention = new EmailOutboxService(
             repo, Substitute.For<ISettingsService>(), settings, new FakeClock(Now), Substitute.For<IAuditLogService>(),
-            Substitute.For<IUserService>());
+            Substitute.For<IUserService>(), new FakeCurrentUserContext());
     }
 
     public void Dispose()
@@ -50,9 +48,9 @@ public class EmailOutboxRetentionTests : IDisposable
         // 200 days ago — older than the 150-day retention
         await SeedMessageAsync(EmailOutboxStatus.Sent, Now - Duration.FromDays(200));
 
-        await _retention.PurgeExpiredAsync(Xunit.TestContext.Current.CancellationToken);
+        await _retention.PurgeExpiredAsync();
 
-        var remaining = await _dbContext.EmailOutboxMessages.CountAsync(Xunit.TestContext.Current.CancellationToken);
+        var remaining = await _dbContext.EmailOutboxMessages.CountAsync();
         remaining.Should().Be(0);
     }
 
@@ -62,9 +60,9 @@ public class EmailOutboxRetentionTests : IDisposable
         // 100 days ago — within the 150-day retention
         await SeedMessageAsync(EmailOutboxStatus.Sent, Now - Duration.FromDays(100));
 
-        await _retention.PurgeExpiredAsync(Xunit.TestContext.Current.CancellationToken);
+        await _retention.PurgeExpiredAsync();
 
-        var remaining = await _dbContext.EmailOutboxMessages.CountAsync(Xunit.TestContext.Current.CancellationToken);
+        var remaining = await _dbContext.EmailOutboxMessages.CountAsync();
         remaining.Should().Be(1);
     }
 
@@ -74,9 +72,9 @@ public class EmailOutboxRetentionTests : IDisposable
         // Failed message, 200 days old — should not be deleted
         await SeedMessageAsync(EmailOutboxStatus.Failed, Now - Duration.FromDays(200));
 
-        await _retention.PurgeExpiredAsync(Xunit.TestContext.Current.CancellationToken);
+        await _retention.PurgeExpiredAsync();
 
-        var remaining = await _dbContext.EmailOutboxMessages.CountAsync(Xunit.TestContext.Current.CancellationToken);
+        var remaining = await _dbContext.EmailOutboxMessages.CountAsync();
         remaining.Should().Be(1);
     }
 
@@ -86,9 +84,9 @@ public class EmailOutboxRetentionTests : IDisposable
         // Queued message, 200 days old — should not be deleted
         await SeedMessageAsync(EmailOutboxStatus.Queued, Now - Duration.FromDays(200));
 
-        await _retention.PurgeExpiredAsync(Xunit.TestContext.Current.CancellationToken);
+        await _retention.PurgeExpiredAsync();
 
-        var remaining = await _dbContext.EmailOutboxMessages.CountAsync(Xunit.TestContext.Current.CancellationToken);
+        var remaining = await _dbContext.EmailOutboxMessages.CountAsync();
         remaining.Should().Be(1);
     }
 
@@ -104,12 +102,12 @@ public class EmailOutboxRetentionTests : IDisposable
             FailedCount = 1
         };
         _dbContext.EmailDailySendCounts.Add(oldRow);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
         await SeedMessageAsync(EmailOutboxStatus.Sent, Now - Duration.FromDays(200));
 
-        await _retention.PurgeExpiredAsync(Xunit.TestContext.Current.CancellationToken);
+        await _retention.PurgeExpiredAsync();
 
-        var remainingCounts = await _dbContext.EmailDailySendCounts.CountAsync(Xunit.TestContext.Current.CancellationToken);
+        var remainingCounts = await _dbContext.EmailDailySendCounts.CountAsync();
         remainingCounts.Should().Be(1);
     }
 
@@ -128,6 +126,6 @@ public class EmailOutboxRetentionTests : IDisposable
         };
 
         _dbContext.EmailOutboxMessages.Add(message);
-        await _dbContext.SaveChangesAsync(Xunit.TestContext.Current.CancellationToken);
+        await _dbContext.SaveChangesAsync();
     }
 }

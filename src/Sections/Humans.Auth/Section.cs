@@ -2,8 +2,11 @@ using Humans.Auth.Authorization;
 using Humans.Auth.Contracts;
 using Humans.Auth.Data;
 using Humans.Auth.Services;
+using Humans.Auth.Services.Demo;
 using Humans.Auth.ViewComponents;
+using Humans.Base.Authorization;
 using Humans.Base.Constants;
+using Humans.Base.Demo;
 using Humans.Base.Extensions;
 using Humans.Base.Hosting;
 using Humans.Base.Interfaces;
@@ -14,18 +17,18 @@ using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Configuration;
 using Humans.Notifications.Contracts;
+using Humans.Permissions.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Base.Models;
 using static Humans.Base.Models.AccessLevel;
 using static Humans.Base.Models.AccessMatrixFeature;
-
-[assembly: Humans.Base.Demo.NoDemoStory("No demo story written yet.")]
+using Humans.Auth.Controllers;
 
 namespace Humans.Auth;
 
 public sealed class Section :
-    ISection,
+    SectionBase,
     ISectionAccessMatrix,
     ISectionHelp,
     ISectionAdminNav,
@@ -55,9 +58,9 @@ public sealed class Section :
     private static readonly IReadOnlyList<SectionHelpEntry> HelpEntries =
         [SectionHelpEntry.FromEmbeddedMarkdown(typeof(Section).Assembly, "SystemRoles", 82)];
 
-    public bool CanBeSwitchedOff => false;
+    public override bool CanBeSwitchedOff => false;
 
-    public void Register(IServiceCollection services, IConfiguration configuration)
+    public override void Register(IServiceCollection services, IConfiguration configuration)
     {
         services.AddSingleton<IAuditActionContributor, AuthAuditActions>();
         services.AddSingleton<INotificationSourceContributor, AuthNotificationSources>();
@@ -67,7 +70,6 @@ public sealed class Section :
         services.AddSingleton(sp => new RoleCatalog(sp.GetServices<ISectionRoles>()));
 
         services.AddSingleton<ISystemRoleRepository, SystemRoleRepository>();
-        services.AddScoped<IAdminAuthorizationService, AdminAuthorizationService>();
 
         // IUserDataContributor and IUserMerge reach the undecorated inner through the unkeyed concrete, which
         // forwards to this keyed registration, so there is only one inner instance.
@@ -88,9 +90,15 @@ public sealed class Section :
             sp.GetRequiredService<ISystemRoleManagement>());
         services.AddSingleton<ICacheStats>(sp =>
             sp.GetRequiredService<CachingSystemRoleService>());
+        services.AddSingleton<ICacheStats>(sp =>
+            sp.GetRequiredService<CachingSystemRoleService>().RolePermissionStats);
+        services.AddSingleton<IPermissionSource>(sp =>
+            sp.GetRequiredService<CachingSystemRoleService>());
         services.AddHostedService(sp => sp.GetRequiredService<CachingSystemRoleService>());
 
         services.AddSingleton<IAuthorizationHandler, SystemRoleAuthorizationHandler>();
+
+        services.AddDemoStory<AuthDemoStory>(configuration);
 
         services.AddScoped<ISignInLinkUrlBuilder, SignInLinkUrlBuilder>();
         services.AddScoped<ISignInLinkRateLimiter, SignInLinkRateLimiter>();
@@ -106,7 +114,8 @@ public sealed class Section :
     IEnumerable<AdminNavGroup> ISectionAdminNav.Groups() =>
     [
         new("Users", [
-            new("Roles", "SystemRoles", "Roles", null, null, "fa-solid fa-id-badge", UsersPolicies.Read, Weight: 10)
+            AdminLink<SystemRolesController>("Roles", nameof(SystemRolesController.Roles), "fa-solid fa-id-badge", UsersPolicies.Read, weight: 10),
+            AdminLink<SystemRolePermissionsController>("Role permissions", nameof(SystemRolePermissionsController.Index), "fa-solid fa-key", PolicyNames.AdminOnly, weight: 11)
         ])
     ];
 

@@ -55,7 +55,7 @@ public class AuthorizationPolicyTests : IDisposable
         services.AddScoped(_ => Substitute.For<ITeamService>());
         // One shared substitute, so per-test setups reach IsAnyTeamManagerOrCoordinatorHandler.
         _shiftManagement = Substitute.For<IShiftService>();
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(Arg.Any<Guid>()).Returns(false);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync().Returns(false);
         services.AddSingleton(_shiftManagement);
         services.AddSingleton<IClock>(SystemClock.Instance);
         // Section-contributed policies: their handlers come from each Section.Register, so register them here.
@@ -75,7 +75,7 @@ public class AuthorizationPolicyTests : IDisposable
     }
 
     [HumansFact]
-    public void Fallback_policy_requires_an_authenticated_user()
+    public void FallbackPolicy_Anonymous_IsDenied()
     {
         var options = _serviceProvider.GetRequiredService<IOptions<AuthorizationOptions>>().Value;
 
@@ -226,7 +226,7 @@ public class AuthorizationPolicyTests : IDisposable
 
     [HumansTheory]
     [MemberData(nameof(RolePolicyCases))]
-    public async Task Role_policy_matrix_matches_expected_roles(string policyName, string role, bool expected)
+    public async Task RolePolicies_Matrix_MatchesExpectedRoles(string policyName, string role, bool expected)
     {
         var result = await AuthorizeAsync(policyName, role);
         result.Succeeded.Should().Be(expected);
@@ -234,7 +234,7 @@ public class AuthorizationPolicyTests : IDisposable
 
     [HumansTheory]
     [MemberData(nameof(AnonymousPolicyCases))]
-    public async Task Policies_deny_unauthenticated_users(string policyName)
+    public async Task Policies_Unauthenticated_AreDenied(string policyName)
     {
         var result = await AuthorizeAnonymousAsync(policyName);
         result.Succeeded.Should().BeFalse();
@@ -374,7 +374,7 @@ public class AuthorizationPolicyTests : IDisposable
     public async Task ScannerAccess_AllowsGateTerminalAccountById()
     {
         // The gate account holds no roles; the policy admits it by well-known id.
-        var user = CreateUserWithIdAndRoles(SystemUserIds.GateTerminal);
+        var user = CreateUserWithId(SystemUserIds.GateTerminal);
         var result = await _authorizationService.AuthorizeAsync(user, PolicyNames.ScannerAccess);
         result.Succeeded.Should().BeTrue();
     }
@@ -382,7 +382,7 @@ public class AuthorizationPolicyTests : IDisposable
     [HumansFact]
     public async Task ScannerAccess_DeniesOrdinaryUserWithNoRoles()
     {
-        var user = CreateUserWithIdAndRoles(Guid.NewGuid());
+        var user = CreateUserWithId(Guid.NewGuid());
         var result = await _authorizationService.AuthorizeAsync(user, PolicyNames.ScannerAccess);
         result.Succeeded.Should().BeFalse();
     }
@@ -391,7 +391,7 @@ public class AuthorizationPolicyTests : IDisposable
     public async Task GateAdmit_AllowsGateTerminalAccountById()
     {
         // The shared gate kiosk account holds no roles; the write policy admits it by well-known id.
-        var user = CreateUserWithIdAndRoles(SystemUserIds.GateTerminal);
+        var user = CreateUserWithId(SystemUserIds.GateTerminal);
         var result = await _authorizationService.AuthorizeAsync(user, PolicyNames.GateAdmit);
         result.Succeeded.Should().BeTrue();
     }
@@ -399,7 +399,7 @@ public class AuthorizationPolicyTests : IDisposable
     [HumansFact]
     public async Task GateAdmit_DeniesOrdinaryUserWithNoRoles()
     {
-        var user = CreateUserWithIdAndRoles(Guid.NewGuid());
+        var user = CreateUserWithId(Guid.NewGuid());
         var result = await _authorizationService.AuthorizeAsync(user, PolicyNames.GateAdmit);
         result.Succeeded.Should().BeFalse();
     }
@@ -412,6 +412,18 @@ public class AuthorizationPolicyTests : IDisposable
     public async Task FinanceManage_ChecksCorrectRoles(string role, bool expected)
     {
         var result = await AuthorizeAsync(FinancePolicies.Manage, role);
+        result.Succeeded.Should().Be(expected);
+    }
+
+    [HumansTheory]
+    [InlineData(FinanceRoles.FinanceAdmin, true)]
+    [InlineData(RoleNames.Admin, true)]
+    [InlineData(RoleNames.Board, true)]
+    [InlineData(TeamsRoles.TeamsAdmin, false)]
+    [InlineData(UsersRoles.UsersAdmin, false)]
+    public async Task FinanceRead_ChecksCorrectRoles(string role, bool expected)
+    {
+        var result = await AuthorizeAsync(FinancePolicies.Read, role);
         result.Succeeded.Should().Be(expected);
     }
 
@@ -479,35 +491,35 @@ public class AuthorizationPolicyTests : IDisposable
     public async Task ShiftsDepartmentRead_AllowsUserWithCoordinatedTeams()
     {
         var userId = Guid.NewGuid();
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(userId).Returns(true);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync().Returns(true);
 
-        var user = CreateUserWithIdAndRoles(userId, "SomeNonAdminRole");
+        var user = CreateUserWithId(userId, "SomeNonAdminRole");
         var result = await _authorizationService.AuthorizeAsync(user, ShiftsPolicies.DepartmentRead);
 
         result.Succeeded.Should().BeTrue();
     }
 
     [HumansFact]
-    public async Task ShiftsDepartmentRead_DeniesUserWithNoRoleAndNoCoordinatedTeams()
+    public async Task ShiftsDepartmentRead_NoRoleNoTeams_IsDenied()
     {
         var userId = Guid.NewGuid();
-        _shiftManagement.CanManageOrApproveAnyShiftsAsync(userId).Returns(false);
+        _shiftManagement.CanManageOrApproveAnyShiftsAsync().Returns(false);
 
-        var user = CreateUserWithIdAndRoles(userId, "SomeNonAdminRole");
+        var user = CreateUserWithId(userId, "SomeNonAdminRole");
         var result = await _authorizationService.AuthorizeAsync(user, ShiftsPolicies.DepartmentRead);
 
         result.Succeeded.Should().BeFalse();
     }
 
     [HumansFact]
-    public async Task ShiftsDepartmentRead_PrivilegedRole_ShortCircuitsWithoutCallingShiftService()
+    public async Task ShiftsDepartmentRead_PrivilegedRole_SkipsShiftService()
     {
         _shiftManagement.ClearReceivedCalls();
 
         var result = await AuthorizeAsync(ShiftsPolicies.DepartmentRead, RoleNames.Admin);
 
         result.Succeeded.Should().BeTrue();
-        await _shiftManagement.DidNotReceive().CanManageOrApproveAnyShiftsAsync(Arg.Any<Guid>());
+        await _shiftManagement.DidNotReceive().CanManageOrApproveAnyShiftsAsync();
     }
 
     [HumansTheory]
@@ -523,7 +535,7 @@ public class AuthorizationPolicyTests : IDisposable
     [InlineData(null, true, false)]
     [InlineData("Unknown", true, false)]
     [InlineData(null, false, false)]
-    public async Task CityPlanningHub_RequiresActiveMembershipOnConnectAndNegotiate(
+    public async Task CityPlanningHub_Connect_RequiresActiveMembership(
         string? state, bool authenticated, bool allowed)
     {
         var builder = WebApplication.CreateBuilder();
@@ -604,9 +616,9 @@ public class AuthorizationPolicyTests : IDisposable
     }
 
     private static ClaimsPrincipal CreateUserWithRoles(params string[] roles) =>
-        CreateUserWithIdAndRoles(Guid.NewGuid(), roles);
+        CreateUserWithId(Guid.NewGuid(), roles);
 
-    private static ClaimsPrincipal CreateUserWithIdAndRoles(Guid userId, params string[] roles)
+    private static ClaimsPrincipal CreateUserWithId(Guid userId, params string[] roles)
     {
         var claims = new List<Claim>
         {

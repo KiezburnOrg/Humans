@@ -1,5 +1,5 @@
 using Humans.Base.Csv;
-using Humans.AuditLog.Contracts;
+using Humans.Audit.Contracts;
 using Humans.Users.Contracts;
 
 namespace Humans.Camps.Models;
@@ -18,7 +18,7 @@ internal sealed class CampCsvExportBuilder(
             : [];
 
         var leadUserIds = camps
-            .SelectMany(camp => camp.Seasons.FirstOrDefault()?.LeadUserIds ?? Array.Empty<Guid>());
+            .SelectMany(camp => camp.Seasons.Single().LeadUserIds);
         var leadUsers = await userService.GetUserInfosAsync(leadUserIds, ct);
 
         var rowCount = 0;
@@ -33,19 +33,14 @@ internal sealed class CampCsvExportBuilder(
 
             foreach (var camp in camps)
             {
-                var season = camp.Seasons.FirstOrDefault();
-                if (season is null) continue;
+                var season = camp.Seasons.Single();
 
                 var leads = string.Join("; ", season.LeadUserIds
                     .Select(id =>
                     {
                         var user = leadUsers.TryGetValue(id, out var u) ? u : null;
-                        return $"{user?.BurnerName ?? string.Empty} <{user?.Email ?? string.Empty}>";
+                        return $"{user?.BurnerName} <{user?.Email}>";
                     }));
-
-                var vibes = season.Vibes.Count > 0
-                    ? string.Join(", ", season.Vibes)
-                    : "";
 
                 csv.WriteRow(
                     season.Name,
@@ -56,13 +51,13 @@ internal sealed class CampCsvExportBuilder(
                     leads,
                     season.Languages,
                     season.MemberCount,
-                    season.SpaceRequirement?.ToString() ?? "",
-                    season.SoundZone?.ToString() ?? "",
-                    season.ElectricalGrid?.ToString() ?? "",
+                    season.SpaceRequirement?.ToString(),
+                    season.SoundZone?.ToString(),
+                    season.ElectricalGrid?.ToString(),
                     season.AcceptingMembers,
                     season.KidsWelcome,
                     season.AdultPlayspace,
-                    vibes,
+                    string.Join(", ", season.Vibes),
                     camp.IsSwissCamp ? "Yes" : "No",
                     camp.TimesAtNowhere);
                 rowCount++;

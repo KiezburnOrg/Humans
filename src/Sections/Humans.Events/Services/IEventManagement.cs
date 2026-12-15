@@ -1,9 +1,9 @@
 using Humans.Events.Services.Dtos;
-using Humans.Settings.Contracts;
 using Humans.Events.Domain;
 using NodaTime;
 using Humans.Events.Contracts;
 using Humans.Gdpr.Contracts;
+using Humans.Settings.Contracts;
 
 namespace Humans.Events.Services;
 
@@ -14,8 +14,6 @@ internal interface IEventManagement : IEventService
 
     Task<HashSet<Guid>> GetFavouriteEventIdsAsync(Guid userId, CancellationToken ct = default);
 
-    IReadOnlyList<EventSettingsInfo> GetEventSettingsOptions();
-    Task<EventSettingsInfo?> GetEventSettingsByIdAsync(Guid id, CancellationToken ct = default);
     /// <summary>False when the selected event edition no longer exists; dependency failures propagate.</summary>
     Task<bool> SaveGuideSettingsAsync(
         Guid? existingId, Guid eventSettingsId,
@@ -23,7 +21,7 @@ internal interface IEventManagement : IEventService
         int maxPrintSlots, CancellationToken ct = default);
 
     Task<IReadOnlyList<EventCategoryView>> GetActiveCategoriesAsync(CancellationToken ct = default);
-    Task<IReadOnlyList<EventCategoryManageInfo>> GetAllCategoriesAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<EventCategoryView>> GetAllCategoriesAsync(CancellationToken ct = default);
     Task<EventCategoryView?> GetCategoryAsync(Guid id, CancellationToken ct = default);
     Task<bool> CategorySlugExistsAsync(string slug, Guid? excludeId = null, CancellationToken ct = default);
     Task<int> GetNextCategoryOrderAsync(CancellationToken ct = default);
@@ -34,7 +32,7 @@ internal interface IEventManagement : IEventService
     Task MoveCategoryAsync(Guid id, int direction, CancellationToken ct = default);
 
     Task<IReadOnlyList<EventVenueView>> GetActiveVenuesAsync(CancellationToken ct = default);
-    Task<IReadOnlyList<EventVenueManageInfo>> GetAllVenuesAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<EventVenueView>> GetAllVenuesAsync(CancellationToken ct = default);
     Task<EventVenueView?> GetVenueAsync(Guid id, CancellationToken ct = default);
     Task<int> GetNextVenueOrderAsync(CancellationToken ct = default);
     Task CreateVenueAsync(EventVenue venue, CancellationToken ct = default);
@@ -58,14 +56,14 @@ internal interface IEventManagement : IEventService
     /// Allowed whenever the submitter could withdraw; otherwise returns false and writes nothing. Appends a
     /// <see cref="EventModerationActionType.Withdrawn"/> row naming the moderator.
     /// </summary>
-    Task<bool> ModeratorWithdrawAsync(Guid eventId, Guid actorUserId, CancellationToken ct = default);
+    Task<bool> ModeratorWithdrawAsync(Guid eventId, CancellationToken ct = default);
 
     /// <summary>
     /// Leaves <see cref="Event.Status"/> untouched (an Approved event stays published), unlike
     /// <see cref="ResubmitAsync"/>. Appends an <see cref="EventModerationActionType.Edited"/> row with
     /// <paramref name="note"/> as its reason.
     /// </summary>
-    Task AdminUpdateAsync(Guid eventId, EventEdit edit, Guid actorUserId, string? note, CancellationToken ct = default);
+    Task AdminUpdateAsync(Guid eventId, EventEdit edit, string? note, CancellationToken ct = default);
 
     /// <summary>
     /// All or nothing: creates new events (empty Id) and re-queues edited ones only when every row passes; otherwise
@@ -79,10 +77,10 @@ internal interface IEventManagement : IEventService
     /// <summary>
     /// The admin import of the bulk-upload format, all or nothing: every row's <c>Barrio</c> names its host camp in
     /// <paramref name="burn"/>, rows create new events only, and each is stored Approved with an Approved moderation
-    /// row naming <paramref name="actorUserId"/>. Ignores the submission window. Audits the created count.
+    /// row naming the caller, who must be Events Admin or Admin. Ignores the submission window. Audits the created count.
     /// </summary>
     Task<BulkImportResult> AdminImportAsync(
-        Guid actorUserId, IReadOnlyList<BulkCsvRow> rows, EventSettingsInfo burn, CancellationToken ct = default);
+        IReadOnlyList<BulkCsvRow> rows, EventSettingsInfo burn, CancellationToken ct = default);
 
     /// <summary>
     /// Existing non-withdrawn submissions, or one example row when there are none, plus the instructional banner.
@@ -103,7 +101,7 @@ internal interface IEventManagement : IEventService
     Task<EventInfo?> GetEventForModerationAsync(Guid eventId, CancellationToken ct = default);
     // Also emails the submitter the outcome; a null submitterEditUrl opts out. Refuses when a reason is missing or
     // the event is not pending.
-    Task<ModerationOutcome> ApplyModerationAsync(Guid eventId, Guid actorUserId, EventModerationActionType actionType, string? reason, string? submitterEditUrl = null, CancellationToken ct = default);
+    Task<ModerationOutcome> ApplyModerationAsync(Guid eventId, EventModerationActionType actionType, string? reason, string? submitterEditUrl = null, CancellationToken ct = default);
 
     // On the interface so the caching decorator, which carries these (erasure edits cached rows), reaches the inner
     // service.
@@ -114,7 +112,7 @@ internal interface IEventManagement : IEventService
 
     Task<IReadOnlyList<EventInfo>> GetAllEventsForDashboardAsync(CancellationToken ct = default);
     /// <summary>Audits the expanded row count and recipient.</summary>
-    Task<byte[]> GetApprovedEventsForExportAsync(Guid actorUserId, CancellationToken ct = default);
+    Task<byte[]> GetApprovedEventsForExportAsync(CancellationToken ct = default);
 }
 
 internal sealed record EventSaveResult(string? ErrorKey = null, string? Field = null);

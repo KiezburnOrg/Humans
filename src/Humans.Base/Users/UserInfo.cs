@@ -70,9 +70,7 @@ public sealed record ProfileInfo(
 public sealed record UserInfo(
     Guid Id,
     string BurnerName,
-    bool IsGdprAnonymized,
     string PreferredLanguage,
-    string? FallbackPictureUrl,
     Instant CreatedAt,
     Instant? LastSignInAt,
     Instant? DeletionRequestedAt,
@@ -102,27 +100,31 @@ public sealed record UserInfo(
     /// <summary>Not a real person (the gate terminal, dev personas). Queues and counts of people skip these.</summary>
     public bool IsFake { get; init; }
 
+    /// <summary>Black-and-white display; null follows the device setting.</summary>
+    public bool? HighContrast { get; init; }
+
     /// <summary>
     /// Every id whose merge chain passes through this row, transitively, sorted: in A→B→C, C carries <c>[A, B]</c>.
-    /// Callers union by these ids; nobody walks a chain. Stamped by the caching decorator, the only thing that sees
+    /// Only a section that keeps rows on old ids (audit, signed consent, assembly votes) reads these, inside itself;
+    /// a caller passes the current id. Nobody walks a chain. Stamped by the caching decorator, the only thing that sees
     /// the whole graph, so a record built by <see cref="Create"/> always has <c>[]</c>.
     /// </summary>
     public IReadOnlyList<Guid> MergedUserIds { get; init; } = [];
 
     /// <summary>
-    /// <see cref="Id"/> first, then <see cref="MergedUserIds"/>: what a per-user read of an append-only table queries
-    /// by. Seeded from this record's id, never the id asked with, which may be an archived one.
+    /// <see cref="Id"/> first, then <see cref="MergedUserIds"/>: what a section that keeps rows on old ids queries by.
+    /// Seeded from this record's id, never the id asked with, which may be an archived one.
     /// </summary>
     public IReadOnlyList<Guid> AllUserIds => MergedUserIds.Count == 0 ? [Id] : [Id, .. MergedUserIds];
 
     /// <summary>
-    /// The only source of picture URLs: the custom upload when present, else the legacy
-    /// <see cref="User.ProfilePictureUrl"/>.
+    /// The only source of picture URLs: the custom upload, else null so the initials show. Never the stored
+    /// Google picture link: pages must not load images from Google.
     /// </summary>
     public string? ProfilePictureUrl =>
         Profile is { HasCustomPicture: true }
             ? $"/Profile/Picture?id={Id}&v={Profile.UpdatedAt.ToUnixTimeTicks()}"
-            : FallbackPictureUrl;
+            : null;
 
     /// <summary>Mirrors <see cref="User.Email"/>.</summary>
     public string? Email
@@ -149,24 +151,13 @@ public sealed record UserInfo(
 
     public bool IsMerged => MergedAt is not null;
 
-    public const string GdprAnonymizedBurnerName = UserStateClassifier.GdprAnonymizedDisplayName;
+    public const string GdprAnonymizedBurnerName = "Deleted User";
 
     /// <summary>
-    /// A merge source, a GDPR-erased row, or a legacy tombstone whose address still ends in <c>.local</c> (older
-    /// merges and purges). Callers that create per-user rows (Stub Profile and the like) must short-circuit on it so
-    /// they don't resurrect the tombstone. Must cover every row <c>UserStateEvaluator.IsTombstone</c> does, or a
-    /// caller passes this check and the write is refused as an unavailable account.
+    /// Erased or merged. Callers that create per-user rows (Stub Profile and the like) must short-circuit on it so
+    /// they don't resurrect the tombstone.
     /// </summary>
-    public bool IsTombstone =>
-        MergedAt is not null
-        || MergedToUserId is not null
-        || State is UserState.Deleted or UserState.Merged
-        || IsGdprAnonymized
-        || IsLocalSentinel(IdentityEmailColumn)
-        || IsLocalSentinel(Email);
-
-    private static bool IsLocalSentinel(string? email) =>
-        email is not null && email.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
+    public bool IsTombstone => State is UserState.Deleted or UserState.Merged;
 
     public string? PrimaryEmail => UserEmails
         .Where(e => e.IsPrimary && e.IsVerified)
@@ -185,7 +176,7 @@ public sealed record UserInfo(
 
     /// <summary>
     /// Excludes tombstones explicitly: a tombstone keeps its anonymized profile, so "has a profile" isn't enough.
-    /// Doesn't consult the Consent Coordinator review, which is an annotation, not a gate.
+    /// Doesn't consult the Consent Admin review, which is an annotation, not a gate.
     /// </summary>
     public bool IsActive =>
         Profile is not null && State != UserState.Rejected && !IsTombstone;
@@ -222,7 +213,7 @@ public sealed record UserInfo(
     /// Non-blank BurnerName and legal name. Gates Stub→Active, the review queue, consents, transfers and signup.
     /// Where the legal name is optional, it may be blank for someone who has signed in and is not a stub: an imported
     /// contact, or a stub whose seeded burner name its owner never confirmed, still goes through the name step.
-    /// Twin of <c>UserStateEvaluator.HasRequiredNames</c>.
+    /// Twin of <c>UserStateTransitions.HasRequiredNames</c>.
     /// </summary>
     public bool HasRequiredNameFields =>
         Profile is not null
@@ -252,18 +243,15 @@ public sealed record UserInfo(
             .Select(l => new UserExternalLoginInfo(l.Provider, l.ProviderKey))
             .ToList();
 
-        var isGdprAnonymized = IsGdprTombstone(user);
-        // Some erased rows carry the minted email with a blank BurnerName.
+        // Some erased rows carry a blank BurnerName.
         var burnerName = !string.IsNullOrWhiteSpace(user.BurnerName) ? user.BurnerName
-            : isGdprAnonymized ? GdprAnonymizedBurnerName
+            : user.State == UserState.Deleted ? GdprAnonymizedBurnerName
             : string.Empty;
 
         var info = new UserInfo(
             Id: user.Id,
             BurnerName: burnerName,
-            IsGdprAnonymized: isGdprAnonymized,
             PreferredLanguage: user.PreferredLanguage,
-            FallbackPictureUrl: user.ProfilePictureUrl,
             CreatedAt: user.CreatedAt,
             LastSignInAt: user.LastSignInAt,
             DeletionRequestedAt: user.DeletionRequestedAt,
@@ -282,17 +270,9 @@ public sealed record UserInfo(
             FirstName = user.FirstName ?? string.Empty,
             LastName = user.LastName ?? string.Empty,
             IsFake = user.MarkedFakeAt is not null,
+            HighContrast = user.HighContrast,
         };
 
         return info;
     }
-
-    /// <summary>
-    /// Keyed on the <c>deleted-&lt;id&gt;@deleted.local</c> address erasure mints, never on a name a member can type.
-    /// Reads <see cref="User.IdentityEmailColumn"/>: erasure removes the <c>UserEmail</c> rows first. Twin of
-    /// <c>UserStateEvaluator.IsGdprTombstoned</c>, which is internal to the section: change both together.
-    /// </summary>
-    private static bool IsGdprTombstone(User user) =>
-        user.IdentityEmailColumn is { } email
-        && email.EndsWith("@deleted.local", StringComparison.OrdinalIgnoreCase);
 }

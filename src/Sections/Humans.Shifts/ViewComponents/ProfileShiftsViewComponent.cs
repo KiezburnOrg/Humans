@@ -4,7 +4,6 @@ using Humans.Shifts.Contracts;
 using Humans.Shifts.Models;
 using Humans.Shifts.Services;
 using Humans.Teams.Contracts;
-using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Mvc;
 using NodaTime;
 
@@ -17,21 +16,19 @@ namespace Humans.Shifts.ViewComponents;
 internal sealed class ProfileShiftsViewComponent(
     IShiftSignupService signups,
     IShiftService shifts,
-    ITeamService teams,
-    IUserService users) : ViewComponent
+    ITeamService teams) : ViewComponent
 {
     public async Task<IViewComponentResult> InvokeAsync(Guid userId, ProfileCardViewMode viewMode)
     {
         if (viewMode == ProfileCardViewMode.Self) return Content(string.Empty);
 
-        var ct = HttpContext.RequestAborted;
-        if (!ShiftsRoles.IsPrivilegedSignupApprover(UserClaimsPrincipal) && !await IsCoordinatorAsync(ct))
+        if (!ShiftsRoles.IsPrivilegedSignupApprover(UserClaimsPrincipal) && !await IsCoordinatorAsync())
             return Content(string.Empty);
 
-        var noShows = await signups.GetNoShowHistoryAsync(userId, ct);
+        var noShows = await signups.GetNoShowHistoryAsync(userId);
         var teamNames = noShows.Count == 0
             ? new Dictionary<Guid, string>()
-            : (await teams.GetTeamsAsync(ct)).ToDictionary(t => t.Key, t => t.Value.Name);
+            : (await teams.GetTeamsAsync()).ToDictionary(t => t.Key, t => t.Value.Name);
 
         var history = noShows.OrderByDescending(s => s.ReviewedAt).Select(s =>
         {
@@ -39,20 +36,13 @@ internal sealed class ProfileShiftsViewComponent(
             return new NoShowHistoryItem(
                 s.ShiftLabel,
                 teamNames.GetValueOrDefault(s.TeamId, ""),
-                s.ShiftStart.InZone(zone).ToDateTimeUnspecified().ToMonthDayTime(),
+                s.ShiftStart.InZone(zone).LocalDateTime.ToMonthDayTime(),
                 s.ReviewedByUserId,
-                s.ReviewedAt?.InZone(zone).ToDateTimeUnspecified().ToMonthDayTime());
+                s.ReviewedAt?.InZone(zone).LocalDateTime.ToMonthDayTime());
         }).ToList();
 
         return View(new ProfileShiftsViewModel(userId, history));
     }
 
-    private async Task<bool> IsCoordinatorAsync(CancellationToken ct)
-    {
-        if (UserClaimsPrincipal.GetUserId() is not { } claimId)
-            return false;
-        // A session from a merged-away account asks as the survivor.
-        var viewer = await users.GetUserInfoAsync(claimId, ct);
-        return viewer is not null && await shifts.CanManageOrApproveAnyShiftsAsync(viewer.Id, ct);
-    }
+    private Task<bool> IsCoordinatorAsync() => shifts.CanManageOrApproveAnyShiftsAsync();
 }

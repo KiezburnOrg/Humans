@@ -24,7 +24,6 @@ using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Primitives;
 using System.Reflection;
-using Humans.Tickets.Services;
 using Humans.Base.Extensions;
 using Microsoft.AspNetCore.Mvc.Routing;
 
@@ -33,6 +32,7 @@ namespace Humans.Tickets.Tests.Controllers;
 public class TicketsSupportAdminControllerTests
 {
     private readonly ITicketCheckoutService _checkout = Substitute.For<ITicketCheckoutService>();
+    private readonly ITicketReconService _recon = Substitute.For<ITicketReconService>();
     private readonly TicketingSettings _sale = new() { Id = Guid.NewGuid(), EventSettingsId = Guid.NewGuid() };
     private static readonly Instant Now = Instant.FromUtc(2027, 1, 10, 12, 0);
 
@@ -68,7 +68,7 @@ public class TicketsSupportAdminControllerTests
             .Returns(new ValueTask<UserInfo?>(UserInfo.Create(new User { Id = actorId }, [], [], null)));
         Controller controller = voiding
             ? new TicketsSupportAdminController(_checkout, Substitute.For<ISettingsService>(), SystemClock.Instance, users, NullLogger<TicketsSupportAdminController>.Instance)
-            : new TicketsSalesAdminController(_checkout, null!, Substitute.For<ISettingsService>(),
+            : new TicketsSalesAdminController(_checkout, _recon, null!, Substitute.For<ISettingsService>(),
                 Substitute.For<IGrantService>(), Substitute.For<IOrgTimeZone>(), SystemClock.Instance, users, NullLogger<TicketsSalesAdminController>.Instance);
         var http = new DefaultHttpContext
         {
@@ -76,9 +76,9 @@ public class TicketsSupportAdminControllerTests
         };
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         controller.TempData = new TempDataDictionary(http, Substitute.For<ITempDataProvider>());
-        _checkout.RefundAsync(Arg.Any<Guid>(), Arg.Any<long>(), Arg.Any<string>(), actorId, Arg.Any<CancellationToken>())
+        _checkout.RefundAsync(Arg.Any<Guid>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(CheckoutMutationResult.Ok);
-        _checkout.VoidTicketAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<long>(), actorId, Arg.Any<CancellationToken>())
+        _checkout.VoidTicketAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<long>(), Arg.Any<CancellationToken>())
             .Returns(CheckoutMutationResult.Ok);
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
@@ -97,8 +97,7 @@ public class TicketsSupportAdminControllerTests
                 args.Add(await BindParameterAsync(controller, parameter, fields));
             }
             else
-                args.Add(parameter.Name is "ct" ? Xunit.TestContext.Current.CancellationToken
-                    : parameter.Name is "reason" ? "Returned" : Guid.NewGuid());
+                args.Add(parameter.Name is "reason" ? "Returned" : Guid.NewGuid());
         }
 
         var result = await (Task<IActionResult>)method.Invoke(controller, [.. args])!;
@@ -110,9 +109,9 @@ public class TicketsSupportAdminControllerTests
         if (expectedMinor is { } minor)
         {
             if (voiding)
-                await _checkout.Received(1).VoidTicketAsync(Arg.Any<Guid>(), "Returned", minor, actorId, Arg.Any<CancellationToken>());
+                await _checkout.Received(1).VoidTicketAsync(Arg.Any<Guid>(), "Returned", minor, Arg.Any<CancellationToken>());
             else
-                await _checkout.Received(1).RefundAsync(Arg.Any<Guid>(), minor, "Returned", actorId, Arg.Any<CancellationToken>());
+                await _checkout.Received(1).RefundAsync(Arg.Any<Guid>(), minor, "Returned", Arg.Any<CancellationToken>());
         }
         else
             _checkout.ReceivedCalls().Should().BeEmpty();
@@ -127,20 +126,12 @@ public class TicketsSupportAdminControllerTests
     [InlineData("DecideCompanion", "bad", null)]
     [InlineData("DecideCompanion", "true", true)]
     [InlineData("DecideCompanion", "false", false)]
-    [InlineData("ScheduledSync", null, false)]
-    [InlineData("ScheduledSync", "bad", null)]
-    [InlineData("ScheduledSync", "true", true)]
-    [InlineData("ScheduledSync", "false", false)]
     public async Task Command_BooleanInput_DispatchesOnlyValidForms(string action, string? posted, bool? expected)
     {
         var actorId = Guid.NewGuid();
         var users = Substitute.For<IUserService>();
         users.GetUserInfoAsync(actorId, Arg.Any<CancellationToken>()).Returns(UserFixtures.MakeUserInfo(actorId));
-        var sync = Substitute.For<ITicketSyncService>();
-        var scheduledSync = string.Equals(action, "ScheduledSync", StringComparison.Ordinal);
-        Controller controller = scheduledSync
-            ? new TicketController(null!, sync, null!, null!, users, NullLogger<TicketController>.Instance)
-            : new TicketsSupportAdminController(_checkout, Substitute.For<ISettingsService>(), SystemClock.Instance,
+        var controller = new TicketsSupportAdminController(_checkout, Substitute.For<ISettingsService>(), SystemClock.Instance,
                 users, NullLogger<TicketsSupportAdminController>.Instance);
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
@@ -153,9 +144,9 @@ public class TicketsSupportAdminControllerTests
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         controller.TempData = new TempDataDictionary(http, Substitute.For<ITempDataProvider>());
         controller.Url = Substitute.For<IUrlHelper>();
-        _checkout.SetResaleOpenAsync(Arg.Any<Guid>(), Arg.Any<bool>(), actorId, Arg.Any<CancellationToken>())
+        _checkout.SetResaleOpenAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(CheckoutMutationResult.Ok);
-        _checkout.DecideCompanionRequestAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<string?>(), actorId, Arg.Any<CancellationToken>())
+        _checkout.DecideCompanionRequestAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(CheckoutMutationResult.Ok);
         var method = controller.GetType().GetMethod(action)!;
         var command = method.GetParameters().Single(p => p.ParameterType == typeof(bool));
@@ -164,8 +155,7 @@ public class TicketsSupportAdminControllerTests
         var args = new List<object?>();
         foreach (var parameter in method.GetParameters())
             args.Add(parameter == command ? await BindParameterAsync(controller, parameter, fields)
-                : parameter.ParameterType == typeof(Guid) ? Guid.NewGuid()
-                : parameter.ParameterType == typeof(CancellationToken) ? TestContext.Current.CancellationToken : null);
+                : parameter.ParameterType == typeof(Guid) ? Guid.NewGuid() : null);
 
         var result = await (Task<IActionResult>)method.Invoke(controller, [.. args])!;
 
@@ -173,20 +163,14 @@ public class TicketsSupportAdminControllerTests
         {
             result.Should().BeOfType<BadRequestObjectResult>();
             _checkout.ReceivedCalls().Should().BeEmpty();
-            sync.ReceivedCalls().Should().BeEmpty();
-        }
-        else if (scheduledSync)
-        {
-            result.Should().BeOfType<RedirectResult>();
-            await sync.Received(1).SetScheduledSyncEnabledAsync(value, actorId, Arg.Any<CancellationToken>());
         }
         else
         {
             result.Should().BeOfType<RedirectToActionResult>();
             if (string.Equals(action, "SetResaleOpen", StringComparison.Ordinal))
-                await _checkout.Received(1).SetResaleOpenAsync(Arg.Any<Guid>(), value, actorId, Arg.Any<CancellationToken>());
+                await _checkout.Received(1).SetResaleOpenAsync(Arg.Any<Guid>(), value, Arg.Any<CancellationToken>());
             else
-                await _checkout.Received(1).DecideCompanionRequestAsync(Arg.Any<Guid>(), value, null, actorId, Arg.Any<CancellationToken>());
+                await _checkout.Received(1).DecideCompanionRequestAsync(Arg.Any<Guid>(), value, null, Arg.Any<CancellationToken>());
         }
     }
 
@@ -260,8 +244,7 @@ public class TicketsSupportAdminControllerTests
         var method = typeof(TicketBuyController).GetMethod(nameof(TicketBuyController.Start))!;
         var args = new List<object?>();
         foreach (var parameter in method.GetParameters())
-            args.Add(parameter.ParameterType == typeof(CancellationToken) ? TestContext.Current.CancellationToken
-                : await BindParameterAsync(controller, parameter, fields, CultureInfo.CurrentCulture));
+            args.Add(await BindParameterAsync(controller, parameter, fields, CultureInfo.CurrentCulture));
 
         var result = await (Task<IActionResult>)method.Invoke(controller, [.. args])!;
 
@@ -319,7 +302,7 @@ public class TicketsSupportAdminControllerTests
             .Returns(UserInfo.Create(new User { Id = actorId }, [], [], null));
         var zone = Substitute.For<IOrgTimeZone>();
         zone.Zone.Returns(DateTimeZone.Utc);
-        var controller = new TicketsSalesAdminController(_checkout, null!, Substitute.For<ISettingsService>(),
+        var controller = new TicketsSalesAdminController(_checkout, _recon, null!, Substitute.For<ISettingsService>(),
             Substitute.For<IGrantService>(), zone, SystemClock.Instance, users, NullLogger<TicketsSalesAdminController>.Instance);
         var registrations = new ServiceCollection().AddLogging();
         registrations.AddControllers();
@@ -356,14 +339,14 @@ public class TicketsSupportAdminControllerTests
             if (posted is null) fields.Remove(key);
             else fields[key] = posted;
         }
-        _checkout.SaveTicketingSettingsAsync(Arg.Any<TicketingSettingsSave>(), actorId, Arg.Any<CancellationToken>())
+        _checkout.SaveTicketingSettingsAsync(Arg.Any<TicketingSettingsSave>(), Arg.Any<CancellationToken>())
             .Returns(CheckoutMutationResult.Ok);
         var method = typeof(TicketsSalesAdminController).GetMethods().Single(m => string.Equals(m.Name, nameof(TicketsSalesAdminController.Edit), StringComparison.Ordinal)
             && m.GetParameters().Any(p => p.ParameterType == typeof(SalesEditForm)));
         var parameter = method.GetParameters().Single(p => p.ParameterType == typeof(SalesEditForm));
         var form = (SalesEditForm)(await BindParameterAsync(controller, parameter, fields))!;
 
-        var result = await controller.Edit(Guid.NewGuid(), form, Xunit.TestContext.Current.CancellationToken);
+        var result = await controller.Edit(Guid.NewGuid(), form);
 
         if (field != SettingsField.None)
         {
@@ -416,7 +399,7 @@ public class TicketsSupportAdminControllerTests
     }
 
     [HumansFact]
-    public async Task AdminOrder_PresentsTicketsByKindAndRefundsOldestFirst()
+    public async Task AdminOrder_Refunds_AreOldestFirst()
     {
         var order = new TicketCheckoutOrder { Id = Guid.NewGuid() };
         var adult = new TicketCheckoutTicket { Id = Guid.NewGuid(), Kind = TicketHolderKind.Adult, IssuedAt = Now };
@@ -426,10 +409,10 @@ public class TicketsSupportAdminControllerTests
         _checkout.RefreshOrderAsync(order.Id, Arg.Any<CancellationToken>()).Returns(order);
         _checkout.GetOrderDetailAsync(order.Id, Arg.Any<CancellationToken>())
             .Returns(new OrderDetail(order, [newer, older], [], [child, adult]));
-        var controller = new TicketsSalesAdminController(_checkout, null!, Substitute.For<ISettingsService>(),
+        var controller = new TicketsSalesAdminController(_checkout, _recon, null!, Substitute.For<ISettingsService>(),
             Substitute.For<IGrantService>(), Substitute.For<IOrgTimeZone>(), SystemClock.Instance, Substitute.For<IUserService>(), NullLogger<TicketsSalesAdminController>.Instance);
 
-        var result = (ViewResult)await controller.Order(order.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await controller.Order(order.Id);
         var detail = (OrderDetail)result.Model!;
 
         detail.Tickets.Should().Equal(adult, child);
@@ -446,7 +429,7 @@ public class TicketsSupportAdminControllerTests
         var approved = Row(TicketCompanionRequestState.Approved, Now + Duration.FromHours(2));
         _checkout.GetCompanionRequestsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([approved, pendingOld, pendingNew]);
 
-        var result = (ViewResult)await Controller().Companions(_sale.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Companions(_sale.Id);
 
         ((CompanionsViewModel)result.Model!).Rows.Should().Equal(pendingNew, pendingOld, approved);
     }
@@ -459,7 +442,7 @@ public class TicketsSupportAdminControllerTests
         var progress = new CancellationProgress(null, null, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, [failed, succeeded]);
         _checkout.GetCancellationProgressAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns(progress);
 
-        var result = (ViewResult)await Controller().Cancel(_sale.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Cancel(_sale.Id);
 
         ((CancelViewModel)result.Model!).Progress.RefundsSince.Should().Equal(succeeded, failed);
     }
@@ -467,17 +450,17 @@ public class TicketsSupportAdminControllerTests
     [HumansFact]
     public async Task Platforms_PresentsKeysInOrdinalOrder()
     {
-        _checkout.Platforms.Returns([new("z", false, null!), new("a", true, null!)]);
-        var controller = new TicketsSalesAdminController(_checkout, null!, Substitute.For<ISettingsService>(),
+        _recon.Platforms.Returns([new("z", false, null!), new("a", true, null!)]);
+        var controller = new TicketsSalesAdminController(_checkout, _recon, null!, Substitute.For<ISettingsService>(),
             Substitute.For<IGrantService>(), Substitute.For<IOrgTimeZone>(), SystemClock.Instance, Substitute.For<IUserService>(), NullLogger<TicketsSalesAdminController>.Instance);
 
-        var result = (ViewResult)await controller.Platforms(TestContext.Current.CancellationToken);
+        var result = (ViewResult)await controller.Platforms();
 
         ((PlatformsViewModel)result.Model!).Platforms.Select(platform => platform.Key).Should().Equal("a", "z");
     }
 
     [HumansFact]
-    public async Task PlatformStatus_OrdersRowsAndStartsReconciliationOnTheOldestLocalDay()
+    public async Task PlatformStatus_Reconciliation_StartsOnOldestDay()
     {
         var older = new TicketCheckoutOrder { Id = Guid.NewGuid(), CreatedAt = Instant.FromUtc(2027, 1, 9, 23, 30) };
         var newer = new TicketCheckoutOrder { Id = Guid.NewGuid(), CreatedAt = Now + Duration.FromDays(1) };
@@ -485,12 +468,12 @@ public class TicketsSupportAdminControllerTests
         var newRefund = new TicketCheckoutRefund { Id = Guid.NewGuid(), CreatedAt = Now + Duration.FromHours(1) };
         var ledger = new PlatformLedger(new("test", true, null!), [older, newer], [], [older, newer],
             [newRefund, oldRefund], [newRefund, oldRefund]);
-        _checkout.GetPlatformLedgerAsync("test", Arg.Any<CancellationToken>()).Returns(ledger);
+        _recon.GetPlatformLedgerAsync("test", Arg.Any<CancellationToken>()).Returns(ledger);
         var zone = Substitute.For<IOrgTimeZone>();
         zone.Zone.Returns(DateTimeZoneProviders.Tzdb["Europe/Madrid"]);
-        var controller = new TicketsPlatformAdminController(_checkout, Substitute.For<ISettingsService>(), zone, Substitute.For<IUserService>());
+        var controller = new TicketsPlatformAdminController(_checkout, _recon, Substitute.For<ISettingsService>(), zone, Substitute.For<IUserService>());
 
-        var result = (ViewResult)await controller.Index("test", TestContext.Current.CancellationToken);
+        var result = (ViewResult)await controller.Index("test");
         var model = (PlatformStatusViewModel)result.Model!;
 
         model.Ledger.Orders.Should().Equal(newer, older);
@@ -507,10 +490,10 @@ public class TicketsSupportAdminControllerTests
         var newer = new TicketCheckoutOrder { Id = Guid.NewGuid(), CreatedAt = Now + Duration.FromHours(1) };
         _checkout.GetOrdersForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([older, newer]);
         _checkout.GetTicketingSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns(_sale);
-        var controller = new TicketsSalesAdminController(_checkout, null!, Substitute.For<ISettingsService>(),
+        var controller = new TicketsSalesAdminController(_checkout, _recon, null!, Substitute.For<ISettingsService>(),
             Substitute.For<IGrantService>(), Substitute.For<IOrgTimeZone>(), SystemClock.Instance, Substitute.For<IUserService>(), NullLogger<TicketsSalesAdminController>.Instance);
 
-        var result = (ViewResult)await controller.Orders(_sale.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await controller.Orders(_sale.Id);
 
         var model = ((TicketingSettings, string, IReadOnlyList<TicketCheckoutOrder>))result.Model!;
         model.Item3.Should().Equal(newer, older);
@@ -526,13 +509,13 @@ public class TicketsSupportAdminControllerTests
         _checkout.GetOrdersForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([order]);
         _checkout.GetTicketsForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([newer, older]);
 
-        var result = (ViewResult)await Controller().Lookup("Target", TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Lookup("Target");
 
         ((LookupViewModel)result.Model!).Hits.Should().ContainSingle().Which.Tickets.Should().Equal(older, newer);
     }
 
     [HumansFact]
-    public async Task Ticket_PresentsDependentsByIssueTimeAndSelectsTheLatestOffer()
+    public async Task Ticket_SeveralOffers_SelectsLatest()
     {
         var order = new TicketCheckoutOrder { Id = Guid.NewGuid() };
         var ticket = new TicketCheckoutTicket { Id = Guid.NewGuid(), TicketingSettingsId = _sale.Id };
@@ -544,7 +527,7 @@ public class TicketsSupportAdminControllerTests
         _checkout.GetTicketsForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([newer, ticket, older]);
         _checkout.GetOffersForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([newOffer, oldOffer]);
 
-        var result = (ViewResult)await Controller().Ticket(order.Id, ticket.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Ticket(order.Id, ticket.Id);
 
         var model = (TicketAdminViewModel)result.Model!;
         model.Dependents.Should().Equal(older, newer);
@@ -560,7 +543,7 @@ public class TicketsSupportAdminControllerTests
         _checkout.GetOrdersForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([order]);
         _checkout.GetRefundsForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([older, newer]);
 
-        var result = (ViewResult)await Controller().Refunds(_sale.Id, null, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Refunds(_sale.Id, null);
 
         ((RefundsViewModel)result.Model!).Rows.Select(row => row.Refund).Should().Equal(newer, older);
     }
@@ -574,13 +557,13 @@ public class TicketsSupportAdminControllerTests
         var withdrawn = new TicketResaleOffer { Id = Guid.NewGuid(), OfferedAt = Now, WithdrawnAt = Now + Duration.FromHours(1), State = TicketResaleOfferState.Withdrawn };
         _checkout.GetOffersForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns([sold, newer, withdrawn, older]);
 
-        var result = (ViewResult)await Controller().Resale(_sale.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Resale(_sale.Id);
 
         ((ResaleViewModel)result.Model!).Rows.Select(row => row.Offer).Should().Equal(older, newer, withdrawn, sold);
     }
 
     [HumansFact]
-    public async Task Report_OrdersPriceGroupsPurposesAndStatesForDisplay()
+    public async Task Report_Groups_AreOrderedForDisplay()
     {
         var order = new TicketCheckoutOrder
         {
@@ -601,7 +584,7 @@ public class TicketsSupportAdminControllerTests
         _checkout.GetOffersForSettingsAsync(_sale.Id, Arg.Any<CancellationToken>()).Returns(
             [new() { State = TicketResaleOfferState.Sold }, new() { State = TicketResaleOfferState.Open }]);
 
-        var result = (ViewResult)await Controller().Report(_sale.Id, TestContext.Current.CancellationToken);
+        var result = (ViewResult)await Controller().Report(_sale.Id);
         var report = ((ReportViewModel)result.Model!).Report;
 
         report.ByPrice.Select(row => row.Label).Should().Equal("B", "A", "Z");

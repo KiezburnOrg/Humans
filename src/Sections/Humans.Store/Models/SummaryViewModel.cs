@@ -1,8 +1,6 @@
+using Humans.Settings.Contracts;
 using Humans.Store.Contracts;
 
 namespace Humans.Store.Models;
 
-internal sealed class SummaryViewModel
-{
-    public required SummaryDto Summary { get; init; }
-}
+internal sealed record SummaryViewModel(SummaryDto Summary, IReadOnlyList<EventSettingsInfo> Events);

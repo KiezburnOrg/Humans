@@ -1,10 +1,9 @@
+using System.Globalization;
 using Humans.Backdoor.Authentication;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using AwesomeAssertions;
 using Humans.Backdoor.Controllers;
-using Humans.Backdoor.Filters;
-using Humans.Base.Constants;
 using Humans.Issues.Contracts;
 using Humans.Users.Contracts;
 using Microsoft.AspNetCore.Http;
@@ -36,9 +35,9 @@ public class BackdoorIssuesControllerTests
     [InlineData(999, false)]
     [InlineData(0, true)]
     [InlineData(1, true)]
-    public void Json_triage_models_validate_defined_enum_values(int value, bool valid)
+    public void TriageJson_UndefinedEnumValue_IsInvalid(int value, bool valid)
     {
-        var status = JsonSerializer.Deserialize<UpdateIssueStatusModel>("{\"Status\":" + value + "}")!;
+        var status = JsonSerializer.Deserialize<UpdateIssueStatusModel>("{\"Status\":" + value.ToString(CultureInfo.InvariantCulture) + "}")!;
         var create = JsonSerializer.Deserialize<ApiCreateIssueModel>(
             JsonSerializer.Serialize(new { ReporterUserId = KeyOwnerId, Category = value }))!;
         create.Title = "Title";
@@ -49,7 +48,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public void Json_triage_status_requires_explicit_status()
+    public void TriageJson_NoStatus_IsInvalid()
     {
         Action deserialize = () => JsonSerializer.Deserialize<UpdateIssueStatusModel>("{}");
 
@@ -57,7 +56,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public void Json_issue_creation_requires_explicit_category()
+    public void CreateJson_NoCategory_IsInvalid()
     {
         Action deserialize = () => JsonSerializer.Deserialize<ApiCreateIssueModel>(
             "{\"ReporterUserId\":\"11111111-1111-1111-1111-111111111111\",\"Title\":\"Title\",\"Description\":\"Description\"}");
@@ -66,7 +65,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public void Json_issue_creation_requires_explicit_reporter()
+    public void CreateJson_NoReporter_IsInvalid()
     {
         Action deserialize = () => JsonSerializer.Deserialize<ApiCreateIssueModel>(
             "{\"Category\":0,\"Title\":\"Title\",\"Description\":\"Description\"}");
@@ -74,22 +73,20 @@ public class BackdoorIssuesControllerTests
         deserialize.Should().Throw<JsonException>().Which.Message.Should().Contain("ReporterUserId");
     }
 
-    [HumansTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Create_rejects_empty_or_unknown_reporter_before_filing(bool emptyId)
+    [HumansFact]
+    public async Task Create_UnknownReporter_IsRejected()
     {
+        _issues.CreateIssueAsync(default, default, default!, default!, default)
+            .ReturnsForAnyArgs(Task.FromResult<Guid?>(null));
         var result = await _sut.Create(new ApiCreateIssueModel
         {
-            ReporterUserId = emptyId ? Guid.Empty : Guid.NewGuid(),
+            ReporterUserId = Guid.NewGuid(),
             Category = IssueCategory.Bug,
             Title = "T",
             Description = "D",
         });
 
         result.Should().BeOfType<BadRequestObjectResult>();
-        await _issues.DidNotReceiveWithAnyArgs().CreateIssueAsync(
-            default, default, default!, default!, default);
     }
 
     public BackdoorIssuesControllerTests()
@@ -110,42 +107,6 @@ public class BackdoorIssuesControllerTests
                 },
             },
         };
-    }
-
-    [HumansFact]
-    public async Task AbandonedReadRequests_CancelIssueLoads()
-    {
-        var id = Guid.NewGuid();
-        using var request = new CancellationTokenSource();
-        _sut.HttpContext.RequestAborted = request.Token;
-        _issues.GetIssueListAsync(Arg.Any<IssueListFilter>(), Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return Task.FromResult<IReadOnlyList<IssueListSnapshot>>([]);
-            });
-        _issues.GetIssueByIdAsync(id, Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return Task.FromResult<IssueDetail?>(MakeDetail(id, KeyOwnerId));
-            });
-        _issues.GetThreadAsync(id, Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-            {
-                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
-                return Task.FromResult<IReadOnlyList<IssueThreadEvent>>([]);
-            });
-        Func<Task<IActionResult>>[] reads =
-        [() => _sut.List(null, null, null, null), () => _sut.Get(id), () => _sut.GetComments(id)];
-        foreach (var read in reads)
-            (await read()).Should().BeOfType<OkObjectResult>();
-        await request.CancelAsync();
-        foreach (var read in reads)
-        {
-            Func<Task> operation = async () => await read();
-            await operation.Should().ThrowAsync<OperationCanceledException>();
-        }
     }
 
     private static IssueListSnapshot MakeSnapshot(Guid? id = null) => new(
@@ -197,16 +158,16 @@ public class BackdoorIssuesControllerTests
         _issues
             .GetIssueListAsync(
                 capture is null ? Arg.Any<IssueListFilter>() : Arg.Do(capture),
-                Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
+                Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<IssueListSnapshot>>([]));
 
     [HumansFact]
-    public async Task Screenshot_streams_the_file_for_the_key_owner()
+    public async Task Screenshot_KeyOwner_StreamsFile()
     {
         var id = Guid.NewGuid();
         byte[] bytes = [1, 2, 3];
         _issues
-            .GetScreenshotAsync(id, Arg.Is<IssueViewer>(v => v.UserId == KeyOwnerId), Arg.Any<CancellationToken>())
+            .GetScreenshotAsync(id, Arg.Any<CancellationToken>())
             .Returns(new IssueScreenshot(bytes, "image/png"));
 
         var result = await _sut.Screenshot(id);
@@ -217,10 +178,10 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task Screenshot_is_404_when_the_issue_is_missing_or_out_of_reach()
+    public async Task Screenshot_MissingOrOutOfReach_Is404()
     {
         _issues
-            .GetScreenshotAsync(Arg.Any<Guid>(), Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
+            .GetScreenshotAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
             .Returns((IssueScreenshot?)null);
 
         var result = await _sut.Screenshot(Guid.NewGuid());
@@ -229,11 +190,11 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_points_ScreenshotUrl_at_the_key_authenticated_route()
+    public async Task List_ScreenshotUrl_UsesKeyRoute()
     {
         var snapshot = MakeSnapshot() with { ScreenshotStoragePath = "uploads/issues/x/y.png" };
         _issues
-            .GetIssueListAsync(Arg.Any<IssueListFilter>(), Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
+            .GetIssueListAsync(Arg.Any<IssueListFilter>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<IssueListSnapshot>>([snapshot]));
 
         var result = await _sut.List(status: null, category: null, section: null, assignee: null);
@@ -245,11 +206,11 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_returns_all_issues()
+    public async Task List_NoFilter_ReturnsAllIssues()
     {
         IReadOnlyList<IssueListSnapshot> issues = [MakeSnapshot(), MakeSnapshot(), MakeSnapshot()];
         _issues
-            .GetIssueListAsync(Arg.Any<IssueListFilter>(), Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
+            .GetIssueListAsync(Arg.Any<IssueListFilter>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(issues));
 
         var result = await _sut.List(status: null, category: null, section: null, assignee: null);
@@ -259,7 +220,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_filters_by_status()
+    public async Task List_StatusFilter_IsApplied()
     {
         IssueListFilter? captured = null;
         StubList(f => captured = f);
@@ -271,7 +232,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_filters_by_section()
+    public async Task List_SectionFilter_IsApplied()
     {
         IssueListFilter? captured = null;
         StubList(f => captured = f);
@@ -283,7 +244,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_filters_by_reporter()
+    public async Task List_ReporterFilter_IsApplied()
     {
         IssueListFilter? captured = null;
         StubList(f => captured = f);
@@ -296,7 +257,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_filters_by_search_text()
+    public async Task List_SearchText_IsApplied()
     {
         IssueListFilter? captured = null;
         StubList(f => captured = f);
@@ -308,7 +269,7 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task List_treats_blank_search_as_unset()
+    public async Task List_BlankSearch_IsUnset()
     {
         IssueListFilter? captured = null;
         StubList(f => captured = f);
@@ -320,10 +281,10 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task Get_returns_NotFound_for_missing_issue()
+    public async Task Get_MissingIssue_IsNotFound()
     {
         var id = Guid.NewGuid();
-        _issues.GetIssueByIdAsync(id, Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
+        _issues.GetIssueByIdAsync(id, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IssueDetail?>(null));
 
         var result = await _sut.Get(id);
@@ -332,11 +293,11 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task Get_includes_thread_with_comments_and_audit_events()
+    public async Task Get_ExistingIssue_IncludesThread()
     {
         var id = Guid.NewGuid();
         var reporterId = Guid.NewGuid();
-        _issues.GetIssueByIdAsync(id, Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
+        _issues.GetIssueByIdAsync(id, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IssueDetail?>(MakeDetail(id, reporterId)));
 
         IReadOnlyList<IssueThreadEvent> thread =
@@ -355,7 +316,7 @@ public class BackdoorIssuesControllerTests
                 Action: "IssueStatusChanged",
                 Description: "Status: Triage -> Open"),
         ];
-        _issues.GetThreadAsync(id, Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(thread));
+        _issues.GetThreadAsync(id, Arg.Any<CancellationToken>()).Returns(Task.FromResult(thread));
 
         var result = await _sut.Get(id);
 
@@ -376,16 +337,14 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task Create_files_for_the_named_reporter_and_records_the_key_owner_as_filer()
+    public async Task Create_NamedReporter_IsPassedOn()
     {
         var reporterId = Guid.NewGuid();
         var newIssueId = Guid.NewGuid();
-        _users.GetUserInfoAsync(reporterId, Arg.Any<CancellationToken>())
-            .Returns(UserInfo.Create(new User { Id = reporterId }, [], [], profile: null));
         _issues.CreateIssueAsync(
-                reporterId, IssueCategory.Bug, "T", "D", "Tickets", null, KeyOwnerId,
+                reporterId, IssueCategory.Bug, "T", "D", "Tickets", null,
                 Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(newIssueId));
+            .Returns(Task.FromResult<Guid?>(newIssueId));
 
         var result = await _sut.Create(new ApiCreateIssueModel
         {
@@ -399,7 +358,7 @@ public class BackdoorIssuesControllerTests
         var ok = result.Should().BeOfType<OkObjectResult>().Subject;
         ok.Value!.GetType().GetProperty("id")!.GetValue(ok.Value).Should().Be(newIssueId);
 
-        // The reporter is caller-supplied and can be anyone; the filer is the key owner.
+        // The reporter is caller-supplied and can be anyone; the filer is the caller, read by the service.
         await _issues.Received(1).CreateIssueAsync(
             reporterUserId: reporterId,
             category: IssueCategory.Bug,
@@ -407,36 +366,14 @@ public class BackdoorIssuesControllerTests
             description: "D",
             section: "Tickets",
             dueDate: null,
-            actorUserId: KeyOwnerId,
             ct: Arg.Any<CancellationToken>());
     }
 
     [HumansFact]
-    public async Task PostComment_attributes_the_comment_to_the_key_owner()
-    {
-        // Reporter-vs-handler classification (and its auto-reopen) is the service's
-        // invariant, derived from senderUserId — the controller only attributes.
-        var issueId = Guid.NewGuid();
-        _issues.PostCommentAsync(issueId, Arg.Any<IssueViewer>(), KeyOwnerId, "From the triage agent", false, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new IssueCommentResult(new IssueCommentInfo(
-                Guid.NewGuid(), "From the triage agent", Instant.FromUtc(2026, 4, 29, 12, 0)))));
-
-        var result = await _sut.PostComment(issueId, new PostIssueCommentModel { Content = "From the triage agent" });
-
-        result.Should().BeOfType<OkObjectResult>();
-        await _issues.Received(1).PostCommentAsync(
-            issueId, Arg.Any<IssueViewer>(),
-            senderUserId: KeyOwnerId,
-            content: "From the triage agent",
-            resolveOnPost: false,
-            ct: Arg.Any<CancellationToken>());
-    }
-
-    [HumansFact]
-    public async Task PostComment_returns_NotFound_when_issue_missing()
+    public async Task PostComment_MissingIssue_IsNotFound()
     {
         var issueId = Guid.NewGuid();
-        _issues.PostCommentAsync(issueId, Arg.Any<IssueViewer>(), KeyOwnerId, "Hello?", false, Arg.Any<CancellationToken>())
+        _issues.PostCommentAsync(issueId, "Hello?", false, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new IssueCommentResult(null, NotFound: true)));
 
         var result = await _sut.PostComment(issueId, new PostIssueCommentModel { Content = "Hello?" });
@@ -445,24 +382,10 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task UpdateStatus_records_the_key_owner_as_actor()
+    public async Task UpdateStatus_MissingIssue_IsNotFound()
     {
         var issueId = Guid.NewGuid();
-        _issues.UpdateStatusAsync(issueId, Arg.Any<IssueViewer>(), IssueStatus.Resolved, KeyOwnerId, Arg.Any<CancellationToken>())
-            .Returns(IssueMutationResult.Success());
-
-        var result = await _sut.UpdateStatus(issueId, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
-
-        result.Should().BeOfType<OkObjectResult>();
-        await _issues.Received(1).UpdateStatusAsync(
-            issueId, Arg.Any<IssueViewer>(), IssueStatus.Resolved, actorUserId: KeyOwnerId, ct: Arg.Any<CancellationToken>());
-    }
-
-    [HumansFact]
-    public async Task UpdateStatus_returns_NotFound_when_service_reports_missing()
-    {
-        var issueId = Guid.NewGuid();
-        _issues.UpdateStatusAsync(issueId, Arg.Any<IssueViewer>(), Arg.Any<IssueStatus>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>())
+        _issues.UpdateStatusAsync(issueId, Arg.Any<IssueStatus>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(IssueMutationResult.Missing("Issue not found.")));
 
         var result = await _sut.UpdateStatus(issueId, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
@@ -474,10 +397,10 @@ public class BackdoorIssuesControllerTests
     /// A rejected move is not a missing issue; every patch endpoint answers 422.
     /// </summary>
     [HumansFact]
-    public async Task UpdateStatus_returns_422_when_the_service_rejects_the_move()
+    public async Task UpdateStatus_MoveRejected_Is422()
     {
         var issueId = Guid.NewGuid();
-        _issues.UpdateStatusAsync(issueId, Arg.Any<IssueViewer>(), Arg.Any<IssueStatus>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>())
+        _issues.UpdateStatusAsync(issueId, Arg.Any<IssueStatus>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(IssueMutationResult.Refused("Cannot reopen a closed issue")));
 
         var result = await _sut.UpdateStatus(issueId, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
@@ -486,35 +409,15 @@ public class BackdoorIssuesControllerTests
         body.Value.Should().BeEquivalentTo(new { error = "Cannot reopen a closed issue" });
     }
 
-    [HumansTheory]
-    [InlineData("comment")]
-    [InlineData("status")]
-    [InlineData("assignee")]
-    [InlineData("section")]
-    [InlineData("github")]
-    public async Task Mutation_dependency_diagnostics_are_500_without_leaking_messages(string field)
+    [HumansFact]
+    public async Task PostComment_DependencyFailure_HidesMessage()
     {
         var id = Guid.NewGuid();
         var failure = new InvalidOperationException("Persistence property not found: private diagnostic");
-        _issues.PostCommentAsync(id, Arg.Any<IssueViewer>(), KeyOwnerId, "Body", false, Arg.Any<CancellationToken>())
+        _issues.PostCommentAsync(id, "Body", false, Arg.Any<CancellationToken>())
             .Returns(Task.FromException<IssueCommentResult>(failure));
-        _issues.UpdateStatusAsync(id, Arg.Any<IssueViewer>(), Arg.Any<IssueStatus>(), KeyOwnerId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<IssueMutationResult>(failure));
-        _issues.UpdateAssigneeAsync(id, Arg.Any<IssueViewer>(), Arg.Any<Guid?>(), KeyOwnerId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<IssueMutationResult>(failure));
-        _issues.UpdateSectionAsync(id, Arg.Any<IssueViewer>(), Arg.Any<string?>(), KeyOwnerId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<IssueMutationResult>(failure));
-        _issues.SetGitHubIssueNumberAsync(id, Arg.Any<IssueViewer>(), Arg.Any<int?>(), KeyOwnerId, Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<IssueMutationResult>(failure));
 
-        var result = field switch
-        {
-            "comment" => await _sut.PostComment(id, new PostIssueCommentModel { Content = "Body" }),
-            "status" => await _sut.UpdateStatus(id, new UpdateIssueStatusModel { Status = IssueStatus.Resolved }),
-            "assignee" => await _sut.UpdateAssignee(id, new UpdateIssueAssigneeModel()),
-            "section" => await _sut.UpdateSection(id, new UpdateIssueSectionModel()),
-            _ => await _sut.SetGitHubIssue(id, new SetIssueGitHubIssueModel())
-        };
+        var result = await _sut.PostComment(id, new PostIssueCommentModel { Content = "Body" });
 
         var response = result.Should().BeOfType<ObjectResult>().Subject;
         response.StatusCode.Should().Be(500);
@@ -522,10 +425,25 @@ public class BackdoorIssuesControllerTests
     }
 
     [HumansFact]
-    public async Task A_logged_service_failure_returns_500_instead_of_a_rule_refusal()
+    public async Task UpdateStatus_DependencyFailure_HidesMessage()
     {
         var id = Guid.NewGuid();
-        _issues.UpdateStatusAsync(id, Arg.Any<IssueViewer>(), Arg.Any<IssueStatus>(), KeyOwnerId, Arg.Any<CancellationToken>())
+        var failure = new InvalidOperationException("Persistence property not found: private diagnostic");
+        _issues.UpdateStatusAsync(id, Arg.Any<IssueStatus>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<IssueMutationResult>(failure));
+
+        var result = await _sut.UpdateStatus(id, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
+
+        var response = result.Should().BeOfType<ObjectResult>().Subject;
+        response.StatusCode.Should().Be(500);
+        JsonSerializer.Serialize(response.Value).Should().NotContain(failure.Message);
+    }
+
+    [HumansFact]
+    public async Task Mutation_ServiceFailure_Is500()
+    {
+        var id = Guid.NewGuid();
+        _issues.UpdateStatusAsync(id, Arg.Any<IssueStatus>(), Arg.Any<CancellationToken>())
             .Returns(IssueMutationResult.Failed("Failed to update status."));
 
         var result = await _sut.UpdateStatus(id, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
@@ -534,120 +452,20 @@ public class BackdoorIssuesControllerTests
     }
 
     /// <summary>
-    /// The queue is fetched as the key's owner, not as a full admin: a Board-only key holder
-    /// sees exactly what the Issues UI would show that person.
-    /// </summary>
-    [HumansFact]
-    public async Task List_reads_the_queue_as_the_key_owner()
-    {
-        WithRoles("Board");
-        StubList();
-
-        await _sut.List(status: null, category: null, section: null, assignee: null);
-
-        await _issues.Received(1).GetIssueListAsync(
-            Arg.Any<IssueListFilter>(),
-            Arg.Is<IssueViewer>(v =>
-                v.UserId == KeyOwnerId
-                && v.Roles.SequenceEqual(new[] { "Board" })
-                && !v.IsAdmin),
-            Arg.Any<CancellationToken>());
-    }
-
-    [HumansFact]
-    public async Task An_admin_key_owner_reads_the_queue_as_an_admin()
-    {
-        WithRoles(RoleNames.Admin);
-        StubList();
-
-        await _sut.List(status: null, category: null, section: null, assignee: null);
-
-        await _issues.Received(1).GetIssueListAsync(
-            Arg.Any<IssueListFilter>(),
-            Arg.Is<IssueViewer>(v => v.UserId == KeyOwnerId && v.IsAdmin),
-            Arg.Any<CancellationToken>());
-    }
-
-    /// <summary>
-    /// Each per-item route carries the same viewer the queue does, so a key cannot read or move
-    /// issues its own queue would never have listed; refusing on it is Issues' job, and
-    /// these pin that the controller hands it over.
-    /// </summary>
-    [HumansFact]
-    public async Task Reading_one_issue_carries_the_key_owners_viewer()
-    {
-        WithRoles("Board");
-        var issueId = Guid.NewGuid();
-        _issues.GetIssueByIdAsync(issueId, Arg.Any<IssueViewer>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<IssueDetail?>(null));
-
-        await _sut.Get(issueId);
-
-        await _issues.Received(1).GetIssueByIdAsync(issueId, BoardKeyOwner(), Arg.Any<CancellationToken>());
-    }
-
-    [HumansFact]
-    public async Task Commenting_carries_the_key_owners_viewer()
-    {
-        WithRoles("Board");
-        var issueId = Guid.NewGuid();
-        _issues.PostCommentAsync(
-                issueId, Arg.Any<IssueViewer>(), Arg.Any<Guid?>(), Arg.Any<string>(),
-                Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new IssueCommentResult(new IssueCommentInfo(
-                Guid.NewGuid(), "Body", Instant.FromUtc(2026, 4, 29, 12, 0)))));
-
-        await _sut.PostComment(issueId, new PostIssueCommentModel { Content = "Body" });
-
-        await _issues.Received(1).PostCommentAsync(
-            issueId, BoardKeyOwner(), KeyOwnerId, "Body",
-            Arg.Any<bool>(), Arg.Any<CancellationToken>());
-    }
-
-    [HumansFact]
-    public async Task Patching_carries_the_key_owners_viewer()
-    {
-        WithRoles("Board");
-        var issueId = Guid.NewGuid();
-
-        await _sut.UpdateStatus(issueId, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
-
-        await _issues.Received(1).UpdateStatusAsync(
-            issueId, BoardKeyOwner(), IssueStatus.Resolved, KeyOwnerId, Arg.Any<CancellationToken>());
-    }
-
-    /// <summary>
     /// Refusal is Issues' answer, not the controller's: an issue out of the key's reach comes
     /// back from the service as "not found", and the patch pipeline turns that into a 404.
     /// </summary>
     [HumansFact]
-    public async Task A_patch_on_an_issue_out_of_reach_is_a_404()
+    public async Task Patch_IssueOutOfReach_Is404()
     {
-        WithRoles("Board");
         var issueId = Guid.NewGuid();
-        _issues.UpdateStatusAsync(
-                issueId, Arg.Any<IssueViewer>(), Arg.Any<IssueStatus>(), Arg.Any<Guid?>(),
-                Arg.Any<CancellationToken>())
+        _issues.UpdateStatusAsync(issueId, Arg.Any<IssueStatus>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(IssueMutationResult.Missing("Issue not found.")));
 
         var result = await _sut.UpdateStatus(issueId, new UpdateIssueStatusModel { Status = IssueStatus.Resolved });
 
         result.Should().BeOfType<NotFoundResult>();
     }
-
-    /// <summary>The viewer <see cref="WithRoles"/>("Board") should produce.</summary>
-    private static IssueViewer BoardKeyOwner() =>
-        Arg.Is<IssueViewer>(v =>
-            v.UserId == KeyOwnerId && v.Roles.SequenceEqual(new[] { "Board" }) && !v.IsAdmin);
-
-    /// <summary>Re-installs the principal the auth filter would build for an owner in these roles.</summary>
-    private void WithRoles(params string[] roleNames) =>
-        _sut.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, KeyOwnerId.ToString()),
-                .. roleNames.Select(r => new Claim(ClaimTypes.Role, r))
-            ],
-            BackdoorApiKeyHandler.SchemeName));
 
     /// <summary>
     /// The raw query value reaches a SQL <c>LIMIT</c> through <see cref="IssueListFilter"/>,
@@ -658,7 +476,7 @@ public class BackdoorIssuesControllerTests
     [InlineData(0, 1)]
     [InlineData(50, 50)]
     [InlineData(5000, 1000)]
-    public async Task List_clamps_the_limit(int requested, int expected)
+    public async Task List_LargeLimit_IsClamped(int requested, int expected)
     {
         IssueListFilter? captured = null;
         StubList(f => captured = f);
