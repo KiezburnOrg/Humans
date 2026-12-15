@@ -192,6 +192,12 @@
   <data name="Common_NotProvided" xml:space="preserve">
     <value>No proporcionat</value>
   </data>
+  <data name="Privacy_Show" xml:space="preserve">
+    <value>Mostra</value>
+  </data>
+  <data name="Privacy_RevealTitle" xml:space="preserve">
+    <value>Privat: mostrar-ho queda registrat al registre d'auditoria</value>
+  </data>
   <data name="Common_Error" xml:space="preserve">
     <value>Hi ha hagut un error. Torna-ho a provar més tard.</value>
   </data>

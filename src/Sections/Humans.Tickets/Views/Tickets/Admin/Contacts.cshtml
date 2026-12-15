@@ -60,7 +60,14 @@
         </text>;
         Func<AttendeeImportDecision, IHtmlContent> emailCell = @<text>
             @{ var groupSize = 1 + (item.AdditionalAttendeeIds?.Count ?? 0); }
-            @(item.Email ?? "—")
+            @if (item.Email is null)
+            {
+                <text>—</text>
+            }
+            else
+            {
+                <private-value value="@item.Email" subject-type="TicketAttendee" subject-id="@item.AttendeeId" field="attendee email" />
+            }
             @if (groupSize > 1)
             {
                 <span class="badge text-bg-info ms-1" title="@groupSize tickets share this email">×@groupSize</span>
@@ -134,7 +141,7 @@
         </text>;
         var contactsTable = TableModel.For(Model.Rows)
             .Template("", contactActionsCell, o => o.NoSort())
-            .Template("Email", emailCell, sortBy: r => r.Email)
+            .Template("Email", emailCell)
             .Template("Name", nameCell, sortBy: r => r.AttendeeName)
             .Template("Decision", decisionCell, sortBy: r => r.Outcome)
             .Template("Target / Notes", targetNotesCell)

@@ -136,7 +136,11 @@
                         @field.Label
                     </dt>
                     <dd class="col-9">
-                        @if (!string.IsNullOrEmpty(field.LinkUrl))
+                        @if (field.Visibility == ContactFieldVisibility.BoardOnly)
+                        {
+                            <private-value value="@field.Value" subject-id="@Model.UserId" field="@field.Label" />
+                        }
+                        else if (!string.IsNullOrEmpty(field.LinkUrl))
                         {
                             <a href="@field.LinkUrl" target="_blank" rel="noopener noreferrer">@field.Value</a>
                         }

@@ -172,6 +172,7 @@ internal sealed class ConsentReviewQueueController(
         return new ConsentReviewQueueItemViewModel
         {
             UserId = info.Id,
+            BurnerName = info.BurnerName,
             LegalName = info.FullName,
             Email = info.Email ?? string.Empty,
             ProfileCreatedAt = info.Profile!.CreatedAt,

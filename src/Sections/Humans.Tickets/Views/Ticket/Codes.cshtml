@@ -106,7 +106,7 @@
             @if (item.RedeemedByName != null)
             {
                 <text>@item.RedeemedByName</text>
-                <br /><small class="text-muted">@item.RedeemedByEmail</small>
+                <br /><small class="text-muted"><private-value value="@item.RedeemedByEmail" subject-label="@($"order {item.RedeemedOrderVendorId}")" subject-type="TicketOrder" field="code redeemer email" /></small>
             }
             else
             {

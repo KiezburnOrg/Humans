@@ -3749,3 +3749,10 @@ summary:focus-visible,
 #main-content:focus {
     outline: none;
 }
+
+/* Kiez Burn fork: an email body opened through <private-value as-frame>. */
+.private-value .outbox-message-frame {
+    width: 100%;
+    min-height: 300px;
+    border: none;
+}

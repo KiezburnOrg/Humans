@@ -61,6 +61,10 @@ public sealed class Section : SectionBase, ISectionAdminNav, ISectionChrome, ISe
         // Temporary: goes when Budget's and Events' history tables are dropped.
         services.AddScoped<ITemporaryAuditImport>(sp => sp.GetRequiredService<AuditLogService>());
 
+        // Kiez Burn fork: audited reveals of private values (KiezBurn.cs).
+        services.AddSingleton<IAuditActionContributor, KiezBurnAuditAuditActions>();
+        services.AddScoped<PrivateRevealService>();
+
         services.AddScoped<AuditViewerService>();
         services.AddScoped<IAuditViewerService>(sp => sp.GetRequiredService<AuditViewerService>());
     }

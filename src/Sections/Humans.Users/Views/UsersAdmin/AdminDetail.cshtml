@@ -25,7 +25,7 @@
                     </div>
                     <div class="col-md-10">
                         <h4><vc:human user-id="@Model.UserId" /></h4>
-                        <p class="text-muted mb-1">@Model.Email</p>
+                        <p class="text-muted mb-1"><private-value value="@Model.Email" subject-id="@Model.UserId" field="email" /></p>
                         <span class="badge @stateBadgeClass">@stateLabel</span>
                         <vc:user-parts slot="@Humans.Base.Interfaces.UserPartSlots.NameBadge" user-id="@Model.UserId" view-mode="@ProfileCardViewMode.Admin" />
                         @if ((await AuthService.AuthorizeAsync(User, PolicyNames.BoardOrAdmin)).Succeeded)
@@ -83,7 +83,7 @@
             <div class="card mb-4">
                 <div class="card-header">@Localizer["Users_AdminHuman_AdminNotes"]</div>
                 <div class="card-body">
-                    <p class="mb-0 pre-wrap">@Model.AdminNotes</p>
+                    <p class="mb-0 pre-wrap"><private-value value="@Model.AdminNotes" subject-id="@Model.UserId" field="admin notes" /></p>
                     <small class="text-muted mt-2 d-block">@Localizer["Users_AdminHuman_AdminNotesGdprHint"]</small>
                 </div>
             </div>
@@ -124,7 +124,7 @@
                         {
                             <li class="list-group-item">
                                 <div class="d-flex justify-content-between align-items-start">
-                                    <code class="text-break">@email.Email</code>
+                                    <code class="text-break"><private-value value="@email.Email" subject-id="@Model.UserId" field="email" /></code>
                                     <div class="d-flex gap-1 flex-shrink-0 ms-2">
                                         @if (email.IsVerified)
                                         {

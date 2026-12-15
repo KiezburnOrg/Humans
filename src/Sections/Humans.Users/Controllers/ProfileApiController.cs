@@ -120,7 +120,9 @@ internal sealed class ProfileApiController(
     {
         var accessLevel = await contactFieldService.GetViewerAccessLevelAsync(userId);
         var visibleEmails = await userEmailService.GetVisibleEmailsAsync(userId, accessLevel);
+        // Kiez Burn fork: Board-only details are a reveal on the profile, never a picker line.
         var visibleEmail = visibleEmails
+            .Where(e => e.Visibility != ContactFieldVisibility.BoardOnly)
             .OrderByDescending(e => e.IsPrimary)
             .ThenBy(e => e.Email, StringComparer.OrdinalIgnoreCase)
             .Select(e => e.Email)
@@ -135,6 +137,7 @@ internal sealed class ProfileApiController(
 #pragma warning disable CS0618 // UserEmail is the email source; the obsolete Email type is skipped.
             .Where(f => f.FieldType is not ContactFieldType.Email)
 #pragma warning restore CS0618
+            .Where(f => f.Visibility != ContactFieldVisibility.BoardOnly)
             .OrderBy(f => GetContactFieldDisplayPriority(f.FieldType))
             .ThenBy(f => f.Label, StringComparer.OrdinalIgnoreCase)
             .ThenBy(f => f.Value, StringComparer.OrdinalIgnoreCase)

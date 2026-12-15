@@ -44,7 +44,7 @@
                 @<text>
                     <vc:human user-id="@item.Assignment.UserId" link="Admin" />
                     <br />
-                    <small class="text-muted">@(item.Assignment.UserEmail ?? string.Empty)</small>
+                    <small class="text-muted"><private-value value="@item.Assignment.UserEmail" subject-id="@item.Assignment.UserId" field="email" /></small>
                 </text>;
             Func<AdminSystemRoleViewModel, IHtmlContent> roleCell =
                 @<text><strong>@item.Assignment.RoleName</strong></text>;

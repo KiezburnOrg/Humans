@@ -40,7 +40,7 @@ else
                 }
                 else
                 {
-                    <span>Shared email: <code class="ms-1">@row.SharedEmail</code></span>
+                    <span>Shared email: <code class="ms-1"><private-value value="@row.SharedEmail" subject-id="@row.AccountA.UserId" field="email" /></code></span>
                     <span class="badge bg-info text-dark ms-2">Detected duplicate</span>
                 }
                 @if (row.AlreadyMerged)

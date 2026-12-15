@@ -19,7 +19,7 @@
         }
         else
         {
-            @item.UserEmail
+            <private-value value="@item.UserEmail" subject-type="GoogleSyncLog" subject-label="an unlinked sync entry" field="email" />
         }
     </text>;
     Func<GoogleSyncLogView, IHtmlContent> actionCell =

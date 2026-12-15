@@ -13,7 +13,7 @@
         Func<OrderRow, IHtmlContent> orderIdCell =
             @<text><small><code>@item.VendorOrderId</code></small></text>;
         Func<OrderRow, IHtmlContent> emailCell =
-            @<text><small>@item.BuyerEmail</small></text>;
+            @<text><small><private-value value="@item.BuyerEmail" subject-id="@item.MatchedUserId" subject-label="@($"order {item.VendorOrderId}")" field="buyer email" /></small></text>;
         Func<OrderRow, IHtmlContent> discountCell = @<text>
             @if (item.DiscountAmount.HasValue)
             {

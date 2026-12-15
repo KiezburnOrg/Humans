@@ -323,7 +323,7 @@ public class PersonSearchMatcherTests
 
         var match = PersonSearchMatcher.Match(human, "handle", fields);
         match.Should().NotBeNull();
-        match.Snippet.Should().Be("handle-first");
+        (match.Snippet ?? match.MatchedEmail).Should().Be("handle-first");
     }
 
     [HumansFact]
@@ -337,6 +337,36 @@ public class PersonSearchMatcherTests
         PersonSearchMatcher.Match(pub, "public@example", PersonSearchFields.Bio).Should().NotBeNull();
         PersonSearchMatcher.Match(priv, "login@example", PersonSearchFields.Bio).Should().BeNull();
         PersonSearchMatcher.Match(priv, "login@example", PersonSearchFields.AdminAll).Should().NotBeNull();
+    }
+
+    /// <summary>Kiez Burn fork: a private hit rides only in <c>MatchedEmail</c>, which views show behind a reveal.</summary>
+    [HumansFact]
+    public void Match_PrivateValue_StaysOutOfSnippet()
+    {
+        var human = Human(burnerName: "Sparkle",
+            emails: [("login@example.com", true, ContactFieldVisibility.BoardOnly)],
+            contactFields: [("privatehandle", ContactFieldVisibility.BoardOnly)]);
+
+        var email = PersonSearchMatcher.Match(human, "login@example", PersonSearchFields.AdminAll)!;
+        var contact = PersonSearchMatcher.Match(human, "privatehandle", PersonSearchFields.AdminAll)!;
+
+        email.Snippet.Should().BeNull();
+        email.MatchedEmail.Should().Be("login@example.com");
+        contact.Snippet.Should().BeNull();
+        contact.MatchedEmail.Should().Be("privatehandle");
+    }
+
+    /// <summary>A public email is the member's own choice: it shows as the snippet, with no reveal.</summary>
+    [HumansFact]
+    public void Match_PublicEmail_ShowsAsSnippet()
+    {
+        var human = Human(burnerName: "Sparkle",
+            emails: [("public@example.com", true, ContactFieldVisibility.AllActiveProfiles)]);
+
+        var match = PersonSearchMatcher.Match(human, "public@example", PersonSearchFields.Bio)!;
+
+        match.Snippet.Should().Be("public@example.com");
+        match.MatchedEmail.Should().BeNull();
     }
 
     [HumansTheory]

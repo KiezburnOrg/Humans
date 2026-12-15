@@ -12,6 +12,7 @@ internal sealed class ConsentReviewQueueIndexViewModel
 internal sealed class ConsentReviewQueueItemViewModel
 {
     public Guid UserId { get; set; }
+    public string BurnerName { get; set; } = string.Empty;
     public string LegalName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public Instant ProfileCreatedAt { get; set; }

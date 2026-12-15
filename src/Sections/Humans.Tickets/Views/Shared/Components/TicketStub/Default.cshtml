@@ -36,7 +36,7 @@
         <div class="ticket-stub-name">@Model.AttendeeName</div>
         @if (!string.IsNullOrEmpty(Model.AttendeeEmail))
         {
-            <div class="ticket-stub-email">@Model.AttendeeEmail</div>
+            <div class="ticket-stub-email"><private-value value="@Model.AttendeeEmail" subject-id="@((Guid?)ViewData["StubOwnerId"])" subject-label="@($"the ticket of {Model.AttendeeName}")" field="attendee email" /></div>
         }
         @if (isCheckedIn)
         {

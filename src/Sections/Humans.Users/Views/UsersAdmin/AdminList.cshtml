@@ -108,10 +108,7 @@ else
                     <div class="flex-grow-1">
                         <div class="d-flex align-items-center gap-2 flex-wrap">
                             <strong><vc:human user-id="@human.UserId" link="Admin" /></strong>
-                            @if (!string.IsNullOrEmpty(human.Email))
-                            {
-                                <small class="text-muted">@human.Email</small>
-                            }
+                            <small class="text-muted"><private-value value="@human.Email" subject-id="@human.UserId" field="email" /></small>
                             <span class="badge @StatusBadgeExtensions.GetMembershipStatusBadgeClass(human.StatusLabel)">
                                 @human.StatusLabel
                             </span>

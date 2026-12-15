@@ -8,7 +8,7 @@
     var netMinor = o.TotalMinor - o.RefundedMinor - o.ChargedBackMinor;
     var canRefund = o.State == TicketCheckoutOrderState.Paid && Model.RefundableMinor > 0;
 
-    Func<TicketCheckoutOrderLine, IHtmlContent> holderCell = @<text>@item.HolderName @if (item.HolderUserId is { } aid) { <span class="small">(<vc:human user-id="@aid" link="Admin" />)</span> } <span class="small d-block">@item.HolderEmail</span></text>;
+    Func<TicketCheckoutOrderLine, IHtmlContent> holderCell = @<text>@item.HolderName @if (item.HolderUserId is { } aid) { <span class="small">(<vc:human user-id="@aid" link="Admin" />)</span> } <span class="small d-block"><private-value value="@item.HolderEmail" subject-type="TicketOrder" subject-id="@o.Id" field="holder email" /></span></text>;
     var lines = TableModel.For(o.Lines)
         .Column("Line", l => l.Description)
         .Template("Holder", holderCell, c => c.NoSort())
@@ -20,7 +20,7 @@
         .Empty("This order has no lines.")
         .Build();
 
-    Func<TicketCheckoutTicket, IHtmlContent> ticketHolderCell = @<text>@item.HolderName @if (item.HolderUserId is { } hid) { <span class="small">(<vc:human user-id="@hid" link="Admin" />)</span> } <span class="small d-block">@item.HolderEmail</span></text>;
+    Func<TicketCheckoutTicket, IHtmlContent> ticketHolderCell = @<text>@item.HolderName @if (item.HolderUserId is { } hid) { <span class="small">(<vc:human user-id="@hid" link="Admin" />)</span> } <span class="small d-block"><private-value value="@item.HolderEmail" subject-type="Ticket" subject-id="@item.Id" field="holder email" /></span></text>;
     Func<TicketCheckoutTicket, IHtmlContent> codeCell = @<text><a asp-controller="TicketsSupportAdmin" asp-action="Ticket" asp-route-orderId="@o.Id" asp-route-ticketId="@item.Id"><code>@item.Barcode</code></a></text>;
     Func<TicketCheckoutTicket, IHtmlContent> ticketStateCell = @<text><status-badge value="@item.State" /> <span class="small">@item.VoidReason</span></text>;
     var tickets = TableModel.For(Model.Tickets)
@@ -107,7 +107,7 @@
             <div class="card-body">
                 <dl class="row mb-0">
                     <dt class="col-5">Buyer</dt>
-                    <dd class="col-7">@o.BuyerName <span class="small">(<vc:human user-id="@o.BuyerUserId" link="Admin" />)</span><span class="small d-block text-break">@o.BuyerEmail</span></dd>
+                    <dd class="col-7">@o.BuyerName <span class="small">(<vc:human user-id="@o.BuyerUserId" link="Admin" />)</span><span class="small d-block text-break"><private-value value="@o.BuyerEmail" subject-id="@o.BuyerUserId" field="buyer email" /></span></dd>
                     <dt class="col-5">Created</dt>
                     <dd class="col-7">@o.CreatedAt.ToDateTime()</dd>
                     <dt class="col-5">Paid</dt>

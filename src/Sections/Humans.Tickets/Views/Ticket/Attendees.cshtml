@@ -63,7 +63,7 @@
 
         var table = TableModel.For(Model.Attendees)
             .Column("Name", a => a.AttendeeName, c => c.Sort("name"))
-            .Column("Email", a => a.AttendeeEmail, c => c.Sort("email").Css("small"))
+            .Template("Email", @<text><private-value value="@item.AttendeeEmail" subject-id="@item.MatchedUserId" subject-label="@($"order {item.VendorOrderId}")" field="attendee email" /></text>, c => c.Sort("email").Css("small"))
             .Column("Ticket Type", a => a.TicketTypeName,
                 c => c.Sort("type").SelectFilter(Model.AvailableTicketTypes, "filterTicketType", Model.FilterTicketType))
             .Template("Price", priceCell, c => c.Sort("price", descendingFirst: true))

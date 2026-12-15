@@ -56,13 +56,15 @@
                                 <tr class="collapse" id="@collapseId">
                                     <td colspan="3" class="p-0">
                                         <div class="p-3 bg-light border-top">
+                                            @* Kiez Burn fork: someone else's address and mail are audited reveals. *@
                                             @if (msg.HtmlBody is null)
                                             {
-                                                <span class="text-muted">@Localizer["Email_Outbox_BodyHidden", msg.RecipientEmail]</span>
+                                                var hidden = Localizer["Email_Outbox_BodyHidden"].Value.Split("{0}");
+                                                <span class="text-muted">@hidden[0]<private-value value="@msg.RecipientEmail" subject-id="@(msg.UserId ?? humanId)" field="email" />@(hidden.Length > 1 ? hidden[1] : null)</span>
                                             }
                                             else
                                             {
-                                                <iframe class="outbox-message-frame" srcdoc="@msg.HtmlBody" sandbox="" style="width:100%;border:none;min-height:300px;"></iframe>
+                                                <private-value value="@msg.HtmlBody" subject-id="@(msg.UserId ?? humanId)" field="sent email" as-frame="true" />
                                             }
                                         </div>
                                     </td>
