@@ -33,7 +33,7 @@
                 {
                     var hasLegalName = !string.IsNullOrWhiteSpace(item.LegalName);
                     <div class="list-group-item">
-                        <div class="d-flex justify-content-between align-items-center">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
                             <div class="d-flex align-items-center">
                                 @if (hasLegalName)
                                 {
@@ -54,7 +54,7 @@
                                     <small class="ms-2 text-muted">@item.Email</small>
                                 }
                             </div>
-                            <div class="text-end">
+                            <div class="text-end ms-auto">
                                 <vc:user-parts slot="@Humans.Base.Interfaces.UserPartSlots.NameBadge" user-id="@item.UserId" view-mode="@ProfileCardViewMode.Admin" />
                                 @if (item.RequiredConsentCount > 0)
                                 {
@@ -87,7 +87,7 @@
                 {
                     var hasLegalName = !string.IsNullOrWhiteSpace(item.LegalName);
                     <div class="list-group-item list-group-item-danger">
-                        <div class="d-flex justify-content-between align-items-center">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
                             <div class="d-flex align-items-center">
                                 @if (hasLegalName)
                                 {
@@ -108,7 +108,7 @@
                                     <small class="ms-2 text-muted">@item.Email</small>
                                 }
                             </div>
-                            <div class="text-end">
+                            <div class="text-end ms-auto">
                                 <vc:user-parts slot="@Humans.Base.Interfaces.UserPartSlots.NameBadge" user-id="@item.UserId" view-mode="@ProfileCardViewMode.Admin" />
                                 <span class="badge bg-danger">@Localizer["Consent_Queue_FlaggedBadge"]</span>
                                 @if (item.RequiredConsentCount > 0)
