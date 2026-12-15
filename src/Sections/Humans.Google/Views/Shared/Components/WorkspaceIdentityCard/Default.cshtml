@@ -12,7 +12,16 @@
         </div>
         <div class="d-flex justify-content-between small text-muted mb-2">
             <span>Google service email:</span>
-            <code class="text-break ms-2">@(Model.GoogleEmail ?? "—")</code>
+            <code class="text-break ms-2">
+                @if (Model.GoogleEmail is null)
+                {
+                    @:—
+                }
+                else
+                {
+                    <private-value value="@Model.GoogleEmail" subject-id="@Model.UserId" field="Google service email" />
+                }
+            </code>
         </div>
         @if (Model.IsAdmin)
         {
