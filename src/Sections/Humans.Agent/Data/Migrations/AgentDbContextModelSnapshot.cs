@@ -18,7 +18,7 @@ namespace Humans.Agent.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -97,6 +97,9 @@ namespace Humans.Agent.Data.Migrations
                         .HasColumnType("integer");
 
                     b.Property<int>("PromptTokens")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("RequestTokens")
                         .HasColumnType("integer");
 
                     b.Property<string>("Role")

@@ -214,10 +214,12 @@ internal sealed class AgentService : IAgentService
         public int OutputTokens;
         public int CacheReadTokens;
         public int CacheCreationTokens;
+        public int? FirstRequestTokens;
 
         public void Include(LLMUsage current, LLMUsage? previous)
         {
             Model = current.Model ?? Model;
+            FirstRequestTokens ??= current.InputTokens + current.CacheReadTokens + current.CacheCreationTokens;
             PromptTokens += current.InputTokens - (previous?.InputTokens ?? 0);
             OutputTokens += current.OutputTokens - (previous?.OutputTokens ?? 0);
             CacheReadTokens += current.CacheReadTokens - (previous?.CacheReadTokens ?? 0);
@@ -428,6 +430,7 @@ internal sealed class AgentService : IAgentService
             PromptTokens = usage.InputTokensIncludingCacheWrites,
             OutputTokens = usage.OutputTokens,
             CachedTokens = usage.CacheReadTokens,
+            RequestTokens = usage.FirstRequestTokens,
             Model = usage.Model ?? string.Empty,
             DurationMs = durationMs,
             FetchedDocs = fetchedDocs.ToArray(),
@@ -605,6 +608,7 @@ internal sealed class AgentService : IAgentService
             PromptTokens = usage?.InputTokensIncludingCacheWrites ?? 0,
             OutputTokens = usage?.OutputTokens ?? 0,
             CachedTokens = usage?.CacheReadTokens ?? 0,
+            RequestTokens = usage?.FirstRequestTokens,
             Model = model,
             Outcome = reason
         }, ct);
@@ -714,8 +718,25 @@ internal sealed class AgentService : IAgentService
                 Text: m.Content))
             .ToList();
 
-        // Measure the system prompt with the real tokenizer (count_tokens). This is a diagnostic
-        // nicety — a failed/rate-limited count renders as null; request cancellation propagates.
+        // What the provider reported for the latest turn beats an estimate: no extra API call.
+        var recorded = conversation.Messages
+            .Where(m => m.RequestTokens is not null)
+            .MaxBy(m => m.CreatedAt);
+        if (recorded is not null)
+        {
+            return new AgentPromptPreview(
+                Model: recorded.Model,
+                SystemPrompt: systemPrompt,
+                UserContextTail: tail,
+                Tools: tools,
+                ReplayedHistory: replayed,
+                SystemPromptTokens: null,
+                RecordedRequestTokens: recorded.RequestTokens,
+                RecordedAt: recorded.CreatedAt);
+        }
+
+        // Older turns recorded no request size: estimate the system prompt with the real tokenizer (count_tokens).
+        // A diagnostic nicety — a failed/rate-limited count renders as null; request cancellation propagates.
         int? systemPromptTokens = null;
         try
         {

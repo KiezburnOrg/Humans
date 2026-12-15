@@ -19,7 +19,11 @@
 <details class="mb-4" open>
     <summary class="h5">
         System prompt
-        @if (Model.SystemPromptTokens is { } tokens)
+        @if (Model.RecordedRequestTokens is { } sent)
+        {
+            <span class="badge bg-secondary ms-2" title="The whole first request of the latest turn, as Anthropic reported it">@sent.ToString("N0") tokens sent</span>
+        }
+        else if (Model.SystemPromptTokens is { } tokens)
         {
             <span class="badge bg-secondary ms-2" title="System block measured via Anthropic's count_tokens API; includes a few tokens of minimal request framing">≈ @tokens.ToString("N0") tokens</span>
         }
@@ -28,9 +32,13 @@
             <span class="badge bg-light text-muted border ms-2" title="Anthropic token-count API was unavailable">token count unavailable</span>
         }
     </summary>
-    @if (Model.SystemPromptTokens is not null)
+    @if (Model.RecordedRequestTokens is not null)
     {
-        <div class="small text-muted mt-1">Measured via Anthropic's token-count API for <code>@Model.Model</code>.</div>
+        <div class="small text-muted mt-1">As Anthropic reported for the latest turn's first request (@Model.RecordedAt?.ToInvariantTimestamp() UTC): system prompt, tools, user context, history and question together.</div>
+    }
+    else if (Model.SystemPromptTokens is not null)
+    {
+        <div class="small text-muted mt-1">Estimated with Anthropic's token-count API for <code>@Model.Model</code>: this conversation's turns predate recorded request sizes.</div>
     }
     <pre class="bg-light border rounded p-3 small mt-2" style="white-space: pre-wrap; max-height: 60vh; overflow: auto;">@Model.SystemPrompt</pre>
 </details>

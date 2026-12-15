@@ -22,6 +22,12 @@ internal sealed class AgentMessage
     public int OutputTokens { get; set; }
     public int CachedTokens { get; set; }
 
+    /// <summary>
+    /// The whole input of the turn's first request as the provider reported it (uncached, cache read and cache
+    /// written): what one prompt costs to send. Null for turns recorded before it was kept.
+    /// </summary>
+    public int? RequestTokens { get; set; }
+
     public string Model { get; set; } = string.Empty;
     public int DurationMs { get; set; }
 
