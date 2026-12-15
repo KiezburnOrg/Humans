@@ -93,10 +93,12 @@
                 <span class="text-danger" title="@item.LastError">@item.LastError[..Math.Min(80, item.LastError.Length)]@(item.LastError.Length > 80 ? "…" : "")</span>
             }
         </text>;
+        Func<EmailOutboxMessageDto, IHtmlContent> addressCell =
+            @<text><private-value value="@item.RecipientEmail" subject-type="@(item.UserId.HasValue ? "User" : "EmailOutboxMessage")" subject-id="@(item.UserId ?? item.Id)" field="email" /></text>;
         var outboxTable = TableModel.For(stats.RecentMessages)
             .Template("Name", recipientCell)
             .Column("Template", r => r.TemplateName, o => o.Code().Css("small"))
-            .Column("Email Address", r => r.RecipientEmail, c => c.Css("small"))
+            .Template("Email Address", addressCell, c => c.Css("small"))
             .Template("Status", statusCell)
             .Column("Queued At", r => r.CreatedAt.ToInvariantTimestamp(), c => c.Css("text-nowrap small"))
             .Template("Sent At", sentAtCell, c => c.Css("text-nowrap small"))

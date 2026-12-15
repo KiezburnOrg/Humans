@@ -65,18 +65,8 @@
                 {
                     <dt class="col-3">@Localizer["Users_Profile_EmergencyContact"]</dt>
                     <dd class="col-9">
-                        @if (!string.IsNullOrEmpty(Model.EmergencyContactName))
-                        {
-                            @Model.EmergencyContactName
-                        }
-                        @if (!string.IsNullOrEmpty(Model.EmergencyContactRelationship))
-                        {
-                            <text> (@Model.EmergencyContactRelationship)</text>
-                        }
-                        @if (!string.IsNullOrEmpty(Model.EmergencyContactPhone))
-                        {
-                            <text> — </text><a href="tel:@Model.EmergencyContactPhone">@Model.EmergencyContactPhone</a>
-                        }
+                        <private-value value="@string.Join(" — ", new[] { string.IsNullOrEmpty(Model.EmergencyContactRelationship) ? Model.EmergencyContactName : $"{Model.EmergencyContactName} ({Model.EmergencyContactRelationship})", Model.EmergencyContactPhone }.Where(s => !string.IsNullOrWhiteSpace(s)))"
+                                       subject-id="@Model.UserId" field="emergency contact" />
                     </dd>
                 }
 
@@ -87,7 +77,7 @@
                         @Localizer["Users_CommPrefs_Email"]
                     </dt>
                     <dd class="col-9">
-                        <a href="mailto:@email.Email">@email.Email</a>
+                        <private-value value="@email.Email" subject-id="@Model.UserId" field="email" />
                         @if (email.IsPrimary)
                         {
                             <span class="badge bg-primary ms-1" title="@Localizer["Users_Profile_NotificationTarget"]" data-bs-toggle="tooltip"><i class="fa-solid fa-bell" data-decorative></i> @Localizer["Users_Profile_NotificationTargetShort"]</span>
@@ -102,7 +92,7 @@
                 @if (!string.IsNullOrEmpty(Model.BoardNotes))
                 {
                     <dt class="col-3">@Localizer["Users_Profile_BoardNotes"]</dt>
-                    <dd class="col-9 pre-line">@Model.BoardNotes</dd>
+                    <dd class="col-9 pre-line"><private-value value="@Model.BoardNotes" subject-id="@Model.UserId" field="board notes" /></dd>
                 }
             </dl>
         </div>

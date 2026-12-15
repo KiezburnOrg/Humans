@@ -18,7 +18,7 @@
     <dt class="col-sm-3">Amount / fee / net</dt>
     <dd class="col-sm-9">@StripeMoneyFormat.Show(t.Amount, t.Currency, signed: true) / @StripeMoneyFormat.Show(t.Fee, t.Currency) / @StripeMoneyFormat.Show(t.Net, t.Currency, signed: true)</dd>
     <dt class="col-sm-3">Description</dt><dd class="col-sm-9">@t.Description</dd>
-    <dt class="col-sm-3">Buyer</dt><dd class="col-sm-9">@t.CustomerName @t.CustomerEmail</dd>
+    <dt class="col-sm-3">Buyer</dt><dd class="col-sm-9">@t.CustomerName <private-value value="@t.CustomerEmail" subject-type="StripeTransaction" subject-label="@t.Id" field="buyer email" /></dd>
     <dt class="col-sm-3">Source</dt><dd class="col-sm-9"><code>@t.SourceId</code></dd>
     <dt class="col-sm-3">PaymentIntent</dt>
     <dd class="col-sm-9">

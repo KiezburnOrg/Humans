@@ -33,7 +33,7 @@
                         {
                             <span class="small">(<vc:human user-id="@holder" link="Admin" />)</span>
                         }
-                        <span class="small d-block">@t.HolderEmail</span>
+                        <span class="small d-block"><private-value value="@t.HolderEmail" subject-type="Ticket" subject-id="@t.Id" field="holder email" /></span>
                     </dd>
                     <dt class="col-sm-4">Kind</dt>
                     <dd class="col-sm-8">@SharedLocalizer.EnumDisplay(t.Kind)</dd>
@@ -78,7 +78,7 @@
                             <status-badge value="@offer.State" /> since @offer.OfferedAt.ToDateTime(), @((offer.RefundOwedMinor / 100m).ToEuro()) owed
                             @if (offer.Invites.Count > 0)
                             {
-                                <span class="small d-block">Invited @string.Join(", ", offer.Invites.Select(i => i.Email))</span>
+                                <span class="small d-block">Invited <private-value value="@string.Join(", ", offer.Invites.Select(i => i.Email))" subject-type="Ticket" subject-id="@t.Id" field="invited buyer emails" /></span>
                             }
                             <a class="small d-block" asp-action="Resale" asp-route-id="@t.TicketingSettingsId">Resale queue</a>
                         </dd>

@@ -36,7 +36,7 @@ public sealed class ProfileCardViewComponent(
         var isOwnProfile = viewMode == ProfileCardViewMode.Self;
         var showsBoardInfo = viewMode != ProfileCardViewMode.Public;
 
-        // Kiez Burn fork: the member and the Board see the legal name; an admin card outside the Board masks it behind
+        // Kiez Burn fork: only the member sees the legal name outright; everyone else, the Board included, goes through
         // the audited reveal (LegalNameService).
         var canViewLegalName = isOwnProfile;
         if (!isOwnProfile)
@@ -49,7 +49,7 @@ public sealed class ProfileCardViewComponent(
 
             var isBoardViewer = viewer is not null && await systemRoleService.IsUserBoardMemberAsync(viewer.Id);
             showsBoardInfo = showsBoardInfo || isBoardViewer;
-            canViewLegalName = isBoardViewer || (viewMode != ProfileCardViewMode.Public && viewer?.Id == userId);
+            canViewLegalName = viewMode != ProfileCardViewMode.Public && viewer?.Id == userId;
         }
 
         var contactFields = profile is not null

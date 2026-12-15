@@ -22,7 +22,7 @@
             @foreach (var t in Model.Tickets.Where(t => t.Status != TicketAttendeeStatus.Void)
                 .OrderBy(t => t.AttendeeName, StringComparer.OrdinalIgnoreCase))
             {
-                <vc:ticket-stub stub="@t" />
+                <vc:ticket-stub stub="@t" owner-id="@Model.UserId" />
             }
             @foreach (var t in Model.Tickets.Where(t => t.Status == TicketAttendeeStatus.Void)
                 .OrderBy(t => t.AttendeeName, StringComparer.OrdinalIgnoreCase))
@@ -32,7 +32,7 @@
                     <s>@t.AttendeeName</s>
                     @if (!string.IsNullOrEmpty(t.AttendeeEmail))
                     {
-                        <span>· @t.AttendeeEmail</span>
+                        <span>· <private-value value="@t.AttendeeEmail" subject-id="@Model.UserId" field="attendee email" /></span>
                     }
                 </div>
             }

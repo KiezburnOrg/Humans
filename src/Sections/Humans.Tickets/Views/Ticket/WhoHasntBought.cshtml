@@ -47,7 +47,7 @@
 
     @{
         Func<WhoHasntBoughtRowDto, IHtmlContent> emailCell =
-            @<text><small>@item.Email</small></text>;
+            @<text><small><private-value value="@item.Email" subject-id="@item.UserId" field="email" /></small></text>;
         Func<WhoHasntBoughtRowDto, IHtmlContent> teamsCell =
             @<text><small>@item.Teams</small></text>;
         Func<WhoHasntBoughtRowDto, IHtmlContent> tierCell =

@@ -38,9 +38,11 @@ else
 }
 else
 {
+    Func<MailDomainRow, IHtmlContent> mailEmailCell =
+        @<text><code><private-value value="@item.Email" subject-id="@item.UserId" field="email" /></code></text>;
     var mailDomainTable = TableModel.For(Model.MailDomainRows)
         .Human("User", r => r.UserId, HumanLink.Admin)
-        .Column("Email", r => r.Email, o => o.Code())
+        .Template("Email", mailEmailCell)
         .Column("Problem", r => r.Problem)
         .Build();
     <partial name="_Table" model="mailDomainTable" />
@@ -63,9 +65,11 @@ else
 }
 else
 {
+    Func<LegacyEmailRow, IHtmlContent> legacyEmailCell =
+        @<text><code><private-value value="@item.LegacyEmail" subject-id="@item.UserId" field="email" /></code></text>;
     var legacyTable = TableModel.For(Model.LegacyEmailRows)
         .Human("User", r => r.UserId, HumanLink.Admin)
-        .Column("Legacy User.Email", r => r.LegacyEmail, o => o.Code())
+        .Template("Legacy User.Email", legacyEmailCell)
         .Build();
     <partial name="_Table" model="legacyTable" />
 }

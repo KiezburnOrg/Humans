@@ -6,7 +6,8 @@ namespace Humans.Users.Contracts;
 /// <param name="ProfilePictureUrl">The uploaded picture; null when none.</param>
 /// <param name="MatchField">Display label of the matching bucket, localized in the caller’s UI culture; custom contact labels remain verbatim.</param>
 /// <param name="MatchSnippet">For long-form matches (Bio, Interests, CV); null otherwise.</param>
-/// <param name="MatchedEmail">Only with the <c>PersonSearchFields.Admin</c> bit; always null otherwise.</param>
+/// <param name="MatchedEmail">The private value (email or contact field) an <c>PersonSearchFields.Admin</c> match hit;
+/// null otherwise. Kiez Burn fork: views show it only behind <c>&lt;private-value&gt;</c>.</param>
 /// <param name="Score">Higher is better. Results come back unordered: callers sort with <c>OrderByRelevance()</c>.</param>
 public record HumanSearchResult(
     Guid UserId,

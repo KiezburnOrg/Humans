@@ -77,7 +77,7 @@
             <div class="text-muted">@item.ReportingCategory</div>
         }</text>;
     Func<StripeTransactionRow, IHtmlContent> buyerCell =
-        @<text>@item.CustomerName<div class="text-muted">@item.CustomerEmail</div></text>;
+        @<text>@item.CustomerName<div class="text-muted"><private-value value="@item.CustomerEmail" subject-type="StripeTransaction" subject-label="@item.Id" field="buyer email" /></div></text>;
     Func<StripeTransactionRow, IHtmlContent> payoutCell =
         @<text>@if (item.PayoutId is not null)
         {

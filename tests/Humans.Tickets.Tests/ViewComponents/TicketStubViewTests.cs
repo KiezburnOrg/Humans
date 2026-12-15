@@ -28,7 +28,11 @@ public class TicketStubViewTests
             Guid.NewGuid(), eventName, 2027, "Europe/Madrid", new LocalDate(2027, 7, 1),
             -14, 7, 10, new Dictionary<int, int>(), null, null);
         settings.GetActiveEventSettings().Returns(activeEvent);
-        using var services = new ServiceCollection().AddLogging().AddLocalization().BuildServiceProvider();
+        // Data protection and the Razor tag helper factory: the stub's email is a <private-value>.
+        var collection = new ServiceCollection().AddLogging().AddLocalization();
+        collection.AddDataProtection();
+        collection.AddMvcCore().AddRazorViewEngine();
+        using var services = collection.BuildServiceProvider();
         var localizer = services.GetRequiredService<IStringLocalizer<TicketsResource>>();
         var item = new RazorCompiledItemLoader().LoadItems(typeof(TicketStubViewComponent).Assembly)
             .Single(i => string.Equals(i.Identifier, "/Views/Shared/Components/TicketStub/Default.cshtml", StringComparison.Ordinal));
@@ -39,7 +43,9 @@ public class TicketStubViewTests
         using var writer = new StringWriter();
         page.ViewContext = new ViewContext
         {
-            HttpContext = new DefaultHttpContext(),
+            HttpContext = new DefaultHttpContext { RequestServices = services },
+            RouteData = new Microsoft.AspNetCore.Routing.RouteData(),
+            ActionDescriptor = new Microsoft.AspNetCore.Mvc.Abstractions.ActionDescriptor(),
             Writer = writer,
             ViewData = new ViewDataDictionary<TicketStubInfo>(new EmptyModelMetadataProvider(), new ModelStateDictionary())
             {

@@ -19,6 +19,7 @@ public sealed class MyTicketStubsViewComponent(
             .Select(t => TicketStubInfo.From(t, earlyEntry?.EarliestEntryDate))
             .ToList();
 
+        ViewData["OwnerId"] = userId;
         return View(stubs);
     }
 }

@@ -17,10 +17,7 @@
                     {
                         <span class="text-muted ms-1">@Model.MatchSnippet</span>
                     }
-                    @if (!string.IsNullOrEmpty(Model.MatchedEmail))
-                    {
-                        <span class="text-muted ms-1">@Model.MatchedEmail</span>
-                    }
+                    <private-value value="@Model.MatchedEmail" subject-id="@Model.UserId" field="@Model.MatchField" class="text-muted ms-1" />
                 </small>
             }
         </div>

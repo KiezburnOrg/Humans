@@ -44,7 +44,8 @@ internal sealed class EmailProblemsListViewModel
                     {
                         EmailProblemKind.MultipleIsPrimary => "multiple IsPrimary",
                         EmailProblemKind.ZeroIsPrimary => "zero IsPrimary",
-                        EmailProblemKind.Unverified => $"unverified: {p.Email}",
+                        // Kiez Burn fork: no address in the summary; it is a reveal on the member's emails page.
+                        EmailProblemKind.Unverified => "unverified email",
                         _ => p.Kind.ToString()
                     });
                     break;
@@ -52,7 +53,7 @@ internal sealed class EmailProblemsListViewModel
                 case EmailProblemKind.OrphanUserEmail:
                     systemLevel.Add(new SystemLevelIssueRow(
                         p.Kind, p.UserEmailId, p.UserId,
-                        $"Orphan UserEmail \"{p.Email}\" (was userId {p.UserId})"));
+                        $"Orphan UserEmail row (was userId {p.UserId})"));
                     break;
 
                 case EmailProblemKind.GhostExternalLogins:

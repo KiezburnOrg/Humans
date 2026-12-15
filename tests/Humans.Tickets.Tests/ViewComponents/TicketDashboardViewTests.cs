@@ -88,23 +88,23 @@ public class TicketDashboardViewTests
     }
 
     [HumansTheory]
-    [InlineData("Orders", "buyer@example.com")]
-    [InlineData("Attendees", "attendee@example.com")]
+    [InlineData("Orders", "EXAMPLE-ORDER")]
+    [InlineData("Attendees", "Example Attendee")]
     [InlineData("Codes", "EXAMPLE-CODE")]
-    [InlineData("WhoHasntBought", "human@example.com")]
+    [InlineData("WhoHasntBought", "Example team")]
     [InlineData("SalesAggregates", "2026-07")]
     public async Task DashboardPages_RenderServiceRows(string page, string expected)
     {
         object model = page switch
         {
-            "Orders" => new TicketOrdersViewModel { Orders = [new OrderRow { BuyerEmail = expected }] },
-            "Attendees" => new TicketAttendeesViewModel { Attendees = [new AttendeeRow { AttendeeEmail = expected }] },
+            "Orders" => new TicketOrdersViewModel { Orders = [new OrderRow { VendorOrderId = expected }] },
+            "Attendees" => new TicketAttendeesViewModel { Attendees = [new AttendeeRow { AttendeeName = expected }] },
             "Codes" => new TicketCodeTrackingViewModel
             {
                 Campaigns = [new CampaignCodeSummaryDto { CampaignTitle = "Example campaign" }],
                 Data = new CodeTrackingData { Codes = [new CodeDetailDto { Code = expected }] },
             },
-            "WhoHasntBought" => new WhoHasntBoughtViewModel { Humans = [new WhoHasntBoughtRowDto { Email = expected }] },
+            "WhoHasntBought" => new WhoHasntBoughtViewModel { Humans = [new WhoHasntBoughtRowDto { Teams = expected }] },
             "SalesAggregates" => new TicketSalesAggregates
             {
                 WeeklySales = [new WeeklySalesAggregate { WeekLabel = "Example week" }],
@@ -125,6 +125,26 @@ public class TicketDashboardViewTests
             Assert.Contains("Example ticket", html, StringComparison.Ordinal);
             Assert.Contains("Example campaign", html, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>Kiez Burn fork: an email on a ticket list is an audited reveal, never page text.</summary>
+    [HumansTheory]
+    [InlineData("Orders")]
+    [InlineData("Attendees")]
+    [InlineData("WhoHasntBought")]
+    public async Task DashboardPages_PrivateEmail_StaysOutOfPage(string page)
+    {
+        const string email = "private@example.com";
+        object model = page switch
+        {
+            "Orders" => new TicketOrdersViewModel { Orders = [new OrderRow { BuyerEmail = email }] },
+            "Attendees" => new TicketAttendeesViewModel { Attendees = [new AttendeeRow { AttendeeEmail = email }] },
+            _ => new WhoHasntBoughtViewModel { Humans = [new WhoHasntBoughtRowDto { Email = email }] },
+        };
+
+        var html = await RenderAsync(page, model);
+
+        Assert.DoesNotContain(email, html, StringComparison.Ordinal);
     }
 
     [HumansTheory]

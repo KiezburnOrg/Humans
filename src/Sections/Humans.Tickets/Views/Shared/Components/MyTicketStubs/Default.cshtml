@@ -4,6 +4,6 @@
     @foreach (var stub in Model.OrderBy(t => t.Status == TicketAttendeeStatus.Void ? 1 : 0)
         .ThenBy(t => t.AttendeeName, StringComparer.OrdinalIgnoreCase))
     {
-        <vc:ticket-stub stub="@stub" />
+        <vc:ticket-stub stub="@stub" owner-id="@((Guid?)ViewData["OwnerId"])" />
     }
 </div>

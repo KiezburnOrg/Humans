@@ -58,7 +58,7 @@ else
             Func<AdminApplicationViewModel, IHtmlContent> applicantCell =
                 @<text>
                     <vc:human user-id="@item.UserId" />
-                    <div><small class="text-muted">@item.UserEmail</small></div>
+                    <div><small class="text-muted"><private-value value="@item.UserEmail" subject-id="@item.UserId" field="email" /></small></div>
                 </text>;
             Func<AdminApplicationViewModel, IHtmlContent> tierCell =
                 @<text><span class="badge bg-info">@SharedLocalizer.EnumDisplay(item.MembershipTier)</span></text>;

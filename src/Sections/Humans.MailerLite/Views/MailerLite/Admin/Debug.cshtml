@@ -112,7 +112,7 @@
                 {
                     <tr>
                         <td><vc:human user-id="@r.UserId" link="Admin" /></td>
-                        <td class="font-monospace">@r.Email</td>
+                        <td class="font-monospace"><private-value value="@r.Email" subject-id="@r.UserId" subject-label="a MailerLite subscriber" field="email" /></td>
                     </tr>
                 }
                 @if (expected.Rows.Count == 0)
@@ -158,7 +158,7 @@
                                 <span class="text-muted">— unmatched</span>
                             }
                         </td>
-                        <td class="font-monospace">@r.Email</td>
+                        <td class="font-monospace"><private-value value="@r.Email" subject-id="@r.UserId" subject-label="a MailerLite subscriber" field="email" /></td>
                         <td class="text-muted small">@(r.InMlSince?.ToInvariantTimestamp() ?? "—")</td>
                     </tr>
                 }
@@ -195,7 +195,7 @@
                 {
                     <tr>
                         <td><vc:human user-id="@r.UserId" link="Admin" /></td>
-                        <td class="font-monospace">@r.Email</td>
+                        <td class="font-monospace"><private-value value="@r.Email" subject-id="@r.UserId" subject-label="a MailerLite subscriber" field="email" /></td>
                     </tr>
                 }
                 @if (toAdd.Rows.Count == 0)
@@ -240,7 +240,7 @@
                                 <span class="text-muted">— unmatched</span>
                             }
                         </td>
-                        <td class="font-monospace">@r.Email</td>
+                        <td class="font-monospace"><private-value value="@r.Email" subject-id="@r.UserId" subject-label="a MailerLite subscriber" field="email" /></td>
                     </tr>
                 }
                 @if (toRemove.Rows.Count == 0)
@@ -277,8 +277,8 @@
                 {
                     <tr>
                         <td><vc:human user-id="@r.UserId" link="Admin" /></td>
-                        <td class="font-monospace text-warning-emphasis">@r.SubscribedEmail</td>
-                        <td class="font-monospace">@r.PrimaryEmail</td>
+                        <td class="font-monospace text-warning-emphasis"><private-value value="@r.SubscribedEmail" subject-id="@r.UserId" field="email" /></td>
+                        <td class="font-monospace"><private-value value="@r.PrimaryEmail" subject-id="@r.UserId" field="email" /></td>
                     </tr>
                 }
                 @if (np.Rows.Count == 0)

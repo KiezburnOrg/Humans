@@ -89,8 +89,10 @@ public sealed class ProfileCardViewComponentTests
 
         var model = result.Should().BeOfType<ViewViewComponentResult>().Which.ViewData!.Model
             .Should().BeOfType<ProfileCardViewModel>().Which;
-        model.CanViewLegalName.Should().Be(survivorIsBoard);
-        model.FirstName.Should().Be(survivorIsBoard ? "Private name" : null);
+        // Kiez Burn fork: the Board too sees the legal name only through the audited reveal.
+        model.ShowsBoardInfo.Should().Be(survivorIsBoard);
+        model.CanViewLegalName.Should().BeFalse();
+        model.FirstName.Should().BeNull();
         await contacts.Received(1).GetVisibleContactFieldsAsync(targetId, Arg.Any<CancellationToken>());
         await emails.Received(1).GetVisibleEmailsAsync(targetId,
             ContactFieldVisibility.CoordinatorsAndBoard, Arg.Any<CancellationToken>());
@@ -113,6 +115,27 @@ public sealed class ProfileCardViewComponentTests
         }, Substitute.For<IUserService>());
 
         html.Should().Contain(HtmlEncoder.Default.Encode(prefix + (fits ? "😀" : "") + "..."));
+    }
+
+    /// <summary>Kiez Burn fork: on someone else's card, the Board's included, private details are reveals, not text.</summary>
+    [HumansFact]
+    public async Task BoardInfo_OtherViewer_KeepsPrivateDetailsOutOfPage()
+    {
+        var html = await RenderAsync(new ProfileCardViewModel
+        {
+            UserId = Guid.NewGuid(),
+            ViewMode = ProfileCardViewMode.Admin,
+            ShowsBoardInfo = true,
+            BoardNotes = "Private board notes",
+            EmergencyContactName = "Jane Contact",
+            EmergencyContactPhone = "+34 600 000 000",
+            UserEmails = [new UserEmailDisplayViewModel { Email = "board@example.com", Visibility = ContactFieldVisibility.BoardOnly }],
+            ContactFields = [new ContactFieldViewModel { Label = "Signal", Value = "private-handle", Visibility = ContactFieldVisibility.BoardOnly }],
+        }, new Infrastructure.FakeUserDirectory());
+
+        html.Should().NotContain("Private board notes").And.NotContain("Jane Contact").And.NotContain("600 000")
+            .And.NotContain("board@example.com").And.NotContain("private-handle")
+            .And.Contain("data-private-reveal");
     }
 
     [HumansTheory]
@@ -243,7 +266,8 @@ public sealed class ProfileCardViewComponentTests
         var result = (await component.InvokeAsync(userId, viewMode)).Should().BeOfType<ViewViewComponentResult>().Which;
         var model = result.ViewData!.Model.Should().BeOfType<ProfileCardViewModel>().Which;
 
-        var html = await RenderAsync(model, users);
+        // The member is looking at their own card, so their private details render outright.
+        var html = await RenderAsync(model, users, userId);
 
         var heading = Regex.Match(html, "<h3[^>]*>(?<heading>.*?)</h3>", RegexOptions.Singleline | RegexOptions.NonBacktracking).Groups["heading"].Value;
         WebUtility.HtmlDecode(Regex.Replace(heading, "<[^>]*>", string.Empty, RegexOptions.NonBacktracking)).Trim()
@@ -264,7 +288,7 @@ public sealed class ProfileCardViewComponentTests
         button.Groups["inner"].Value.Should().NotContain("<a");
     }
 
-    private static async Task<string> RenderAsync(ProfileCardViewModel model, IUserService users)
+    private static async Task<string> RenderAsync(ProfileCardViewModel model, IUserService users, Guid? viewerId = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -272,6 +296,8 @@ public sealed class ProfileCardViewComponentTests
             EnvironmentName = "Testing",
         });
         builder.Services.AddLocalization();
+        // The legal-name reveal button is an authorize-policy element.
+        builder.Services.AddHttpContextAccessor();
         builder.Services.AddControllersWithViews()
             .AddApplicationPart(typeof(UsersResource).Assembly)
             .AddApplicationPart(typeof(HumanViewComponent).Assembly)
@@ -298,7 +324,7 @@ public sealed class ProfileCardViewComponentTests
         {
             RequestServices = services,
             // Signed in, so names render as links.
-            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test")),
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, (viewerId ?? Guid.NewGuid()).ToString())], "test")),
         };
         var route = new RouteData();
         route.Values["controller"] = "Profile";

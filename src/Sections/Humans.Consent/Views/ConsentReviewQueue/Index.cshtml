@@ -38,7 +38,7 @@
                                 @if (hasLegalName)
                                 {
                                     <input class="form-check-input me-3" type="checkbox" name="selectedUserIds"
-                                           value="@item.UserId" aria-label="@Localizer["Consent_Queue_SelectRowLabel", item.LegalName]" />
+                                           value="@item.UserId" aria-label="@Localizer["Consent_Queue_SelectRowLabel", item.BurnerName]" />
                                 }
                                 else
                                 {
@@ -47,11 +47,11 @@
                                 <vc:human user-id="@item.UserId" layout="AvatarName" link="Public" size="40" />
                                 @if (hasLegalName)
                                 {
-                                    <span class="ms-2 text-muted"> - @item.LegalName</span>
+                                    <span class="ms-2 text-muted"> - <private-value value="@item.LegalName" subject-id="@item.UserId" field="legal name" /></span>
                                 }
                                 else if (!string.IsNullOrWhiteSpace(item.Email))
                                 {
-                                    <small class="ms-2 text-muted">@item.Email</small>
+                                    <small class="ms-2 text-muted"><private-value value="@item.Email" subject-id="@item.UserId" field="email" /></small>
                                 }
                             </div>
                             <div class="text-end">
@@ -92,7 +92,7 @@
                                 @if (hasLegalName)
                                 {
                                     <input class="form-check-input me-3" type="checkbox" name="selectedUserIds"
-                                           value="@item.UserId" aria-label="@Localizer["Consent_Queue_SelectRowLabel", item.LegalName]" />
+                                           value="@item.UserId" aria-label="@Localizer["Consent_Queue_SelectRowLabel", item.BurnerName]" />
                                 }
                                 else
                                 {
@@ -101,11 +101,11 @@
                                 <vc:human user-id="@item.UserId" layout="AvatarName" link="Public" size="40" />
                                 @if (hasLegalName)
                                 {
-                                    <span class="ms-2 text-muted"> - @item.LegalName</span>
+                                    <span class="ms-2 text-muted"> - <private-value value="@item.LegalName" subject-id="@item.UserId" field="legal name" /></span>
                                 }
                                 else if (!string.IsNullOrWhiteSpace(item.Email))
                                 {
-                                    <small class="ms-2 text-muted">@item.Email</small>
+                                    <small class="ms-2 text-muted"><private-value value="@item.Email" subject-id="@item.UserId" field="email" /></small>
                                 }
                             </div>
                             <div class="text-end">

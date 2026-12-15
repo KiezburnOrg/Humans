@@ -59,7 +59,7 @@
                 <i class="fa-solid fa-database me-2 mt-1"></i>
                 <div>
                     <strong>Legacy <code>User.Email</code> column:</strong>
-                    <code>@Model.LegacyIdentityEmailColumn</code>
+                    <code><private-value value="@Model.LegacyIdentityEmailColumn" subject-id="@Model.TargetUserId" field="email" /></code>
                     <div class="text-muted">
                         Raw AspNetIdentity column value (Admin-only diagnostic). The
                         runtime <code>User.Email</code> override returns the verified
@@ -113,7 +113,7 @@
                         {
                             <tr>
                                 <td>
-                                    <code>@row.Email</code>
+                                    <code><private-value value="@row.Email" subject-id="@Model.TargetUserId" field="email" /></code>
                                     @if (row.HasOrphanProviderTag)
                                     {
                                         <div class="small text-warning">
@@ -322,7 +322,7 @@
                                 <td>
                                     @if (!string.IsNullOrEmpty(Model.TargetUserInfo.Email))
                                     {
-                                        <code>@Model.TargetUserInfo.Email</code>
+                                        <code><private-value value="@Model.TargetUserInfo.Email" subject-id="@Model.TargetUserId" field="email" /></code>
                                     }
                                     else
                                     {
@@ -335,7 +335,7 @@
                                 <td>
                                     @if (!string.IsNullOrEmpty(Model.TargetUserInfo.PrimaryEmail))
                                     {
-                                        <code>@Model.TargetUserInfo.PrimaryEmail</code>
+                                        <code><private-value value="@Model.TargetUserInfo.PrimaryEmail" subject-id="@Model.TargetUserId" field="email" /></code>
                                     }
                                     else
                                     {
@@ -399,10 +399,12 @@
                     }
                     else
                     {
+                        Func<UserEmailRowSnapshot, IHtmlContent> rawEmailCell =
+                            @<text><private-value value="@item.Email" subject-id="@Model.TargetUserId" field="email" /></text>;
                         var rawTable = TableModel.For(Model.RawUserEmails)
                             .Column("Id", r => r.Id)
                             .Column("UserId", r => r.UserId)
-                            .Column("Email", r => r.Email)
+                            .Template("Email", rawEmailCell)
                             .Column("IsVerified", r => r.IsVerified.ToString())
                             .Column("IsPrimary", r => r.IsPrimary.ToString())
                             .Column("Provider", r => r.Provider ?? "")
@@ -535,7 +537,7 @@
                         Func<LinkedOAuthAccountViewModel, IHtmlContent> acctAccountCell = @<text>
                             @if (!string.IsNullOrEmpty(item.Email))
                             {
-                                <code>@item.Email</code>
+                                <code><private-value value="@item.Email" subject-id="@Model.TargetUserId" field="email" /></code>
                             }
                             else if (!string.IsNullOrEmpty(item.ProviderDisplayName))
                             {

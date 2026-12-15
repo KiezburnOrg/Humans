@@ -17,7 +17,7 @@
                     @if (Model.FirstName.Length > 0 || Model.LastName.Length > 0)
                     {
                         <dt class="col-sm-4">@Localizer["Governance_BoardVoting_LegalName"]</dt>
-                        <dd class="col-sm-8">@Model.FirstName @Model.LastName</dd>
+                        <dd class="col-sm-8"><private-value value="@($"{Model.FirstName} {Model.LastName}".Trim())" subject-id="@Model.UserId" field="legal name" /></dd>
                     }
 
                     <dt class="col-sm-4">@Localizer["Governance_Submitted"]</dt>

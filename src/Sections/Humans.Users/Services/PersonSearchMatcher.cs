@@ -97,7 +97,7 @@ internal static class PersonSearchMatcher
                 if (email.IsVerified &&
                     email.Visibility == ContactFieldVisibility.AllActiveProfiles &&
                     FoldedContains(email.Email, foldedQuery))
-                    return new PersonSearchMatch(Label("Enum_ContactFieldType_Email"), null, email.Email, ScoreOtherField);
+                    return new PersonSearchMatch(Label("Enum_ContactFieldType_Email"), email.Email, null, ScoreOtherField);
             }
         }
 
@@ -115,7 +115,8 @@ internal static class PersonSearchMatcher
                 .Where(cf => cf.Visibility != ContactFieldVisibility.AllActiveProfiles && FoldedContains(cf.Value, foldedQuery))
                 .MinBy(cf => cf.DisplayOrder);
             if (privateContactMatch is not null)
-                return new PersonSearchMatch(DisplayLabel(privateContactMatch), privateContactMatch.Value, privateContactMatch.Value, ScoreOtherField);
+                // Kiez Burn fork: a private value never rides in the snippet; it is shown only behind <private-value>.
+                return new PersonSearchMatch(DisplayLabel(privateContactMatch), null, privateContactMatch.Value, ScoreOtherField);
         }
 
         return null;

@@ -12,7 +12,7 @@
         .Column("HasTicket", r => Tri(r.HasTicket), c => c.Sort("hasTicket").Css("text-center").HeaderCss("text-center"))
         .Column("Marketing", r => Tri(r.MarketingOptedIn), c => c.Sort("marketing").Css("text-center").HeaderCss("text-center"))
         .Column("Burner name", r => r.BurnerName, c => c.Sort("burnerName"))
-        .Column("Legal name", r => r.LegalName, c => c.Sort("legalName"))
+        .Template("Legal name", @<text><private-value value="@item.LegalName" subject-id="@item.UserId" field="legal name" /></text>, c => c.Sort("legalName"))
         .Column("HasName", r => Tri(r.HasName), c => c.Sort("hasName").Css("text-center").HeaderCss("text-center"))
         .Column("Consent review cleared", r => Tri(r.ConsentReviewCleared), c => c.Sort("hasConsent").Css("text-center").HeaderCss("text-center"))
         .Column("Created", r => r.CreatedAt.ToDateTime(), c => c.Sort("createdAt"))

@@ -40,7 +40,7 @@ internal sealed class FakeUserDirectory : IUserService
         throw new NotSupportedException();
 
     public ValueTask<UserInfo?> GetRawUserInfoAsync(Guid userId, CancellationToken ct = default) =>
-        throw new NotSupportedException();
+        ValueTask.FromResult(_byId.GetValueOrDefault(userId));
 
     public Task<IReadOnlyCollection<UserInfo>> GetAllRawUserInfosAsync(CancellationToken ct = default) =>
         throw new NotSupportedException();
