@@ -87,9 +87,24 @@ internal sealed partial class AgentFeatureSpecReader(
         }
     }
 
-    /// <summary>Lets a miss tell the agent what it may ask for.</summary>
-    public async Task<IReadOnlyList<string>> KnownStemsAsync(CancellationToken cancellationToken) =>
-        [.. (await IndexAsync(cancellationToken)).Keys];
+    /// <summary>Lets a miss tell the agent what it may ask for: every stem outside a switched-off section.</summary>
+    public async Task<IReadOnlyList<string>> KnownStemsAsync(
+        IReadOnlySet<string> switchedOff, CancellationToken cancellationToken) =>
+        [.. (await IndexAsync(cancellationToken))
+            .Where(spec => !switchedOff.IsSwitchedOff(SectionOf(spec.Value)))
+            .Select(spec => spec.Key)];
+
+    /// <summary>The section whose <c>Docs/features/</c> holds the spec; null for a global spec or an unknown stem.</summary>
+    public async Task<string?> SectionOfAsync(string stem, CancellationToken cancellationToken) =>
+        (await IndexAsync(cancellationToken)).TryGetValue(stem, out var folder) ? SectionOf(folder) : null;
+
+    private static string? SectionOf(string folder)
+    {
+        const string prefix = "src/Sections/Humans.";
+        if (!folder.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var end = folder.IndexOf('/', prefix.Length);
+        return end < 0 ? null : folder[prefix.Length..end];
+    }
 
     public async Task<string?> ReadAsync(string stem, CancellationToken cancellationToken)
     {

@@ -20,6 +20,9 @@ internal static class UsersParts
     /// audited reveal on someone else's profile. Kiez Burn collects no health data.
     /// </summary>
     public const string Medical = "Medical";
+
+    /// <summary>The members' birthday calendar (<c>/Users/Birthdays</c>) and its card on the humans directory.</summary>
+    public const string Birthdays = "Birthdays";
 }
 
 /// <summary>

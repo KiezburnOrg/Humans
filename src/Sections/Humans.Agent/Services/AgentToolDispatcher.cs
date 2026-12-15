@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Humans.Agent.Contracts;
 using Humans.Base.Extensions;
+using Humans.Base.Interfaces;
 using Humans.Audit.Contracts;
 using Humans.Settings.Contracts;
 using Humans.Shifts.Contracts;
@@ -17,8 +19,19 @@ internal sealed class AgentToolDispatcher(
     IAuditViewerService auditViewer,
     IShiftView shiftView,
     ISettingsService settingsService,
-    ILogger<AgentToolDispatcher> logger) : IAgentToolDispatcher
+    ILogger<AgentToolDispatcher> logger,
+    ISectionSwitches? switches = null,
+    ITerminology? terminology = null) : IAgentToolDispatcher
 {
+    private async Task<IReadOnlySet<string>> SwitchedOffAsync(CancellationToken cancellationToken) =>
+        switches is null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : await switches.GetSwitchedOffAsync(cancellationToken);
+
+    /// <summary>A fetched doc in the deployment's words, as the preload is.</summary>
+    private LLMToolResult Doc(string callId, string body) =>
+        new(callId, AgentPromptAssembler.InDeploymentWords(terminology, body), IsError: false);
+
     internal const int DefaultAuditHistoryLimit = 20;
     internal const int MaxAuditHistoryLimit = 50;
 
@@ -67,23 +80,30 @@ internal sealed class AgentToolDispatcher(
         {
             case AgentToolNames.FetchFeatureSpec:
                 {
+                    // A switched-off section's pages answer 404, so its docs would only mislead.
                     var name = lookup;
-                    var body = await features.ReadAsync(name, cancellationToken);
+                    var switchedOff = await SwitchedOffAsync(cancellationToken);
+                    var body = switchedOff.IsSwitchedOff(await features.SectionOfAsync(name, cancellationToken))
+                        ? null
+                        : await features.ReadAsync(name, cancellationToken);
                     return body is not null
-                        ? new LLMToolResult(call.Id, body, IsError: false)
+                        ? Doc(call.Id, body)
                         : UnknownKey(call.Id,
                             string.Create(CultureInfo.InvariantCulture, $"Feature spec not found: {name}."),
-                            await features.KnownStemsAsync(cancellationToken));
+                            await features.KnownStemsAsync(switchedOff, cancellationToken));
                 }
             case AgentToolNames.FetchSectionDoc:
                 {
                     var key = lookup;
-                    var body = await sections.ReadAsync(key, cancellationToken);
+                    var switchedOff = await SwitchedOffAsync(cancellationToken);
+                    var body = AgentSectionKeys.TryResolve(key, out var canonical) && switchedOff.IsSwitchedOff(canonical)
+                        ? null
+                        : await sections.ReadAsync(key, cancellationToken);
                     return body is not null
-                        ? new LLMToolResult(call.Id, body, IsError: false)
+                        ? Doc(call.Id, body)
                         : UnknownKey(call.Id,
                             string.Create(CultureInfo.InvariantCulture, $"Unknown section: {key}."),
-                            sections.KnownSections);
+                            sections.KnownSections.Where(k => !switchedOff.IsSwitchedOff(k)));
                 }
             case AgentToolNames.FetchCommunityFaq:
                 {

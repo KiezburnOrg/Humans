@@ -13,7 +13,13 @@
     .agent-panel { transition: none !important; }
 }
 
-/* Help widget — single FAB + popover menu (nobodies-collective/Humans#627). */
+/* Help widget — single FAB + popover menu (nobodies-collective/Humans#627). Surface and text come from
+   the palette as a pair, so a dark palette never gets light text on a white menu. */
+.help-widget-menu {
+    background: var(--h-bg-card);
+    color: var(--h-text);
+    border: 1px solid var(--h-border);
+}
 .help-widget-menu-item {
     display: flex;
     align-items: center;
@@ -28,7 +34,7 @@
 }
 .help-widget-menu-item:hover,
 .help-widget-menu-item:focus {
-    background: var(--h-muted-bg-dim);
+    background: var(--h-bg-hover);
     outline: none;
 }
 .help-widget-menu-item-primary {

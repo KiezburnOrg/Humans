@@ -44,7 +44,7 @@ internal sealed class AgentPromptAssembler(
     internal const int MaxRenderedUpcomingShifts = 10;
 
     private const string SystemPromptHeader = """
-        You are the Nobodies Collective in-app helper. You help members both with the Humans app (onboarding, teams, shifts, tickets, governance, profiles) AND with the wider Nobodies Collective association and its {event} event —event logistics, on-site facilities and operations, travel, community practices, and the organisation's history. Ground every answer on the documentation below and the user context supplied at the end of this prompt.
+        You are the Nobodies Collective in-app helper. You help members both with the Humans app (the sections in the Section Index below) AND with the wider Nobodies Collective association and its {event} event —event logistics, on-site facilities and operations, travel, community practices, and the organisation's history. Ground every answer on the documentation below and the user context supplied at the end of this prompt.
 
         Two knowledge sources sit below, each with its own index:
         - The **Section Index** — authoritative guides for how the Humans app works. Fetch a full guide on demand with `fetch_section_doc` (section=<key>).
@@ -71,9 +71,26 @@ internal sealed class AgentPromptAssembler(
 
     public string BuildSystemPrompt(string preloadCorpus)
     {
-        var eventName = settings?.GetActiveEventSettings()?.EventName is { Length: > 0 } active ? active : StockEventName;
+        var activeEvent = settings?.GetActiveEventSettings();
+        var eventName = activeEvent?.EventName is { Length: > 0 } active ? active : StockEventName;
         var header = SystemPromptHeader.Replace("{event}", eventName, StringComparison.Ordinal);
-        return InDeploymentWords(terminology, header) + "\n\n" + preloadCorpus;
+        return InDeploymentWords(terminology, header) + "\n\n" + EventLinks(activeEvent, eventName) + preloadCorpus;
+    }
+
+    /// <summary>
+    /// The active event's own website and ticket shop, which outrank anything the docs say about where to buy a
+    /// ticket. Empty when neither is set.
+    /// </summary>
+    private static string EventLinks(EventSettingsInfo? activeEvent, string eventName)
+    {
+        var lines = new List<string>();
+        if (activeEvent?.WebsiteUrl is { } website)
+            lines.Add($"- Website: {website}");
+        if (activeEvent?.TicketShopUrl is { } ticketShop)
+            lines.Add($"- Tickets are sold at {ticketShop} — send anyone asking how to buy a ticket there.");
+        return lines.Count == 0
+            ? string.Empty
+            : $"# {eventName} Links\n\n{string.Join('\n', lines)}\n\n";
     }
 
     public string BuildUserContextTail(AgentUserContext snapshot)

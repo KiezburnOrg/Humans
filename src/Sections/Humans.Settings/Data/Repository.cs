@@ -109,6 +109,8 @@ internal sealed class Repository(IDbContextFactory<SettingsDbContext> factory)
             existing.SwitchedOffSections = settings.SwitchedOffSections;
             existing.MapEmbedUrl = settings.MapEmbedUrl;
             existing.MapSignInUrl = settings.MapSignInUrl;
+            existing.WebsiteUrl = settings.WebsiteUrl;
+            existing.TicketShopUrl = settings.TicketShopUrl;
             existing.Status = settings.Status;
             existing.UpdatedAt = now;
         }

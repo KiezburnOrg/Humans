@@ -13,7 +13,14 @@ namespace Humans.Agent.Tests;
 /// </summary>
 public class AgentPreloadAugmentorTests
 {
-    private static string Faq() => Augmentor().BuildFaqMarkdown();
+    private static readonly HashSet<string> AllOn = Off();
+
+    private static HashSet<string> Off(params string[] sections) => new(sections, StringComparer.Ordinal);
+
+    private static string Faq() => Augmentor().BuildFaqMarkdown(AllOn);
+
+    /// <summary>The section the stubs below ship in, as <see cref="SectionSwitchboard.SectionNameOf"/> reads it.</summary>
+    private const string StubSection = "Agent.Tests";
 
     /// <summary>
     /// The augmentor renders whatever <see cref="ISectionAccessMatrix"/> or <see cref="ISectionHelp"/>
@@ -67,7 +74,44 @@ public class AgentPreloadAugmentorTests
         faq.Should().Contain("early-entry");                 // early-entry-for-shifts policy
         faq.Should().Contain("/Profile/Me/Emails");          // bought-under-other-email + change email
         faq.Should().Contain("/Consent/MyData");             // delete account / data export
-        faq.Should().Contain("https://nobodies.team/");      // external comms channels
+        faq.Should().Contain("event website");               // external comms channels
+    }
+
+    [HumansFact]
+    public void Faq_TicketsSwitchedOff_DropsTicketAnswers()
+    {
+        var faq = Augmentor().BuildFaqMarkdown(Off("Tickets"));
+
+        faq.Should().NotContain("/Tickets/Buy");
+        faq.Should().NotContain("## Tickets");
+        faq.Should().Contain("/Shifts/Mine", "only the switched-off section's answers go");
+    }
+
+    [HumansFact]
+    public void RouteMap_ShiftsSwitchedOff_DropsShiftsRoute()
+    {
+        var routes = Augmentor().BuildRouteMapMarkdown(Off("Shifts"));
+
+        routes.Should().NotContain("/Shifts");
+        routes.Should().Contain("/Teams");
+    }
+
+    [HumansFact]
+    public void AccessMatrix_SectionSwitchedOff_IsLeftOut()
+    {
+        var matrix = Augmentor(accessMatrices: [new StubAccessMatrix(SampleMatrix("Things", "Things", 10))])
+            .BuildAccessMatrixMarkdown(Off(StubSection));
+
+        matrix.Should().NotContain("## Things");
+    }
+
+    [HumansFact]
+    public void Glossaries_SectionSwitchedOff_AreLeftOut()
+    {
+        var glossaries = Augmentor(helpContributions: [new StubHelp(Glossary("Teams", 10, "Teams", HumanRow))])
+            .BuildGlossariesMarkdown(Off(StubSection));
+
+        glossaries.Should().NotContain(HumanRow);
     }
 
     /// <summary>
@@ -81,7 +125,7 @@ public class AgentPreloadAugmentorTests
         [
             new StubHelp(Glossary("Teams", 10, "Teams", HumanRow, "| **Team** | A group of humans. |")),
             new StubHelp(Glossary("Shifts", 20, "Shifts", HumanRow, "| **Rota** | A schedule of shifts. |")),
-        ]).BuildGlossariesMarkdown();
+        ]).BuildGlossariesMarkdown(AllOn);
 
         glossaries.Split('\n').Count(l => l.StartsWith("| **Human** |", StringComparison.Ordinal)).Should().Be(1);
         glossaries.Should().Contain("## Shared Terms");
@@ -95,7 +139,7 @@ public class AgentPreloadAugmentorTests
             Glossary("Teams", 10, "Teams", HumanRow, "| **Team** | A group of humans. |"),
             Glossary("Shifts", 20, "Shifts", HumanRow, "| **Rota** | A schedule of shifts. |"),
         ];
-        var glossaries = Augmentor(helpContributions: [new StubHelp(contributed)]).BuildGlossariesMarkdown();
+        var glossaries = Augmentor(helpContributions: [new StubHelp(contributed)]).BuildGlossariesMarkdown(AllOn);
 
         foreach (var row in contributed.SelectMany(e => e.Glossary!.Split('\n'))
                      .Select(l => l.TrimEnd())
@@ -119,7 +163,7 @@ public class AgentPreloadAugmentorTests
             new StubHelp(
                 Glossary("Camps", 10, "Camps", "| **Camp** | A barrio. |"),
                 Glossary("Shifts", 30, "Shifts", "| **Rota** | A schedule of shifts. |")),
-        ]).BuildGlossariesMarkdown();
+        ]).BuildGlossariesMarkdown(AllOn);
 
         glossaries.Split('\n')
             .Select(l => l.TrimEnd())
@@ -141,7 +185,7 @@ public class AgentPreloadAugmentorTests
                 // "Profile" is a help key, not a section key — it must come out resolved to "Users".
                 Glossary("Profile", 10, "Profile", "| **Burner name** | The name you go by. |"),
                 Glossary("Teams", 20, "Teams", "| **Team** | A group of humans. |")),
-        ]).BuildGlossariesMarkdown();
+        ]).BuildGlossariesMarkdown(AllOn);
 
         var headings = glossaries.Split('\n')
             .Select(l => l.TrimEnd())
@@ -180,7 +224,7 @@ public class AgentPreloadAugmentorTests
                     "| **Barrio Lead** | The lead who places the barrio on the map. |"),
                 Glossary("CityPlanningBarrioMap", 20, "Barrio Placement",
                     "| **Barrio Lead** | The lead who owns the barrio's polygon. |")),
-        ]).BuildGlossariesMarkdown();
+        ]).BuildGlossariesMarkdown(AllOn);
 
         var terms = new List<string>();
         foreach (var line in markdown.Split('\n').Select(l => l.TrimEnd()))
@@ -218,7 +262,7 @@ public class AgentPreloadAugmentorTests
     public void AccessMatrix_RoleFacts_AreGroupedBySection()
     {
         var contributed = SampleMatrix("Things", "Things", 10);
-        var matrix = Augmentor(accessMatrices: [new StubAccessMatrix(contributed)]).BuildAccessMatrixMarkdown();
+        var matrix = Augmentor(accessMatrices: [new StubAccessMatrix(contributed)]).BuildAccessMatrixMarkdown(AllOn);
 
         matrix.Should().Contain($"## {contributed.SectionName}");
         foreach (var feature in contributed.Features)
@@ -243,7 +287,7 @@ public class AgentPreloadAugmentorTests
     [HumansFact]
     public void AccessMatrix_SharedRoleSet_CollapsesToOneLine()
     {
-        var matrix = Augmentor(accessMatrices: [new StubAccessMatrix(SampleMatrix("Things", "Things", 10))]).BuildAccessMatrixMarkdown();
+        var matrix = Augmentor(accessMatrices: [new StubAccessMatrix(SampleMatrix("Things", "Things", 10))]).BuildAccessMatrixMarkdown(AllOn);
         matrix.Split('\n').Should().Contain(l =>
             l.Contains("Browse things", StringComparison.Ordinal) &&
             l.Contains("Join things", StringComparison.Ordinal));
@@ -259,7 +303,7 @@ public class AgentPreloadAugmentorTests
         [
             new StubAccessMatrix(SampleMatrix("Second", "Second", 20), SampleMatrix("Fourth", "Fourth", 40)),
             new StubAccessMatrix(SampleMatrix("Third", "Third", 30), SampleMatrix("First", "First", 10)),
-        ]).BuildAccessMatrixMarkdown();
+        ]).BuildAccessMatrixMarkdown(AllOn);
 
         var headings = matrix.Split('\n')
             .Select(l => l.TrimEnd())

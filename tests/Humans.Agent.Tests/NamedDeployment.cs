@@ -18,14 +18,22 @@ internal sealed class RenamingTerminology : ITerminology
             : text;
 }
 
+/// <summary>The active event's switched-off sections.</summary>
+internal sealed class SwitchedOff(params string[] sections) : ISectionSwitches
+{
+    public ValueTask<IReadOnlySet<string>> GetSwitchedOffAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<IReadOnlySet<string>>(new HashSet<string>(sections, StringComparer.OrdinalIgnoreCase));
+}
+
 /// <summary>Event settings holding one active event, or none.</summary>
-internal sealed class ActiveEventSettings(string? eventName) : ISettingsService
+internal sealed class ActiveEventSettings(
+    string? eventName, string? websiteUrl = null, string? ticketShopUrl = null) : ISettingsService
 {
     public EventSettingsInfo? GetActiveEventSettings() => eventName is null
         ? null
         : new EventSettingsInfo(
             Guid.NewGuid(), eventName, 2027, "Europe/Berlin", new LocalDate(2027, 7, 1), -7, 4, 6,
-            new Dictionary<int, int>(), null, null);
+            new Dictionary<int, int>(), null, null, WebsiteUrl: websiteUrl, TicketShopUrl: ticketShopUrl);
 
     public Task<string?> GetValueAsync(string key, CancellationToken cancellationToken = default) =>
         Task.FromResult<string?>(null);

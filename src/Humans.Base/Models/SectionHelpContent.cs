@@ -103,7 +103,7 @@ public static class SectionHelpContent
         verified email addresses and private contact details.
 
         If a common name gives too many matches, check /Teams for people you work with or try the
-        community channels linked in the footer at https://nobodies.team/.
+        community channels linked from the event website.
 
         ## Account & privacy
 
@@ -122,11 +122,11 @@ public static class SectionHelpContent
 
         **Q: Are you an AI? What can you do?**
         Yes — I'm an AI helper built into the app. I answer questions about how the Humans system works
-        (shifts, teams, camps, profiles, governance, tickets) and can look up your own teams, roles, and
-        history. I can't act for you (sign you up, edit your profile) or see other people's data.
+        and can look up your own teams, roles, and history. I can't act for you (sign you up, edit your
+        profile) or see other people's data.
 
         **Q: Forum / external community / other comms channels?**
-        That's outside the Humans app. The main site is https://nobodies.team/ — links for the community
-        channels (Discord, Telegram, WhatsApp) are in the footer there.
+        That's outside the Humans app. The event website (in the event's links, when set) links the
+        community channels.
         """;
 }

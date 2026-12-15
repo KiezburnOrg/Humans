@@ -51,6 +51,8 @@ internal sealed class EventSettingsConfiguration : IEntityTypeConfiguration<Even
 
         builder.Property(e => e.MapEmbedUrl).HasMaxLength(1000);
         builder.Property(e => e.MapSignInUrl).HasMaxLength(1000);
+        builder.Property(e => e.WebsiteUrl).HasMaxLength(1000);
+        builder.Property(e => e.TicketShopUrl).HasMaxLength(1000);
 
         builder.HasIndex(e => e.Status);
     }
