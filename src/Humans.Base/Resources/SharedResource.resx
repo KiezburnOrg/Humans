@@ -149,6 +149,8 @@
   <data name="Common_Back" xml:space="preserve"><value>Back</value></data>
   <data name="Common_ExportGeoJson" xml:space="preserve"><value>Export GeoJSON</value></data>
   <data name="Common_NotProvided" xml:space="preserve"><value>Not provided</value></data>
+  <data name="Privacy_Show" xml:space="preserve"><value>Show</value></data>
+  <data name="Privacy_RevealTitle" xml:space="preserve"><value>Private: showing it is recorded in the audit log</value></data>
   <data name="Common_Error" xml:space="preserve"><value>Something went wrong. Try again later.</value></data>
   <data name="Common_ActInPlaceUnknown" xml:space="preserve"><value>We couldn't confirm whether that worked, so the page was reloaded. Check the current state.</value></data>
   <data name="Common_Unknown" xml:space="preserve"><value>Unknown</value></data>

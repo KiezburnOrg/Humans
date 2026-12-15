@@ -192,6 +192,12 @@
   <data name="Common_NotProvided" xml:space="preserve">
     <value>Nicht angegeben</value>
   </data>
+  <data name="Privacy_Show" xml:space="preserve">
+    <value>Anzeigen</value>
+  </data>
+  <data name="Privacy_RevealTitle" xml:space="preserve">
+    <value>Privat: Das Anzeigen wird im Audit-Log festgehalten</value>
+  </data>
   <data name="Common_Error" xml:space="preserve">
     <value>Etwas ist schiefgelaufen. Versuche es später erneut.</value>
   </data>

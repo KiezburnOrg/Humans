@@ -192,6 +192,12 @@
   <data name="Common_NotProvided" xml:space="preserve">
     <value>Non fornito</value>
   </data>
+  <data name="Privacy_Show" xml:space="preserve">
+    <value>Mostra</value>
+  </data>
+  <data name="Privacy_RevealTitle" xml:space="preserve">
+    <value>Privato: mostrarlo viene registrato nel registro di audit</value>
+  </data>
   <data name="Common_Error" xml:space="preserve">
     <value>Si è verificato un errore. Riprova più tardi.</value>
   </data>

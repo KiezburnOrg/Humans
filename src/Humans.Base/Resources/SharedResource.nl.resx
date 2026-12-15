@@ -192,6 +192,12 @@
   <data name="Common_NotProvided" xml:space="preserve">
     <value>Niet opgegeven</value>
   </data>
+  <data name="Privacy_Show" xml:space="preserve">
+    <value>Tonen</value>
+  </data>
+  <data name="Privacy_RevealTitle" xml:space="preserve">
+    <value>Privé: tonen wordt vastgelegd in het auditlogboek</value>
+  </data>
   <data name="Common_Error" xml:space="preserve">
     <value>Er is iets misgegaan. Probeer het later opnieuw.</value>
   </data>

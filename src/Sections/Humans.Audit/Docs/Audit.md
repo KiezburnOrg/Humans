@@ -70,6 +70,13 @@ All Audit Log routes are owned by `AuditController` (`[Route("Audit")]`).
 |-------|--------|------------|
 | `GET /Audit` | `AuditController.Index` | `BoardOrAdmin` |
 | `GET /Audit/Actions` | `AuditController.Actions` | `BoardOrAdmin` |
+| `POST /Audit/Reveal` | Kiez Burn fork: `RevealController.Reveal` | signed in; the token is the gate |
+
+Kiez Burn fork: `POST /Audit/Reveal` answers `<private-value>` (Base). The page carries a token sealed for one viewer
+(data protection, 8 hours) holding the value, its subject and its field; the endpoint opens it only for that viewer,
+records `PrivateDataRevealed` (`KiezBurn.cs`, kept forever) against the subject with the field in the description
+(never the value), and answers `{ text }`. A forged, expired or someone else's token is a 404 with nothing audited.
+Whoever could render the page could open the token, so the page's own authorization is the access check.
 
 Drive-activity checks belong to [Monitor](../../Humans.Monitor/Docs/Monitor.md).
 Per-resource and per-human sync audits belong to
