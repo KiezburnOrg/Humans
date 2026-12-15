@@ -11,7 +11,7 @@ The look departs from the direction in [`../DESIGN.md`](../DESIGN.md). It is a p
 3. Click around. Sign up for a shift, join a team, favourite a workshop, edit the profile.
 4. Choose "Reset the mockup" in the account menu to start over.
 
-The page loads its two typefaces from Google Fonts, so it needs an internet connection. Codeberg shows the file as source code, so open it locally.
+The page loads its two typefaces from Google Fonts, so it needs an internet connection. GitHub shows the file as source code, so open it locally.
 
 ## The idea
 
