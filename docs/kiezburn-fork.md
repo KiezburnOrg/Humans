@@ -3,10 +3,6 @@
 This fork runs Humans for Kiez Burn e.V. and merges `peterdrier/Humans` main in regularly. A customization belongs
 behind a seam, so an upstream edit to the same area merges without a conflict.
 
-It lives at [`KiezburnOrg/Humans`](https://github.com/KiezburnOrg/Humans), a public repository. Branch off `kiezburn`
-(the default branch) and open PRs to it, with `--repo KiezburnOrg/Humans`: `gh` otherwise offers the upstream parent.
-PRs up to #45 are on Codeberg.
-
 ## Merging upstream
 
 1. Branch off `kiezburn`, then `git merge --no-ff peterdrier/main` (a merge, never a rebase or a force-push).
