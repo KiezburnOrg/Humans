@@ -24,6 +24,7 @@ internal sealed class UsersController(
     private readonly IUserService _userService = userService;
 
     [HttpGet("Birthdays")]
+    [Humans.Base.Attributes.SectionPart(UsersParts.Birthdays)]
     public async Task<IActionResult> Birthdays(int? month)
     {
         var thisMonth = clock.GetCurrentInstant().InZone(HttpContext.Session.GetUserTimeZone()).Month;
