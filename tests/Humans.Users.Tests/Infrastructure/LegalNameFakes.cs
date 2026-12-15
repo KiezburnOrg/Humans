@@ -15,7 +15,10 @@ internal sealed class FakeUserDirectory : IUserService
         var id = Guid.NewGuid();
         _byId[id] = UserInfoFixtures.FromUser(new User
         {
-            Id = id, FirstName = firstName, LastName = lastName, PreferredLanguage = "en",
+            Id = id,
+            FirstName = firstName,
+            LastName = lastName,
+            PreferredLanguage = "en",
         });
         return id;
     }

@@ -1508,7 +1508,7 @@ public sealed class EventServiceTests
         var actorId = Guid.NewGuid();
         ActAsManager(actorId);
         var example = EventBulkUploadTemplateBuilder.BuildAdminImportExample(
-            ["Kitchen"], await _service.GetActiveCategoriesAsync(),burn.TimeZone, burn.GateOpeningDate, _clock,
+            ["Kitchen"], await _service.GetActiveCategoriesAsync(), burn.TimeZone, burn.GateOpeningDate, _clock,
             text => text);
         var rows = BulkEventCsvParser.Parse(HumansCsv.Utf8WithBom.GetString(example)).Rows;
 
@@ -1538,7 +1538,8 @@ public sealed class EventServiceTests
         var (burn, _) = ArrangeAdminImport();
         var valid = Row(rowNumber: 2, date: "2026-07-02") with { Barrio = "Kitchen" };
         var tested = Row(id: withId ? Guid.NewGuid() : null, title: title, rowNumber: 3, date: "2026-07-02")
-            with { Barrio = barrio };
+            with
+        { Barrio = barrio };
 
         var result = await _service.AdminImportAsync([valid, tested], burn);
 

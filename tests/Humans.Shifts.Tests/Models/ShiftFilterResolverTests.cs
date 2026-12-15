@@ -78,7 +78,8 @@ public sealed class ShiftFilterResolverTests
     public void ResolvePeriodRange_StrikeTime_StrikeTakesLastDay()
     {
         var es = MakeEventSettings(gate: new LocalDate(2026, 7, 9), buildStart: -7, eventEnd: 4, strikeEnd: 6)
-            with { StrikeStartTime = new LocalTime(12, 0) };
+            with
+        { StrikeStartTime = new LocalTime(12, 0) };
 
         ShiftFilterResolver.ResolvePeriodRange(ShiftPeriod.Strike, es).From.Should().Be(new LocalDate(2026, 7, 13));
         ShiftFilterResolver.ResolvePeriodRange(ShiftPeriod.Event, es).To.Should().Be(new LocalDate(2026, 7, 13));
@@ -96,7 +97,8 @@ public sealed class ShiftFilterResolverTests
         int dayOffset, int startHour, bool isAllDay, ShiftPeriod expected)
     {
         var es = MakeEventSettings(gate: new LocalDate(2026, 7, 9), buildStart: -7, eventEnd: 4, strikeEnd: 6)
-            with { StrikeStartTime = new LocalTime(12, 0) };
+            with
+        { StrikeStartTime = new LocalTime(12, 0) };
 
         Humans.Shifts.Domain.Shift.ResolveShiftPeriod(dayOffset, new LocalTime(startHour, 0), isAllDay, es)
             .Should().Be(expected);

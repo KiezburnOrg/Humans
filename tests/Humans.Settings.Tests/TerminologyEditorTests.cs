@@ -63,7 +63,8 @@ public sealed class TerminologyEditorTests
             new Dictionary<string, string>(StringComparer.Ordinal) { ["Shifts"] = "Co-create" });
         checkedMap.Should().BeEquivalentTo(new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["Events"] = "Workshops", ["Shifts"] = "Co-create",
+            ["Events"] = "Workshops",
+            ["Shifts"] = "Co-create",
         });
         Sut().DescribePaths().Should().BeEquivalentTo(new[]
         {
@@ -129,7 +130,9 @@ public sealed class TerminologyEditorTests
         var edits = _terminology.Edits.For("en");
         edits.Terms.Should().BeEquivalentTo(new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["volunteer"] = "maker", ["barrio"] = "", ["camp"] = "village",
+            ["volunteer"] = "maker",
+            ["barrio"] = "",
+            ["camp"] = "village",
         });
         edits.Keys.Should().BeEmpty();
         TerminologyWords.Layer(Shipped, _terminology.Edits).For("en").Terms.Should().BeEquivalentTo(

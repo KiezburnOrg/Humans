@@ -38,7 +38,7 @@ internal sealed class KiezBurnContributions : ISectionDataMigrations
     {
         var team = await sp.GetRequiredService<ITeamRepository>().GetByIdAsync(SystemTeamIds.Asociados, ct);
         return new(["Team", "Slug", "New slug"],
-            team is null || string.Equals(team.Slug, MembersSlug, StringComparison.Ordinal) ? []: [[team.Name, team.Slug, MembersSlug]]);
+            team is null || string.Equals(team.Slug, MembersSlug, StringComparison.Ordinal) ? [] : [[team.Name, team.Slug, MembersSlug]]);
     }
 
     internal static async Task<int> MoveToMembersSlugAsync(

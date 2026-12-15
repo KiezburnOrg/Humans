@@ -247,9 +247,11 @@ public sealed class CachingTeamServiceTests : TeamsTestHarness
         {
             [systemId] = MakeTeam(systemId, "Volunteers", parentTeamId: null, isActive: true,
                 members: [MakeMember(userId, TeamMemberRole.Member)])
-                with { IsSystemTeam = true, Description = "All Volunteers with signed documents" },
+                with
+            { IsSystemTeam = true, Description = "All Volunteers with signed documents" },
             [namedId] = MakeTeam(namedId, "Volunteers Lounge", parentTeamId: null, isActive: true)
-                with { Description = "Where Volunteers rest" },
+                with
+            { Description = "Where Volunteers rest" },
         });
         var terminology = Substitute.For<Humans.Base.Interfaces.ITerminology>();
         terminology.Apply(Arg.Any<string>())
